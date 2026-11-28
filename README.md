@@ -34,7 +34,7 @@ Cartographer exposes the same API service over both **Electron IPC** (`window.ca
 - **F13 Espresso Drawing:** `api:generate-drawing` / `POST /api/espresso/draw` — generates map/NPC SVGs via F13 Espresso (`model: "espresso"`, `max_retries: 0`, 2 requests/second sliding-window rate limiter, in-memory + `.cache/svg/` disk cache by prompt key, clean handling for `422`, `429`, `502`, `504`)
 - **Gemini NPC Behavior Loop:** `api:compile-npc-loop` / `POST /api/gemini/compile-npc-loop` — compiles natural-language NPC routines into a validated structured JSON behavior loop via Gemini
 
-Click the subtle **API Test** button in the bottom-right corner of the parchment stage to open the collapsible verification drawer and test both endpoints directly.
+Click the subtle **API Test** button in the bottom-right corner of the parchment stage to open the collapsible verification drawer. Generated F13 Espresso maps and NPC drawings are sanitized and blended directly onto the weathered parchment canvas using `mix-blend-mode: multiply` (use **Quick: Map** / **Quick: NPC** or **Generate SVG** to place them immediately). Click any placed drawing on the parchment to drag, corner-resize, scale (`-`/`+` or scroll wheel), switch between **Map** (bottom) and **NPC** (top) layers, reorder, or remove (`Delete`)—all while preserving the `F` fullscreen hotkey and top-right fullscreen toggle.
 
 ## Scripts
 

@@ -2,6 +2,7 @@ import "./style.css";
 import { setupDevTestPanel } from "./devTestPanel";
 import { setupFullscreenControl } from "./fullscreen";
 import { renderParchment } from "./parchment";
+import { createParchmentLayer } from "./parchmentLayer";
 
 function boot(): void {
   const stage = document.getElementById("stage");
@@ -18,6 +19,8 @@ function boot(): void {
     throw new Error("Cartographer stage elements failed to initialize.");
   }
 
+  const parchmentLayer = createParchmentLayer({ stage });
+
   let resizeFrame: number | undefined;
   const redraw = (): void => {
     resizeFrame = undefined;
@@ -25,6 +28,7 @@ function boot(): void {
     const width = rect.width || window.innerWidth;
     const height = rect.height || window.innerHeight;
     renderParchment(canvas, width, height);
+    parchmentLayer.layout();
   };
 
   const scheduleRedraw = (): void => {
@@ -46,7 +50,7 @@ function boot(): void {
     target: document.documentElement,
   });
 
-  setupDevTestPanel({ stage });
+  setupDevTestPanel({ stage, parchmentLayer });
 }
 
 boot();

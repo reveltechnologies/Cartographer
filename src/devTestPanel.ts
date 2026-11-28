@@ -11,9 +11,26 @@ import type {
   DrawingKind,
   EspressoDrawResult,
 } from "./apiTypes";
+import type {
+  ParchmentItemSnapshot,
+  ParchmentLayerController,
+  ParchmentLayerRole,
+} from "./parchmentLayer";
+import { prepareSvgForParchment } from "./svgSanitizer";
 
 export interface DevTestPanelOptions {
   stage: HTMLElement;
+  parchmentLayer: ParchmentLayerController;
+}
+
+const QUICK_MAP_PROMPT = "map of Iceland with Reykjavík marked";
+const QUICK_NPC_PROMPT = "a medieval harbor ferryman holding a brass lantern";
+
+function inferLayerRole(kind: DrawingKind, prompt: string): ParchmentLayerRole {
+  if (kind === "map" || /^\s*map\b/i.test(prompt)) {
+    return "map";
+  }
+  return "npc";
 }
 
 function formatError(error: ApiErrorPayload): string {
@@ -22,10 +39,6 @@ function formatError(error: ApiErrorPayload): string {
     parts.push(`retry after ${error.retryAfterSeconds}s`);
   }
   return `[${parts.join(" · ")}] ${error.message}`;
-}
-
-function svgToDataUrl(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 function renderStatusSummary(
@@ -132,23 +145,18 @@ function renderCompiledLoop(
   container.appendChild(details);
 }
 
-export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
+export function setupDevTestPanel({
+  stage,
+  parchmentLayer,
+}: DevTestPanelOptions): () => void {
   const triggerBtn = document.createElement("button");
   triggerBtn.type = "button";
   triggerBtn.id = "dev-api-toggle";
   triggerBtn.className = "dev-trigger-btn";
   triggerBtn.setAttribute("aria-expanded", "false");
   triggerBtn.setAttribute("aria-controls", "dev-api-panel");
-  triggerBtn.title = "Open API verification panel (F13 Espresso & Gemini)";
+  triggerBtn.title = "Open API & parchment placement test panel";
   triggerBtn.textContent = "API Test";
-
-  const mapOverlay = document.createElement("div");
-  mapOverlay.className = "dev-map-overlay";
-  mapOverlay.hidden = true;
-  const mapOverlayImg = document.createElement("img");
-  mapOverlayImg.className = "dev-map-overlay-img";
-  mapOverlayImg.alt = "Generated SVG preview on parchment";
-  mapOverlay.appendChild(mapOverlayImg);
 
   const panel = document.createElement("aside");
   panel.id = "dev-api-panel";
@@ -160,7 +168,7 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
   header.className = "dev-panel-header";
   const title = document.createElement("h2");
   title.className = "dev-panel-title";
-  title.textContent = "Cartographer API Verification";
+  title.textContent = "Cartographer API & Parchment";
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "dev-mini-btn";
@@ -175,9 +183,28 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
   const espressoSection = document.createElement("section");
   espressoSection.className = "dev-section";
 
+  const espressoHeadingRow = document.createElement("div");
+  espressoHeadingRow.className = "dev-section-head";
   const espressoHeading = document.createElement("h3");
   espressoHeading.className = "dev-section-title";
-  espressoHeading.textContent = "F13 Espresso · SVG Drawing";
+  espressoHeading.textContent = "F13 Espresso · Parchment SVG";
+
+  const quickRow = document.createElement("div");
+  quickRow.className = "dev-quick-row";
+  const quickMapBtn = document.createElement("button");
+  quickMapBtn.type = "button";
+  quickMapBtn.className = "dev-mini-btn";
+  quickMapBtn.textContent = "Quick: Map";
+  quickMapBtn.title = `Generate and place "${QUICK_MAP_PROMPT}" on parchment`;
+
+  const quickNpcBtn = document.createElement("button");
+  quickNpcBtn.type = "button";
+  quickNpcBtn.className = "dev-mini-btn";
+  quickNpcBtn.textContent = "Quick: NPC";
+  quickNpcBtn.title = `Generate and place "${QUICK_NPC_PROMPT}" on parchment`;
+
+  quickRow.append(quickMapBtn, quickNpcBtn);
+  espressoHeadingRow.append(espressoHeading, quickRow);
 
   const espressoControls = document.createElement("div");
   espressoControls.className = "dev-row";
@@ -204,6 +231,13 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
   const espressoFlags = document.createElement("div");
   espressoFlags.className = "dev-flags-row";
 
+  const autoPlaceCheck = document.createElement("input");
+  autoPlaceCheck.type = "checkbox";
+  autoPlaceCheck.checked = true;
+  const autoPlaceLabel = document.createElement("label");
+  autoPlaceLabel.className = "dev-checkbox";
+  autoPlaceLabel.append(autoPlaceCheck, document.createTextNode("Auto-place"));
+
   const labelsCheck = document.createElement("input");
   labelsCheck.type = "checkbox";
   const labelsLabel = document.createElement("label");
@@ -221,23 +255,58 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
   drawBtn.className = "dev-action-btn";
   drawBtn.textContent = "Generate SVG";
 
-  const toggleOverlayBtn = document.createElement("button");
-  toggleOverlayBtn.type = "button";
-  toggleOverlayBtn.className = "dev-mini-btn";
-  toggleOverlayBtn.textContent = "Pin on map";
-  toggleOverlayBtn.hidden = true;
+  const placeMapBtn = document.createElement("button");
+  placeMapBtn.type = "button";
+  placeMapBtn.className = "dev-mini-btn";
+  placeMapBtn.textContent = "Place as Map";
+  placeMapBtn.hidden = true;
 
-  espressoFlags.append(labelsLabel, bypassLabel, drawBtn, toggleOverlayBtn);
+  const placeNpcBtn = document.createElement("button");
+  placeNpcBtn.type = "button";
+  placeNpcBtn.className = "dev-mini-btn";
+  placeNpcBtn.textContent = "Place as NPC";
+  placeNpcBtn.hidden = true;
+
+  espressoFlags.append(
+    autoPlaceLabel,
+    labelsLabel,
+    bypassLabel,
+    drawBtn,
+    placeMapBtn,
+    placeNpcBtn,
+  );
 
   const espressoOutput = document.createElement("div");
   espressoOutput.className = "dev-output";
 
   espressoSection.append(
-    espressoHeading,
+    espressoHeadingRow,
     espressoControls,
     espressoFlags,
     espressoOutput,
   );
+
+  // --- Placed Parchment Layers Section ---
+  const placedSection = document.createElement("section");
+  placedSection.className = "dev-section";
+
+  const placedHead = document.createElement("div");
+  placedHead.className = "dev-section-head";
+  const placedHeading = document.createElement("h3");
+  placedHeading.className = "dev-section-title";
+  placedHeading.textContent = "Placed on Parchment (Multiply)";
+
+  const clearParchmentBtn = document.createElement("button");
+  clearParchmentBtn.type = "button";
+  clearParchmentBtn.className = "dev-mini-btn";
+  clearParchmentBtn.textContent = "Clear all";
+  clearParchmentBtn.hidden = true;
+
+  placedHead.append(placedHeading, clearParchmentBtn);
+
+  const placedList = document.createElement("div");
+  placedList.className = "dev-placed-list";
+  placedSection.append(placedHead, placedList);
 
   // --- Gemini NPC Behavior Loop Section ---
   const geminiSection = document.createElement("section");
@@ -292,23 +361,56 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
     geminiOutput,
   );
 
-  panel.append(header, statusBar, espressoSection, geminiSection);
-  stage.append(mapOverlay, triggerBtn, panel);
+  panel.append(header, statusBar, espressoSection, placedSection, geminiSection);
+  stage.append(triggerBtn, panel);
 
-  let latestSvg: string | undefined;
-  let overlayPinned = false;
+  let latestDrawResult: EspressoDrawResult | undefined;
   let isOpen = false;
 
-  const updateOverlay = (): void => {
-    if (overlayPinned && latestSvg) {
-      mapOverlayImg.src = svgToDataUrl(latestSvg);
-      mapOverlay.hidden = false;
-      toggleOverlayBtn.textContent = "Hide from map";
-    } else {
-      mapOverlay.hidden = true;
-      toggleOverlayBtn.textContent = "Pin on map";
+  const renderPlacedList = (
+    items: ReadonlyArray<ParchmentItemSnapshot>,
+    selectedId: string | null,
+  ): void => {
+    placedList.replaceChildren();
+    clearParchmentBtn.hidden = items.length === 0;
+
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "dev-meta";
+      empty.textContent =
+        "No drawings placed yet. Generate a map or NPC above to blend it onto the parchment.";
+      placedList.appendChild(empty);
+      return;
+    }
+
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className =
+        item.id === selectedId ? "dev-placed-row dev-placed-row-selected" : "dev-placed-row";
+
+      const selectBtn = document.createElement("button");
+      selectBtn.type = "button";
+      selectBtn.className = "dev-placed-select";
+      selectBtn.textContent = `[${item.role.toUpperCase()}] ${item.label} (${Math.round(item.scale * 100)}%)`;
+      selectBtn.addEventListener("click", () => {
+        parchmentLayer.selectItem(item.id);
+      });
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "dev-mini-btn";
+      removeBtn.textContent = "×";
+      removeBtn.setAttribute("aria-label", `Remove ${item.label}`);
+      removeBtn.addEventListener("click", () => {
+        parchmentLayer.removeItem(item.id);
+      });
+
+      row.append(selectBtn, removeBtn);
+      placedList.appendChild(row);
     }
   };
+
+  const unsubscribeParchment = parchmentLayer.subscribe(renderPlacedList);
 
   const refreshStatus = async (): Promise<void> => {
     const res = await getApiStatus();
@@ -328,45 +430,72 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
     }
   };
 
+  const placeLatestOnParchment = (role: ParchmentLayerRole): void => {
+    if (!latestDrawResult) {
+      return;
+    }
+    try {
+      parchmentLayer.placeSvg({
+        svg: latestDrawResult.svg,
+        label: latestDrawResult.prompt,
+        role,
+        cacheKey: latestDrawResult.cacheKey,
+      });
+    } catch (error) {
+      espressoOutput.className = "dev-output dev-output-error";
+      espressoOutput.textContent =
+        error instanceof Error ? error.message : "Failed to sanitize SVG for parchment.";
+    }
+  };
+
   const renderEspressoResult = (
     data: EspressoDrawResult,
     elapsedMs: number,
+    explicitRole?: ParchmentLayerRole,
   ): void => {
     espressoOutput.replaceChildren();
-    latestSvg = data.svg;
-    toggleOverlayBtn.hidden = false;
-    updateOverlay();
+    latestDrawResult = data;
+    placeMapBtn.hidden = false;
+    placeNpcBtn.hidden = false;
+
+    let sanitizedDataUrl: string;
+    let sizeTag = "";
+    try {
+      const prepared = prepareSvgForParchment(data.svg);
+      sanitizedDataUrl = prepared.dataUrl;
+      sizeTag = ` · ${Math.round(prepared.intrinsicWidth)}×${Math.round(prepared.intrinsicHeight)}`;
+    } catch (error) {
+      espressoOutput.className = "dev-output dev-output-error";
+      espressoOutput.textContent =
+        error instanceof Error ? error.message : "Received invalid SVG markup.";
+      return;
+    }
+
+    if (autoPlaceCheck.checked || explicitRole !== undefined) {
+      const role = explicitRole ?? inferLayerRole(data.kind, data.resolvedPrompt);
+      placeLatestOnParchment(role);
+    }
 
     const meta = document.createElement("div");
     meta.className = "dev-meta";
     const cacheTag = data.cached ? `CACHE (${data.cacheLayer.toUpperCase()})` : "LIVE";
-    meta.textContent = `${cacheTag} · ${elapsedMs}ms · ${Math.round(data.svg.length / 1024)} KB · key ${data.cacheKey.slice(0, 10)}…`;
+    meta.textContent = `${cacheTag} · ${elapsedMs}ms · ${Math.round(data.svg.length / 1024)} KB${sizeTag} · key ${data.cacheKey.slice(0, 10)}…`;
     espressoOutput.appendChild(meta);
 
     const previewBox = document.createElement("div");
     previewBox.className = "dev-svg-preview";
     const img = document.createElement("img");
-    img.src = svgToDataUrl(data.svg);
+    img.src = sanitizedDataUrl;
     img.alt = data.resolvedPrompt;
+    img.draggable = false;
     previewBox.appendChild(img);
     espressoOutput.appendChild(previewBox);
   };
 
-  const onToggleClick = (): void => {
-    setOpen(!isOpen);
-  };
-
-  const onCloseClick = (): void => {
-    setOpen(false);
-  };
-
-  const onOverlayToggleClick = (): void => {
-    overlayPinned = !overlayPinned;
-    updateOverlay();
-  };
-
-  const onDrawClick = async (): Promise<void> => {
+  const runDraw = async (explicitRole?: ParchmentLayerRole): Promise<void> => {
     drawBtn.disabled = true;
+    quickMapBtn.disabled = true;
+    quickNpcBtn.disabled = true;
     espressoOutput.className = "dev-output";
     espressoOutput.textContent =
       "Generating SVG via F13 Espresso (rate-limited to 2 req/s, max_retries: 0)...";
@@ -380,7 +509,7 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
       });
       const elapsedMs = Math.round(performance.now() - started);
       if (result.ok) {
-        renderEspressoResult(result.data, elapsedMs);
+        renderEspressoResult(result.data, elapsedMs, explicitRole);
       } else {
         espressoOutput.className = "dev-output dev-output-error";
         espressoOutput.textContent = formatError(result.error);
@@ -388,7 +517,17 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
       void refreshStatus();
     } finally {
       drawBtn.disabled = false;
+      quickMapBtn.disabled = false;
+      quickNpcBtn.disabled = false;
     }
+  };
+
+  const onToggleClick = (): void => {
+    setOpen(!isOpen);
+  };
+
+  const onCloseClick = (): void => {
+    setOpen(false);
   };
 
   const onCompileClick = async (): Promise<void> => {
@@ -432,9 +571,27 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
 
   triggerBtn.addEventListener("click", onToggleClick);
   closeBtn.addEventListener("click", onCloseClick);
-  toggleOverlayBtn.addEventListener("click", onOverlayToggleClick);
+  placeMapBtn.addEventListener("click", () => {
+    placeLatestOnParchment("map");
+  });
+  placeNpcBtn.addEventListener("click", () => {
+    placeLatestOnParchment("npc");
+  });
+  quickMapBtn.addEventListener("click", () => {
+    kindSelect.value = "map";
+    promptInput.value = QUICK_MAP_PROMPT;
+    void runDraw("map");
+  });
+  quickNpcBtn.addEventListener("click", () => {
+    kindSelect.value = "npc";
+    promptInput.value = QUICK_NPC_PROMPT;
+    void runDraw("npc");
+  });
+  clearParchmentBtn.addEventListener("click", () => {
+    parchmentLayer.clear();
+  });
   drawBtn.addEventListener("click", () => {
-    void onDrawClick();
+    void runDraw();
   });
   compileBtn.addEventListener("click", () => {
     void onCompileClick();
@@ -442,8 +599,8 @@ export function setupDevTestPanel({ stage }: DevTestPanelOptions): () => void {
   window.addEventListener("keydown", onKeyDown);
 
   return () => {
+    unsubscribeParchment();
     window.removeEventListener("keydown", onKeyDown);
-    mapOverlay.remove();
     triggerBtn.remove();
     panel.remove();
   };
