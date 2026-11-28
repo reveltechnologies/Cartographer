@@ -2552,6 +2552,80 @@ body {
   color: #1f4818;
 }
 
+.parchment-catalog-stat-conv {
+  color: #5b330c;
+  padding: 0 4px;
+  border: 1px dotted rgba(36, 22, 11, 0.4);
+  background: rgba(242, 231, 203, 0.72);
+}
+
+.parchment-conv-tag {
+  color: #4d2c0a;
+  border-color: rgba(91, 51, 12, 0.45);
+}
+
+/* Temporarily hide original placed structure while its ink artwork is edited on the Redraw canvas */
+.parchment-item[data-redrawing="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Circular hand-inked status warning seals floating above NPCs (Cannot Work / Cannot Rest) */
+.parchment-npc-status-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.parchment-npc-status-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  will-change: transform;
+}
+
+.parchment-npc-status-ring[hidden] {
+  display: none;
+}
+
+.parchment-npc-status-icon {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(124, 34, 16, 0.78);
+  background: #f3e4c4;
+  box-shadow: 0 1px 0 rgba(36, 22, 11, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 110ms ease;
+}
+
+.parchment-npc-status-icon[data-status-kind="no-rest"] {
+  border-color: rgba(58, 36, 16, 0.78);
+  background: #eee0c0;
+}
+
+.parchment-npc-status-icon:hover,
+.parchment-npc-status-icon:focus-visible {
+  transform: scale(1.12);
+  background: #f9eed4;
+  outline: none;
+}
+
+.parchment-npc-status-icon .parchment-circle-glyph {
+  width: 14px;
+  height: 14px;
+}
+
 .parchment-catalog-card-foot {
   display: flex;
   align-items: center;

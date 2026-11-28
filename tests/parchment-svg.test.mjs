@@ -743,7 +743,14 @@ test("blueprintCatalog persists remembered structures/NPCs, handles Favorites/Se
   assert.equal(tavern.catalogCategory, "Housing");
   assert.equal(joker.catalogCategory, "Entertainers");
 
-  // Star into Favorites & verify reload persistence
+  // Favorites category is hidden when its count is 0
+  const summariesBeforeFav = buildCategorySummaries(store.getAll());
+  assert.equal(
+    summariesBeforeFav.some((s) => s.id === CATALOG_FAVORITES_FILTER),
+    false,
+  );
+
+  // Star into Favorites & verify reload persistence and Favorites category appearing
   store.toggleFavorite(tavern.id);
   assert.equal(store.getById(tavern.id)?.favorite, true);
 

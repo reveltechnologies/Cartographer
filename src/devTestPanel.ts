@@ -491,12 +491,11 @@ export function setupDevTestPanel({
       const selectBtn = document.createElement("button");
       selectBtn.type = "button";
       selectBtn.className = "dev-placed-select";
-      const tierTag = item.role === "structure" ? ` T${item.tier}` : "";
       const loopTag =
         item.hasLoop && item.loopStatus
           ? ` ${item.loopStatus === "playing" ? "▸" : item.loopStatus === "completed" ? "✓" : "‖"}`
           : "";
-      selectBtn.textContent = `[${item.role.toUpperCase()}${tierTag}${loopTag}] ${item.label} (${Math.round(item.scale * 100)}%)`;
+      selectBtn.textContent = `[${item.role.toUpperCase()}${loopTag}] ${item.label} (${Math.round(item.scale * 100)}%)`;
       selectBtn.addEventListener("click", () => {
         parchmentLayer.selectItem(item.id);
       });

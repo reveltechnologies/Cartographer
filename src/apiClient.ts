@@ -10,6 +10,10 @@ import type {
   DraftNpcResult,
   EspressoDrawRequest,
   EspressoDrawResult,
+  EvaluateNpcFitRequest,
+  EvaluateNpcFitResult,
+  EvaluateStructureRedrawRequest,
+  EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
   NormalizeNpcStepRequest,
@@ -152,6 +156,33 @@ export function evaluateStructure(
     return window.cartographerApi.evaluateStructure(request);
   }
   return fetchApiJson<EvaluateStructureResult>("/api/gemini/evaluate-structure", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function evaluateStructureRedraw(
+  request: EvaluateStructureRedrawRequest,
+): Promise<ApiResult<EvaluateStructureRedrawResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.evaluateStructureRedraw(request);
+  }
+  return fetchApiJson<EvaluateStructureRedrawResult>(
+    "/api/gemini/evaluate-structure-redraw",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+export function evaluateNpcFit(
+  request: EvaluateNpcFitRequest,
+): Promise<ApiResult<EvaluateNpcFitResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.evaluateNpcFit(request);
+  }
+  return fetchApiJson<EvaluateNpcFitResult>("/api/gemini/evaluate-npc-fit", {
     method: "POST",
     body: JSON.stringify(request),
   });

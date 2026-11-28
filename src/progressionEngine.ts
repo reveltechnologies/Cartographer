@@ -1,13 +1,15 @@
 import type {
   DraftedNpcSpec,
+  EvaluateNpcFitRequest,
+  EvaluateNpcFitResult,
   NpcActionType,
+  NpcStepFitVerdict,
   RegionCreationCategory,
+  StructureConversionSpec,
   StructureEconomySpec,
   StructureSizeCategory,
 } from "./apiTypes";
 import type { MapScale } from "./inkStyle";
-
-const MAX_STRUCTURE_TIER = 5;
 
 export interface ResourceBundle {
   ink: number;
@@ -19,7 +21,6 @@ export interface SettlementCounts {
   structures: number;
   npcs: number;
   maps: number;
-  highestStructureTier: number;
   housingUsed?: number;
   housingCapacity?: number;
 }
@@ -28,12 +29,10 @@ export interface ScaleRule {
   id: MapScale;
   label: string;
   order: number;
-  maxTier: number;
   maxStructures: number;
   maxNpcs: number;
   requiredStructures: number;
   requiredNpcs: number;
-  requiredHighestTier: number;
   unlockCost: ResourceBundle;
   drawCost: ResourceBundle;
 }
@@ -48,6 +47,7 @@ export interface ProgressionState {
 
 export interface ActivityReward {
   resources: ResourceBundle;
+  consumed?: ResourceBundle;
   renown: number;
   reason: string;
 }
@@ -70,9 +70,9 @@ export const MAP_SCALE_ORDER: ReadonlyArray<MapScale> = [
 ];
 
 export const STARTING_RESOURCES: Readonly<ResourceBundle> = {
-  ink: 60,
-  coins: 80,
-  supplies: 40,
+  ink: 50,
+  coins: 65,
+  supplies: 25,
 };
 
 export const NPC_SPAWN_COST: Readonly<ResourceBundle> = {
@@ -82,7 +82,7 @@ export const NPC_SPAWN_COST: Readonly<ResourceBundle> = {
 };
 
 export const REDRAW_COST: Readonly<ResourceBundle> = {
-  ink: 5,
+  ink: 4,
   coins: 0,
   supplies: 0,
 };
@@ -92,55 +92,79 @@ export const SCALE_RULES: Readonly<Record<MapScale, ScaleRule>> = {
     id: "town",
     label: "Town",
     order: 0,
-    maxTier: 2,
     maxStructures: 6,
     maxNpcs: 4,
     requiredStructures: 0,
     requiredNpcs: 0,
-    requiredHighestTier: 0,
     unlockCost: { ink: 0, coins: 0, supplies: 0 },
-    drawCost: { ink: 10, coins: 10, supplies: 0 },
+    drawCost: { ink: 10, coins: 12, supplies: 0 },
   },
   district: {
     id: "district",
     label: "District",
     order: 1,
-    maxTier: 3,
     maxStructures: 12,
     maxNpcs: 8,
     requiredStructures: 2,
     requiredNpcs: 1,
-    requiredHighestTier: 1,
     unlockCost: { ink: 20, coins: 35, supplies: 15 },
-    drawCost: { ink: 15, coins: 20, supplies: 10 },
+    drawCost: { ink: 15, coins: 22, supplies: 10 },
   },
   region: {
     id: "region",
     label: "Region",
     order: 2,
-    maxTier: 4,
     maxStructures: 20,
     maxNpcs: 12,
     requiredStructures: 4,
     requiredNpcs: 2,
-    requiredHighestTier: 2,
     unlockCost: { ink: 35, coins: 65, supplies: 30 },
-    drawCost: { ink: 22, coins: 30, supplies: 18 },
+    drawCost: { ink: 22, coins: 32, supplies: 18 },
   },
   continent: {
     id: "continent",
     label: "Continent",
     order: 3,
-    maxTier: MAX_STRUCTURE_TIER,
     maxStructures: 32,
     maxNpcs: 20,
     requiredStructures: 6,
     requiredNpcs: 3,
-    requiredHighestTier: 3,
     unlockCost: { ink: 55, coins: 110, supplies: 50 },
     drawCost: { ink: 35, coins: 50, supplies: 30 },
   },
 };
+
+export function clampNonNegativeBundle(
+  bundle: Partial<Readonly<ResourceBundle>> | undefined,
+): ResourceBundle {
+  const num = (v: number | undefined): number =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+  return {
+    ink: num(bundle?.ink),
+    coins: num(bundle?.coins),
+    supplies: num(bundle?.supplies),
+  };
+}
+
+/**
+ * Computes the positive-only delta cost between a prior structure and a revised
+ * structure, clamping every resource component to >= 0 so erasing/shrinking
+ * never yields negative costs or free refunds.
+ */
+export function computeDeltaCost(
+  previousCost: Readonly<ResourceBundle>,
+  revisedCost: Readonly<ResourceBundle>,
+  minInkCost = 0,
+): ResourceBundle {
+  return {
+    ink: Math.max(
+      Math.max(0, Math.round(minInkCost)),
+      Math.round(revisedCost.ink - previousCost.ink),
+    ),
+    coins: Math.max(0, Math.round(revisedCost.coins - previousCost.coins)),
+    supplies: Math.max(0, Math.round(revisedCost.supplies - previousCost.supplies)),
+  };
+}
 
 export function createInitialProgressionState(
   overrides: {
@@ -164,21 +188,6 @@ export function createInitialProgressionState(
     stepsCompleted: 0,
     sandboxMode: overrides.sandboxMode ?? false,
   };
-}
-
-export function getUpgradeCost(targetTier: number): ResourceBundle {
-  const clamped = Math.max(2, Math.min(MAX_STRUCTURE_TIER, Math.round(targetTier)));
-  switch (clamped) {
-    case 2:
-      return { ink: 10, coins: 25, supplies: 10 };
-    case 3:
-      return { ink: 16, coins: 45, supplies: 20 };
-    case 4:
-      return { ink: 24, coins: 75, supplies: 35 };
-    case 5:
-    default:
-      return { ink: 34, coins: 115, supplies: 55 };
-  }
 }
 
 export function getDrawCost(scale: MapScale): ResourceBundle {
@@ -224,7 +233,7 @@ export function formatMissingResources(
     missing.push(`${cost.coins - resources.coins} Coins`);
   }
   if (resources.supplies < cost.supplies) {
-    missing.push(`${cost.supplies - resources.supplies} Supplies`);
+    missing.push(`${cost.supplies - resources.supplies} Food`);
   }
   return missing.join(", ");
 }
@@ -304,7 +313,6 @@ export function getHighestUnlockedScale(
 
 export function getActiveLimits(state: Readonly<ProgressionState>): {
   highestScale: MapScale;
-  maxTier: number;
   maxStructures: number;
   maxNpcs: number;
 } {
@@ -312,7 +320,6 @@ export function getActiveLimits(state: Readonly<ProgressionState>): {
   const rule = SCALE_RULES[highestScale];
   return {
     highestScale,
-    maxTier: rule.maxTier,
     maxStructures: rule.maxStructures,
     maxNpcs: rule.maxNpcs,
   };
@@ -356,9 +363,6 @@ export function evaluateScaleUnlock(
   }
   if (counts.npcs < rule.requiredNpcs) {
     gaps.push(`${counts.npcs}/${rule.requiredNpcs} NPCs`);
-  }
-  if (counts.highestStructureTier < rule.requiredHighestTier) {
-    gaps.push(`a Tier ${rule.requiredHighestTier} structure`);
   }
 
   const milestonesMet = gaps.length === 0;
@@ -445,12 +449,12 @@ export function checkHousingCapacity(
     return {
       allowed: false,
       message:
-        "No housing slots available (0/0). Draw a tavern, cottage, or workshop first to house NPCs.",
+        "No housing slots available (0/0). Draw a cottage, home, or inn first to house NPCs.",
     };
   }
   return {
     allowed: false,
-    message: `Housing full (${safeUsed}/${safeCap}). Draw a larger dwelling or upgrade a building for more housing.`,
+    message: `Housing full (${safeUsed}/${safeCap}). Draw a dwelling or expand a shelter via Redraw for more housing.`,
   };
 }
 
@@ -477,17 +481,32 @@ const OPEN_AIR_LANDMARK_RE =
 const NON_WORKING_NPC_ROLE_RE =
   /\b(joker|jester|fool|clown|bard|minstrel|troubadour|entertainer|wanderer|loafer|idler|stroller|singer|dancer|poet|dreamer|beggar|drifter|cat|dog|pet|stray)\b/i;
 
-const HIGH_HOUSING_RE =
-  /\b(tavern|inn|lodge|manor|hall|guildhall|castle|keep|citadel|house|home|cottage|homestead|barracks|abbey|hostel|villa)\b/i;
+const PURE_DWELLING_RE =
+  /\b(house|home|cottage|cabin|hut|homestead|dwelling|manor|villa|residence|dormitory|quarters|hostel|barracks)\b/i;
 
-const CRAFT_SUPPLY_RE =
-  /\b(blacksmith|smithy|forge|bakery|baker|mill|windmill|watermill|farm|granary|carpenter|sawmill|tannery|butcher|weaver|potter|mine|quarry|woodcutter|warehouse|stables?)\b/i;
+const HOSPITALITY_CONVERTER_RE =
+  /\b(tavern|inn|alehouse|pub|tea\s*house|bathhouse|restaurant|feast\s*hall|lodge)\b/i;
 
-const TRADE_COIN_RE =
-  /\b(tavern|inn|market|stall|bazaar|shop|merchant|bank|guild|harbor|port|dock|brewery|alehouse|jeweler|tailor)\b/i;
+const FOOD_PRODUCER_RE =
+  /\b(farm|orchard|mill|windmill|watermill|bakery|baker|granary|garden|fish(?:ery|ing)?|dock|pier|well|grove|forest|woods|berry|pasture|barn|apiary|vineyard|tree|trees|oak|pond|lake|river|spring)\b/i;
+
+const WORKSHOP_CONVERTER_RE =
+  /\b(blacksmith|smithy|forge|foundry|carpenter|sawmill|tannery|weaver|potter|brewery|armory|jeweler|tailor|cobbler|workshop)\b/i;
+
+const MARKET_TRADE_RE =
+  /\b(market|stall|bazaar|shop|merchant|bank|guild|guildhall|harbor|port|trading\s*post)\b/i;
 
 const INK_LORE_RE =
-  /\b(library|chapel|church|abbey|temple|shrine|tower|watchtower|gate|academy|scribe|alchemist|apothecary|lighthouse|observatory)\b/i;
+  /\b(library|chapel|church|abbey|temple|shrine|tower|watchtower|gate|academy|scribe|scriptorium|alchemist|apothecary|lighthouse|observatory|lantern|magical|arcane|crystal|portal|astrolabe)\b/i;
+
+const RESTABLE_STRUCTURE_RE =
+  /\b(house|home|cottage|cabin|hut|homestead|dwelling|manor|villa|residence|dormitory|quarters|hostel|tavern|inn|alehouse|pub|lodge|garden|park|meadow|glade|shrine|chapel|tea\s*house|bathhouse|bench|campfire|bonfire)\b/i;
+
+const PASSIVE_NON_WORK_ACTIONS: ReadonlySet<NpcActionType> = new Set([
+  "rest",
+  "wait",
+  "move_to",
+]);
 
 /**
  * Returns true if the given role/prompt describes a whimsical, playful, or idle
@@ -516,14 +535,17 @@ export function doesStructureConcealInside(
 }
 
 /**
- * Deterministic, size-and-scale-aware fallback structure economy evaluator used
- * whenever Gemini is offline, unconfigured, or returns an error.
+ * Deterministic, specialized, size-and-scale-aware fallback structure economy
+ * evaluator used whenever Gemini is offline or unavailable.
+ * Avoids cheap do-everything buildings: homes shelter without paying work yields,
+ * farms/mills produce food, taverns convert food->coins for patrons, smithies convert
+ * supplies->coins for fitted workers, and lore landmarks produce Ink.
  */
 const FALLBACK_NATURE_RE =
   /\b(tree|trees|oak|pine|willow|forest|woods|grove|bush|flower|vine|mushroom|pond|lake|waterfall|river|rock|boulder|cliff|garden|orchard|spring|cave)\b/i;
 
 const FALLBACK_BUILDING_RE =
-  /\b(building|house|treehouse|shop|workshop|smithy|forge|hall|cottage|tower|mill|windmill|chapel|church|abbey|barn|stable|warehouse|shed|hut|cabin|manor|citadel|castle|keep|inn|tavern|lighthouse|library|guildhall|watchtower|bakery|brewery|blacksmith|carpenter|apothecary|alchemist|market)\b/i;
+  /\b(building|house|treehouse|shop|workshop|smithy|forge|hall|cottage|tower|mill|windmill|chapel|church|abbey|barn|stable|warehouse|shed|hut|cabin|manor|citadel|castle|keep|inn|tavern|lighthouse|library|guildhall|watchtower|bakery|brewery|blacksmith|carpenter|apothecary|alchemist|market|farm|home)\b/i;
 
 function inferFallbackCategory(subject: string): RegionCreationCategory {
   if (FALLBACK_BUILDING_RE.test(subject)) {
@@ -547,7 +569,6 @@ export function computeFallbackStructureEconomy(input: {
   category?: RegionCreationCategory;
 }): StructureEconomySpec {
   const subject = input.subject.trim() || "creation";
-  const tier = Math.max(1, Math.min(MAX_STRUCTURE_TIER, Math.round(input.tier ?? 1)));
   const areaRatio = Number.isFinite(input.regionAreaRatio)
     ? Math.max(0.01, Math.min(0.6, input.regionAreaRatio!))
     : 0.06;
@@ -560,93 +581,168 @@ export function computeFallbackStructureEconomy(input: {
 
   const sizeMultiplier =
     sizeCategory === "grand"
-      ? 1.75
+      ? 1.7
       : sizeCategory === "large"
-        ? 1.4
+        ? 1.35
         : sizeCategory === "medium"
-          ? 1.15
-          : 0.9;
+          ? 1.1
+          : 0.85;
 
   const baseScaleCost = SCALE_RULES[input.scale].drawCost;
-  const tierFactor = 1 + (tier - 1) * 0.45;
+  const scaleFactor = 1 + SCALE_RULES[input.scale].order * 0.25;
   const cost: ResourceBundle = {
-    ink: Math.max(5, Math.round(baseScaleCost.ink * sizeMultiplier * tierFactor)),
-    coins: Math.max(
-      5,
-      Math.round(Math.max(8, baseScaleCost.coins) * sizeMultiplier * tierFactor),
-    ),
+    ink: Math.max(6, Math.round(baseScaleCost.ink * sizeMultiplier)),
+    coins: Math.max(6, Math.round(Math.max(10, baseScaleCost.coins) * sizeMultiplier)),
     supplies:
-      baseScaleCost.supplies > 0 || sizeCategory === "large" || sizeCategory === "grand" || tier > 1
-        ? Math.max(
-            4,
-            Math.round(
-              Math.max(4, baseScaleCost.supplies) * sizeMultiplier * tierFactor,
-            ),
-          )
+      baseScaleCost.supplies > 0 || sizeCategory === "large" || sizeCategory === "grand"
+        ? Math.max(4, Math.round(Math.max(5, baseScaleCost.supplies) * sizeMultiplier))
         : 0,
   };
 
   let housingSlots = 0;
-  if (
+  let visitYield: ResourceBundle = { ink: 0, coins: 0, supplies: 0 };
+  let conversion: StructureConversionSpec | undefined;
+  let workRoles: string[] = [];
+  let supportsRest = RESTABLE_STRUCTURE_RE.test(subject);
+
+  const isHospitality = HOSPITALITY_CONVERTER_RE.test(subject);
+  const isPureDwelling =
+    !isHospitality &&
     input.role !== "map" &&
     category === "structure" &&
-    !NON_HABITABLE_LANDMARK_RE.test(subject)
-  ) {
-    const baseHousing = HIGH_HOUSING_RE.test(subject) ? 2 : 1;
-    const sizeBonus =
+    PURE_DWELLING_RE.test(subject);
+  const isWorkshopConverter = !isPureDwelling && !isHospitality && WORKSHOP_CONVERTER_RE.test(subject);
+  const isFoodProducer = !isPureDwelling && !isHospitality && FOOD_PRODUCER_RE.test(subject);
+  const isMarket = !isPureDwelling && !isHospitality && MARKET_TRADE_RE.test(subject);
+  const isInkLore = !isPureDwelling && !isHospitality && INK_LORE_RE.test(subject);
+
+  if (isPureDwelling) {
+    const sizeSlots =
       sizeCategory === "grand"
-        ? 3
+        ? 4
         : sizeCategory === "large"
-          ? 2
+          ? 3
           : sizeCategory === "medium"
-            ? 1
-            : 0;
-    housingSlots = Math.min(8, baseHousing + sizeBonus + (tier - 1));
+            ? 2
+            : 1;
+    housingSlots = sizeSlots;
+    supportsRest = true;
+    visitYield = { ink: 0, coins: 0, supplies: 0 };
+    workRoles = [];
+  } else if (isHospitality) {
+    // Hospitality converts Food -> Coins for patrons and provides modest lodging at a higher cost.
+    housingSlots = sizeCategory === "grand" ? 3 : sizeCategory === "large" ? 2 : 1;
+    cost.coins = Math.round(cost.coins * 1.35);
+    cost.supplies = Math.max(6, cost.supplies + 4);
+    supportsRest = true;
+    const foodIn = sizeCategory === "large" || sizeCategory === "grand" ? 4 : 3;
+    const coinOut = Math.round(foodIn * 3 * scaleFactor);
+    conversion = {
+      input: { ink: 0, coins: 0, supplies: foodIn },
+      output: { ink: 0, coins: coinOut, supplies: 0 },
+      trigger: "patron",
+      description: `${foodIn} Food → ${coinOut}c (patrons)`,
+    };
+    workRoles = ["tavern keeper", "innkeeper", "bartender", "cook"];
+  } else if (isWorkshopConverter) {
+    supportsRest = false;
+    const matIn = sizeCategory === "large" || sizeCategory === "grand" ? 3 : 2;
+    const coinOut = Math.round(matIn * 4 * scaleFactor);
+    conversion = {
+      input: { ink: 0, coins: 0, supplies: matIn },
+      output: { ink: 0, coins: coinOut, supplies: 0 },
+      trigger: "worker",
+      description: `${matIn} Food/Mat → ${coinOut}c (craft)`,
+    };
+    workRoles = [subject.toLowerCase(), "blacksmith", "smith", "artisan", "craftsman"];
+  } else if (isFoodProducer) {
+    const foodOut = Math.max(4, Math.round(5 * sizeMultiplier * scaleFactor));
+    visitYield = { ink: 0, coins: 0, supplies: foodOut };
+    if (isInkLore) {
+      visitYield.ink = Math.max(2, Math.round(3 * scaleFactor));
+    }
+    workRoles = ["farmer", "baker", "miller", "gatherer", "gardener", "fisher", "woodcutter"];
+  } else if (isInkLore) {
+    const inkOut = Math.max(3, Math.round(4 * sizeMultiplier * scaleFactor));
+    visitYield = { ink: inkOut, coins: 0, supplies: 0 };
+    workRoles = ["scribe", "scholar", "alchemist", "guard", "keeper", "herbalist", "watchman"];
+  } else if (isMarket) {
+    const coinOut = Math.max(5, Math.round(6 * sizeMultiplier * scaleFactor));
+    visitYield = { ink: 0, coins: coinOut, supplies: 0 };
+    supportsRest = false;
+    workRoles = ["merchant", "trader", "baker", "vendor", "shopkeeper", "traveler"];
+  } else {
+    // Generic custom creation: modest single-resource focus without free housing.
+    visitYield = {
+      ink: Math.max(2, Math.round(3 * scaleFactor)),
+      coins: 0,
+      supplies: 0,
+    };
+    workRoles = ["townsfolk", "worker", "traveler", "guard"];
   }
-
-  const yieldScale = sizeMultiplier * (1 + (tier - 1) * 0.35 + SCALE_RULES[input.scale].order * 0.25);
-  let baseInk = 3;
-  let baseCoins = 5;
-  let baseSupplies = 4;
-
-  if (TRADE_COIN_RE.test(subject)) {
-    baseCoins += 5;
-    baseInk += 1;
-  }
-  if (CRAFT_SUPPLY_RE.test(subject)) {
-    baseSupplies += 5;
-    baseCoins += 2;
-  }
-  if (INK_LORE_RE.test(subject)) {
-    baseInk += 4;
-    baseCoins += 1;
-  }
-
-  const visitYield: ResourceBundle = {
-    ink: Math.max(1, Math.round(baseInk * yieldScale)),
-    coins: Math.max(2, Math.round(baseCoins * yieldScale)),
-    supplies: Math.max(1, Math.round(baseSupplies * yieldScale)),
-  };
 
   const sizeLabel = sizeCategory.charAt(0).toUpperCase() + sizeCategory.slice(1);
-  const housingText =
-    housingSlots > 0
-      ? `+${housingSlots} housing`
-      : category === "nature"
-        ? "nature feature (0 housing)"
-        : category === "creative"
-          ? "creative landmark (0 housing)"
-          : "landmark (0 housing)";
+  const roleDesc = conversion
+    ? conversion.description
+    : housingSlots > 0
+      ? `+${housingSlots} housing · rest (no work yield)`
+      : visitYield.supplies > 0
+        ? `produces +${visitYield.supplies} Food`
+        : visitYield.coins > 0
+          ? `yields +${visitYield.coins}c`
+          : visitYield.ink > 0
+            ? `yields +${visitYield.ink} Ink`
+            : "scenic landmark";
 
   return {
     cost,
     housingSlots,
     visitYield,
+    ...(conversion !== undefined ? { conversion } : {}),
+    workRoles,
+    supportsRest,
     sizeCategory,
     category,
     concealsInside,
-    summary: `${sizeLabel} ${subject} · ${housingText}`,
+    summary: `${sizeLabel} ${subject} · ${roleDesc}`,
   };
+}
+
+/**
+ * Deterministic fallback structure redraw evaluator used when Gemini is offline.
+ * Strictly clamps deltaCost >= 0 so erasures never produce free refunds.
+ */
+export function computeFallbackStructureRedraw(input: {
+  previousSubject: string;
+  previousCost: Readonly<ResourceBundle>;
+  editText?: string;
+  scale: MapScale;
+  regionAreaRatio?: number;
+  role?: "map" | "structure";
+}): {
+  evaluation: StructureEconomySpec;
+  deltaCost: ResourceBundle;
+  changeSummary: string;
+} {
+  const revisedSubject =
+    input.editText?.trim() || input.previousSubject.trim() || "Revised Structure";
+  const evaluation = computeFallbackStructureEconomy({
+    subject: revisedSubject,
+    scale: input.scale,
+    ...(input.regionAreaRatio !== undefined
+      ? { regionAreaRatio: input.regionAreaRatio }
+      : {}),
+    ...(input.role !== undefined ? { role: input.role } : {}),
+  });
+  const deltaCost = computeDeltaCost(
+    input.previousCost,
+    evaluation.cost,
+    REDRAW_COST.ink,
+  );
+  const changeSummary = input.editText?.trim()
+    ? `Revised ${input.previousSubject}: ${input.editText.trim()}`
+    : `Re-inked ${input.previousSubject}`;
+  return { evaluation, deltaCost, changeSummary };
 }
 
 /**
@@ -675,9 +771,13 @@ export function computeFallbackNpcDraft(input: {
   const targets =
     input.landmarkNames && input.landmarkNames.length > 0
       ? input.landmarkNames.slice(0, 3)
-      : ["Town Square", "Tavern", "Stone Well"];
+      : ["Town Square", "Cottage", "Tavern"];
   const primaryTarget = targets[0] ?? "Town Square";
-  const secondaryTarget = targets[1] ?? targets[0] ?? "Market Stall";
+  const restTarget =
+    targets.find((t) => RESTABLE_STRUCTURE_RE.test(t)) ??
+    targets[1] ??
+    targets[0] ??
+    "Cottage";
 
   const primaryAction: NpcActionType = nonWorking
     ? "interact"
@@ -695,6 +795,8 @@ export function computeFallbackNpcDraft(input: {
       : roleTitle.split(" ")[0] || "Pip"
     : roleTitle.split(" ")[0] || "Alden";
 
+  const foodUpkeep = nonWorking ? 1 : isSkilled ? 3 : 2;
+
   return {
     npcName,
     role,
@@ -707,14 +809,15 @@ export function computeFallbackNpcDraft(input: {
         ? { ink: 10, coins: 22, supplies: 4 }
         : { ...NPC_SPAWN_COST },
     housingCost: 1,
+    foodUpkeep,
     canWork,
     grantsWorkYield,
     loop: {
       npcName,
       role,
       summary: nonWorking
-        ? `${npcName} wanders, sings, and tells jokes around ${primaryTarget} and ${secondaryTarget}.`
-        : `${roleTitle} tends duties between ${primaryTarget} and ${secondaryTarget}.`,
+        ? `${npcName} wanders, jokes near ${primaryTarget}, and rests at ${restTarget}.`
+        : `${roleTitle} works at ${primaryTarget} and rests at ${restTarget}.`,
       loopMode: "repeat",
       tickScale: "game_minutes",
       canWork,
@@ -726,18 +829,18 @@ export function computeFallbackNpcDraft(input: {
               order: 1,
               action: "interact",
               target: primaryTarget,
-              summary: `Tell jokes and juggle near ${primaryTarget}`,
+              summary: `Tell jokes near ${primaryTarget}`,
               durationTicks: 7,
               entersInterior: false,
             },
             {
               id: "step_2",
               order: 2,
-              action: "wait",
-              target: secondaryTarget,
-              summary: `Sing a silly tune by ${secondaryTarget}`,
+              action: "rest",
+              target: restTarget,
+              summary: `Nap at ${restTarget}`,
               durationTicks: 6,
-              entersInterior: false,
+              entersInterior: doesStructureConcealInside(restTarget),
             },
           ]
         : [
@@ -753,11 +856,11 @@ export function computeFallbackNpcDraft(input: {
             {
               id: "step_2",
               order: 2,
-              action: "interact",
-              target: secondaryTarget,
-              summary: `Visit ${secondaryTarget}`,
+              action: "rest",
+              target: restTarget,
+              summary: `Rest at ${restTarget}`,
               durationTicks: 6,
-              entersInterior: doesStructureConcealInside(secondaryTarget),
+              entersInterior: doesStructureConcealInside(restTarget),
             },
           ],
       reactions: [
@@ -820,47 +923,356 @@ export function checkPlacementCapacity(
   return { allowed: true };
 }
 
-export function checkUpgradeEligibility(
-  state: Readonly<ProgressionState>,
-  targetTier: number,
-  customCost?: Readonly<ResourceBundle>,
-):
-  | { allowed: true; cost: ResourceBundle }
-  | { allowed: false; message: string; cost: ResourceBundle } {
-  const cost = customCost ? { ...customCost } : getUpgradeCost(targetTier);
-  const limits = getActiveLimits(state);
-  if (!state.sandboxMode && targetTier > limits.maxTier) {
-    const requiredScale = MAP_SCALE_ORDER.find(
-      (scale) => SCALE_RULES[scale].maxTier >= targetTier,
-    );
-    const scaleName = requiredScale ? SCALE_RULES[requiredScale].label : "higher";
-    return {
-      allowed: false,
-      cost,
-      message: `Tier ${targetTier} upgrades unlock at ${scaleName} scale (current cap: T${limits.maxTier}).`,
-    };
+const ROLE_WORKPLACE_FAMILIES: ReadonlyArray<{
+  rolePattern: RegExp;
+  structurePattern: RegExp;
+}> = [
+  {
+    rolePattern: /\b(blacksmith|smith|armorer|farrier|metalworker)\b/i,
+    structurePattern: /\b(blacksmith|smithy|forge|foundry|anvil|armory|workshop)\b/i,
+  },
+  {
+    rolePattern: /\b(baker|pastry|cook|chef|miller)\b/i,
+    structurePattern: /\b(bakery|oven|mill|windmill|watermill|kitchen|tavern|inn|market|stall)\b/i,
+  },
+  {
+    rolePattern: /\b(farmer|harvester|gardener|herbalist|forager|gatherer|woodcutter|fisher|fisherman)\b/i,
+    structurePattern: /\b(farm|orchard|garden|mill|windmill|grove|forest|woods|tree|pond|lake|river|dock|pier|well|pasture|barn|vineyard)\b/i,
+  },
+  {
+    rolePattern: /\b(tavern|innkeeper|bartender|brewer|host|server|barmaid)\b/i,
+    structurePattern: /\b(tavern|inn|alehouse|pub|brewery|lodge|feast|tea\s*house)\b/i,
+  },
+  {
+    rolePattern: /\b(guard|watch|watchman|soldier|knight|sentinel|scout|lantern)\b/i,
+    structurePattern: /\b(gate|tower|watchtower|wall|barracks|keep|castle|lantern|bridge|square|lane|plaza|harbor|dock)\b/i,
+  },
+  {
+    rolePattern: /\b(merchant|trader|vendor|shopkeeper|peddler|traveler|banker)\b/i,
+    structurePattern: /\b(market|stall|bazaar|shop|bank|guild|harbor|port|dock|tavern|inn|trading)\b/i,
+  },
+  {
+    rolePattern: /\b(scribe|scholar|librarian|alchemist|apothecary|mage|wizard|priest|monk|astronomer|healer)\b/i,
+    structurePattern: /\b(library|scriptorium|academy|alchemist|apothecary|chapel|church|abbey|temple|shrine|observatory|tower|magical|crystal|portal|garden)\b/i,
+  },
+  {
+    rolePattern: /\b(carpenter|mason|builder|tailor|weaver|cobbler|potter|tanner|artisan|craftsman)\b/i,
+    structurePattern: /\b(workshop|carpenter|sawmill|mill|tannery|weaver|potter|guild|shop|market|stall|quarry)\b/i,
+  },
+];
+
+function doesRoleFitStructureFallback(
+  npcRole: string,
+  structure: EvaluateNpcFitRequest["structures"][number],
+): boolean {
+  if (!structure.hasWorkYield && !structure.hasWorkerConversion) {
+    return false;
   }
-  if (!state.sandboxMode && !canAfford(state.resources, cost)) {
-    return {
-      allowed: false,
-      cost,
-      message: `Need ${formatMissingResources(state.resources, cost)} more to upgrade to Tier ${targetTier} (${formatCostShort(cost)}).`,
-    };
+  const roleLower = npcRole.trim().toLowerCase();
+  const structText = `${structure.label} ${structure.subject} ${structure.summary ?? ""}`.toLowerCase();
+
+  // Explicit Gemini-provided workRoles match first
+  if (structure.workRoles && structure.workRoles.length > 0) {
+    for (const allowedRole of structure.workRoles) {
+      const r = allowedRole.trim().toLowerCase();
+      if (!r) continue;
+      if (roleLower.includes(r) || r.includes(roleLower)) {
+        return true;
+      }
+      const roleTokens = roleLower.split(/\s+/).filter((t) => t.length >= 3);
+      if (roleTokens.some((tok) => r.includes(tok))) {
+        return true;
+      }
+    }
   }
-  return { allowed: true, cost };
+
+  // Direct overlap between role words and structure name
+  const roleWords = roleLower.split(/\s+/).filter((t) => t.length >= 4);
+  if (roleWords.some((w) => structText.includes(w))) {
+    return true;
+  }
+
+  // Check logical occupation -> workplace families
+  let matchedAnyFamily = false;
+  for (const family of ROLE_WORKPLACE_FAMILIES) {
+    if (family.rolePattern.test(roleLower)) {
+      matchedAnyFamily = true;
+      if (family.structurePattern.test(structText)) {
+        return true;
+      }
+    }
+  }
+  if (matchedAnyFamily) {
+    return false;
+  }
+
+  // Unclassified generic villager fits general food/market/workshop workplaces (never pure shelters).
+  return !PURE_DWELLING_RE.test(structText);
 }
 
 /**
- * Computes resources earned when an NPC completes a behavior loop step.
- * Non-working / playful NPCs (`canWork === false` or `grantsWorkYield === false`)
- * NEVER earn economic yields from buildings or actions.
+ * Immediate deterministic fallback for common-sense NPC work fit and rest
+ * readiness, used right away on topology changes and whenever Gemini is offline.
+ */
+export function computeFallbackNpcFit(
+  request: EvaluateNpcFitRequest,
+): EvaluateNpcFitResult {
+  const workableStructureIds: string[] = [];
+  if (request.canWork) {
+    for (const s of request.structures) {
+      if (doesRoleFitStructureFallback(request.role, s)) {
+        workableStructureIds.push(s.id);
+      }
+    }
+  }
+  const workableSet = new Set(workableStructureIds);
+
+  const matchStructureForTarget = (
+    target: string,
+  ): EvaluateNpcFitRequest["structures"][number] | undefined => {
+    const clean = target.trim().toLowerCase();
+    if (!clean) return undefined;
+    for (const s of request.structures) {
+      const l = s.label.trim().toLowerCase();
+      const subj = s.subject.trim().toLowerCase();
+      if (clean === l || clean === subj || (subj.length >= 3 && clean.includes(subj)) || (clean.length >= 3 && subj.includes(clean))) {
+        return s;
+      }
+    }
+    return undefined;
+  };
+
+  const stepVerdicts: NpcStepFitVerdict[] = [];
+  let hasWorkingStep = false;
+  let hasRestStep = false;
+
+  for (const step of request.steps) {
+    const isRest =
+      step.action === "rest" || /\b(rest|sleep|nap|slumber|relax)\b/i.test(step.summary);
+    if (isRest) {
+      hasRestStep = true;
+    }
+
+    const matched = matchStructureForTarget(step.target);
+    const isPassive = PASSIVE_NON_WORK_ACTIONS.has(step.action);
+    const fitsWork =
+      request.canWork &&
+      !isPassive &&
+      matched !== undefined &&
+      workableSet.has(matched.id);
+
+    if (fitsWork) {
+      hasWorkingStep = true;
+    }
+
+    let reason: string | undefined;
+    if (request.canWork && !isPassive && !fitsWork) {
+      if (!matched) {
+        reason = `No "${step.target}" drawn on parchment.`;
+      } else if (!matched.hasWorkYield && !matched.hasWorkerConversion) {
+        reason = `"${matched.label}" provides shelter/rest, not work yields.`;
+      } else {
+        reason = `${request.role} does not logically work at "${matched.label}".`;
+      }
+    }
+
+    stepVerdicts.push({
+      order: step.order,
+      ...(matched !== undefined ? { structureId: matched.id } : {}),
+      fitsWork,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+
+  const canWorkNow = !request.canWork
+    ? true
+    : workableStructureIds.length > 0 && hasWorkingStep;
+
+  let workIssue: string | undefined;
+  if (request.canWork && !canWorkNow) {
+    if (workableStructureIds.length === 0) {
+      workIssue = `Cannot work: No structure on the map fits ${request.npcName} (${request.role}).`;
+    } else {
+      workIssue = `Cannot work: ${request.npcName}'s loop has no work step targeting a matching workplace.`;
+    }
+  }
+
+  const hasRestPlace = request.structures.some(
+    (s) => s.supportsRest === true || s.housingSlots > 0,
+  );
+  const canRestNow = hasRestStep && hasRestPlace;
+  let restIssue: string | undefined;
+  if (!hasRestStep) {
+    restIssue = `Cannot rest: No Rest step in ${request.npcName}'s behavior loop.`;
+  } else if (!hasRestPlace) {
+    restIssue = `Cannot rest: No shelter, home, or resting place available on the parchment.`;
+  }
+
+  return {
+    workableStructureIds,
+    canWorkNow,
+    ...(workIssue !== undefined ? { workIssue } : {}),
+    canRestNow,
+    ...(restIssue !== undefined ? { restIssue } : {}),
+    stepVerdicts,
+    model: "fallback",
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Deducts an NPC's per-cycle food upkeep from supplies (Food & Supplies).
+ * Returns whether the NPC was fed (in Sandbox mode, upkeep always succeeds free).
+ */
+export function applyNpcFoodUpkeep(
+  state: ProgressionState,
+  foodUpkeep: number,
+): { paid: boolean; consumed: number } {
+  const safeUpkeep = Math.max(0, Math.round(foodUpkeep));
+  if (safeUpkeep <= 0 || state.sandboxMode) {
+    return { paid: true, consumed: 0 };
+  }
+  if (state.resources.supplies >= safeUpkeep) {
+    state.resources.supplies -= safeUpkeep;
+    return { paid: true, consumed: safeUpkeep };
+  }
+  return { paid: false, consumed: 0 };
+}
+
+export interface ResolveNpcStepEconomyInput {
+  state: ProgressionState;
+  action: NpcActionType;
+  canWork: boolean;
+  grantsWorkYield: boolean;
+  isHungry?: boolean;
+  fitsWork: boolean;
+  structure?: {
+    visitYield?: Readonly<ResourceBundle>;
+    conversion?: Readonly<StructureConversionSpec>;
+  };
+}
+
+/**
+ * Resolves the economic effect of an NPC completing one behavior step:
+ * 1. Resting/waiting/staying at a home/shelter NEVER pays direct work yields.
+ * 2. Patron resource conversions (e.g. Tavern: 3 Food -> 9 Coins) can trigger
+ *    when ANY NPC visits/rests there as a patron if input resources are available.
+ * 3. Worker conversions & direct work yields require a fitted, fed working NPC
+ *    performing an active work action at a matching structure.
+ */
+export function resolveNpcStepEconomy(
+  input: ResolveNpcStepEconomyInput,
+): ActivityReward {
+  const { state, action, canWork, grantsWorkYield, isHungry, fitsWork, structure } =
+    input;
+  const zero: ActivityReward = {
+    resources: { ink: 0, coins: 0, supplies: 0 },
+    renown: 0,
+    reason: "no_yield",
+  };
+
+  if (!structure) {
+    return zero;
+  }
+
+  const isPassive = PASSIVE_NON_WORK_ACTIONS.has(action);
+  const conv = structure.conversion;
+
+  // 1) Check patron conversion (can trigger even on rest/interact or for playful patrons!).
+  if (conv && (conv.trigger === "patron" || conv.trigger === "any")) {
+    const canRunPatron =
+      action === "rest" ||
+      action === "interact" ||
+      action === "trade" ||
+      action === "wait" ||
+      (conv.trigger === "any" && fitsWork);
+    if (canRunPatron) {
+      const inp = clampNonNegativeBundle(conv.input);
+      const out = clampNonNegativeBundle(conv.output);
+      if (state.sandboxMode || canAfford(state.resources, inp)) {
+        if (!state.sandboxMode) {
+          state.resources.ink -= inp.ink;
+          state.resources.coins -= inp.coins;
+          state.resources.supplies -= inp.supplies;
+        }
+        grantResources(state, out, 2);
+        return {
+          resources: out,
+          consumed: state.sandboxMode ? { ink: 0, coins: 0, supplies: 0 } : inp,
+          renown: 2,
+          reason: "patron_conversion",
+        };
+      }
+      return { ...zero, reason: "conversion_missing_input" };
+    }
+  }
+
+  // 2) Passive actions (rest/wait/move_to) NEVER grant direct work yields.
+  if (isPassive) {
+    return { ...zero, reason: "rest_no_work_yield" };
+  }
+
+  // 3) Working actions require a working, fed, logically fitted NPC.
+  if (!canWork || !grantsWorkYield) {
+    return { ...zero, reason: "non_working" };
+  }
+  if (isHungry) {
+    return { ...zero, reason: "hungry" };
+  }
+  if (!fitsWork) {
+    return { ...zero, reason: "poor_work_fit" };
+  }
+
+  // 4) Worker conversion (e.g. Blacksmith: 2 Supplies -> 8 Coins).
+  if (conv && (conv.trigger === "worker" || conv.trigger === "any")) {
+    const inp = clampNonNegativeBundle(conv.input);
+    const out = clampNonNegativeBundle(conv.output);
+    if (state.sandboxMode || canAfford(state.resources, inp)) {
+      if (!state.sandboxMode) {
+        state.resources.ink -= inp.ink;
+        state.resources.coins -= inp.coins;
+        state.resources.supplies -= inp.supplies;
+      }
+      grantResources(state, out, 2);
+      return {
+        resources: out,
+        consumed: state.sandboxMode ? { ink: 0, coins: 0, supplies: 0 } : inp,
+        renown: 2,
+        reason: "worker_conversion",
+      };
+    }
+    return { ...zero, reason: "conversion_missing_input" };
+  }
+
+  // 5) Direct work visitYield (e.g. Farm -> +6 Food, Library -> +4 Ink, Market -> +6 Coins).
+  const y = clampNonNegativeBundle(structure.visitYield);
+  if (y.ink <= 0 && y.coins <= 0 && y.supplies <= 0) {
+    return { ...zero, reason: "shelter_zero_yield" };
+  }
+  grantResources(state, y, 2);
+  return {
+    resources: y,
+    renown: 2,
+    reason: action,
+  };
+}
+
+/**
+ * Pure helper computing direct work yield for a single step without mutating state.
+ * Resting/waiting, non-working NPCs, and unfitted placements always yield 0.
  */
 export function computeNpcStepReward(
   action: NpcActionType,
-  matchedStructureTier = 1,
   structureVisitYield?: Readonly<ResourceBundle>,
-  options?: { canWork?: boolean; grantsWorkYield?: boolean },
+  options?: { canWork?: boolean; grantsWorkYield?: boolean; fitsWork?: boolean; isHungry?: boolean },
 ): ActivityReward {
+  if (PASSIVE_NON_WORK_ACTIONS.has(action)) {
+    return {
+      resources: { ink: 0, coins: 0, supplies: 0 },
+      renown: 0,
+      reason: "rest_no_work_yield",
+    };
+  }
   if (options?.canWork === false || options?.grantsWorkYield === false) {
     return {
       resources: { ink: 0, coins: 0, supplies: 0 },
@@ -868,72 +1280,31 @@ export function computeNpcStepReward(
       reason: "non_working",
     };
   }
-
-  const tierBonus = Math.max(0, matchedStructureTier - 1);
-
-  if (structureVisitYield) {
-    const actionBonusInk = action === "patrol" || action === "guard" ? 2 : 0;
-    const actionBonusCoins = action === "trade" || action === "interact" ? 3 : 0;
-    const actionBonusSupplies = action === "gather" || action === "craft" ? 3 : 0;
+  if (options?.isHungry) {
     return {
-      resources: {
-        ink: Math.max(0, Math.round(structureVisitYield.ink + actionBonusInk)),
-        coins: Math.max(0, Math.round(structureVisitYield.coins + actionBonusCoins)),
-        supplies: Math.max(
-          0,
-          Math.round(structureVisitYield.supplies + actionBonusSupplies),
-        ),
-      },
-      renown: 2 + tierBonus,
-      reason: action,
+      resources: { ink: 0, coins: 0, supplies: 0 },
+      renown: 0,
+      reason: "hungry",
     };
   }
-
-  let ink = 3;
-  let coins = 5;
-  let supplies = 3;
-
-  switch (action) {
-    case "trade":
-      ink = 3;
-      coins = 12 + tierBonus * 4;
-      supplies = 2;
-      break;
-    case "interact":
-      ink = 4;
-      coins = 9 + tierBonus * 3;
-      supplies = 3;
-      break;
-    case "gather":
-      ink = 2;
-      coins = 4;
-      supplies = 10 + tierBonus * 4;
-      break;
-    case "craft":
-      ink = 3;
-      coins = 7 + tierBonus * 3;
-      supplies = 8 + tierBonus * 3;
-      break;
-    case "patrol":
-    case "guard":
-      ink = 6 + tierBonus * 2;
-      coins = 6 + tierBonus * 2;
-      supplies = 2;
-      break;
-    case "move_to":
-    case "wait":
-    case "rest":
-    case "custom":
-    default:
-      ink = 4 + tierBonus;
-      coins = 4 + tierBonus;
-      supplies = 4 + tierBonus;
-      break;
+  if (options?.fitsWork === false || !structureVisitYield) {
+    return {
+      resources: { ink: 0, coins: 0, supplies: 0 },
+      renown: 0,
+      reason: "poor_work_fit",
+    };
   }
-
+  const y = clampNonNegativeBundle(structureVisitYield);
+  if (y.ink <= 0 && y.coins <= 0 && y.supplies <= 0) {
+    return {
+      resources: { ink: 0, coins: 0, supplies: 0 },
+      renown: 0,
+      reason: "shelter_zero_yield",
+    };
+  }
   return {
-    resources: { ink, coins, supplies },
-    renown: 2 + tierBonus,
+    resources: y,
+    renown: 2,
     reason: action,
   };
 }
@@ -942,18 +1313,17 @@ export function computePlacementReward(
   role: "map" | "structure" | "npc",
   scale: MapScale,
 ): ActivityReward {
+  const scaleBonus = SCALE_RULES[scale].order * 4;
   if (role === "structure") {
-    const scaleBonus = SCALE_RULES[scale].order * 4;
     return {
-      resources: { ink: 0, coins: 0, supplies: 5 + scaleBonus },
+      resources: { ink: 0, coins: 0, supplies: 0 },
       renown: 8 + scaleBonus,
       reason: "structure_placed",
     };
   }
   if (role === "map") {
-    const scaleBonus = SCALE_RULES[scale].order * 5;
     return {
-      resources: { ink: 5 + scaleBonus, coins: 0, supplies: 5 },
+      resources: { ink: 0, coins: 0, supplies: 0 },
       renown: 10 + scaleBonus,
       reason: "map_charted",
     };
@@ -962,14 +1332,5 @@ export function computePlacementReward(
     resources: { ink: 0, coins: 0, supplies: 0 },
     renown: 5,
     reason: "npc_recruited",
-  };
-}
-
-export function computeUpgradeReward(newTier: number): ActivityReward {
-  const safeTier = Math.max(2, Math.min(MAX_STRUCTURE_TIER, Math.round(newTier)));
-  return {
-    resources: { ink: 4 * safeTier, coins: 0, supplies: 0 },
-    renown: 10 * safeTier,
-    reason: `upgrade_t${safeTier}`,
   };
 }

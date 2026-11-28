@@ -1,6 +1,7 @@
 import type {
   CompiledNpcLoop,
   RegionCreationCategory,
+  StructureConversionSpec,
   StructureSizeCategory,
 } from "./apiTypes";
 import type { MapScale } from "./inkStyle";
@@ -35,7 +36,11 @@ export interface BlueprintEntry {
   cost: ResourceBundle;
   housingSlots: number;
   housingCost: number;
+  foodUpkeep?: number;
   visitYield?: ResourceBundle;
+  conversion?: StructureConversionSpec;
+  workRoles?: string[];
+  supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
@@ -68,7 +73,11 @@ export interface RememberBlueprintInput {
   cost: ResourceBundle;
   housingSlots: number;
   housingCost: number;
+  foodUpkeep?: number;
   visitYield?: ResourceBundle;
+  conversion?: StructureConversionSpec;
+  workRoles?: string[];
+  supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
@@ -321,14 +330,18 @@ export function buildCategorySummaries(
       fallbackIconId: allIconId,
       isVirtual: true,
     },
-    {
+  ];
+
+  // Hide the Favorites category whenever its count is 0.
+  if (favCount > 0) {
+    summaries.push({
       id: CATALOG_FAVORITES_FILTER,
       label: "Favorites",
       count: favCount,
       fallbackIconId: "res-coins",
       isVirtual: true,
-    },
-  ];
+    });
+  }
 
   for (const catName of dynamicNames) {
     const items = byCategory.get(catName) ?? [];
@@ -551,8 +564,43 @@ function parsePersistedEntry(raw: unknown): BlueprintEntry | undefined {
       entry.regionBounds = { widthRatio: wr, heightRatio: hr };
     }
   }
+  if (typeof raw["foodUpkeep"] === "number" && Number.isFinite(raw["foodUpkeep"])) {
+    entry.foodUpkeep = Math.max(0, Math.min(6, Math.round(raw["foodUpkeep"])));
+  } else if (kind === "npc") {
+    entry.foodUpkeep = entry.canWork ? 2 : 1;
+  }
   if (isRecord(raw["visitYield"])) {
     entry.visitYield = parseBundle(raw["visitYield"]);
+  }
+  if (isRecord(raw["conversion"])) {
+    const c = raw["conversion"];
+    const t = c["trigger"];
+    const inp = parseBundle(c["input"]);
+    const out = parseBundle(c["output"]);
+    if (
+      (inp.ink > 0 || inp.coins > 0 || inp.supplies > 0) &&
+      (out.ink > 0 || out.coins > 0 || out.supplies > 0)
+    ) {
+      entry.conversion = {
+        input: inp,
+        output: out,
+        trigger: t === "patron" || t === "worker" || t === "any" ? t : "worker",
+        description:
+          typeof c["description"] === "string" ? c["description"].trim() : "",
+      };
+    }
+  }
+  if (Array.isArray(raw["workRoles"])) {
+    const roles = raw["workRoles"]
+      .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+      .map((r) => r.trim())
+      .slice(0, 6);
+    if (roles.length > 0) {
+      entry.workRoles = roles;
+    }
+  }
+  if (typeof raw["supportsRest"] === "boolean") {
+    entry.supportsRest = raw["supportsRest"];
   }
   const rawSize = raw["sizeCategory"];
   if (
@@ -739,8 +787,27 @@ export function createBlueprintCatalogStore(
       cost: { ...input.cost },
       housingSlots: Math.max(0, Math.round(input.housingSlots)),
       housingCost: Math.max(0, Math.round(input.housingCost)),
+      ...(input.foodUpkeep !== undefined
+        ? { foodUpkeep: Math.max(0, Math.min(6, Math.round(input.foodUpkeep))) }
+        : {}),
       ...(input.visitYield !== undefined
         ? { visitYield: { ...input.visitYield } }
+        : {}),
+      ...(input.conversion !== undefined
+        ? {
+            conversion: {
+              input: { ...input.conversion.input },
+              output: { ...input.conversion.output },
+              trigger: input.conversion.trigger,
+              description: input.conversion.description,
+            },
+          }
+        : {}),
+      ...(input.workRoles !== undefined
+        ? { workRoles: [...input.workRoles] }
+        : {}),
+      ...(input.supportsRest !== undefined
+        ? { supportsRest: input.supportsRest }
         : {}),
       ...(input.sizeCategory !== undefined ? { sizeCategory: input.sizeCategory } : {}),
       ...(input.creationCategory !== undefined

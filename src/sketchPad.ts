@@ -138,6 +138,7 @@ export interface RegionSketchPadController {
   hasInk(): boolean;
   captureSnapshot(): SketchPadSnapshot;
   restoreSnapshot(snapshot: SketchPadSnapshot, cssWidth: number, cssHeight: number): void;
+  loadImageOntoCanvas(imageUrl: string): Promise<boolean>;
   exportReferencePng(): string | undefined;
   destroy(): void;
 }
@@ -407,6 +408,60 @@ export function createRegionSketchPad(
     onStrokeChange?.(dirtyInkFlag);
   };
 
+  const loadImageOntoCanvas = (imageUrl: string): Promise<boolean> => {
+    if (
+      !imageUrl ||
+      typeof Image === "undefined" ||
+      canvas.width <= 0 ||
+      canvas.height <= 0
+    ) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        const ctx = getContext();
+        if (!ctx || canvas.width <= 0 || canvas.height <= 0) {
+          resolve(false);
+          return;
+        }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.globalCompositeOperation = "source-over";
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+
+        const natW = Math.max(1, img.naturalWidth || canvas.width);
+        const natH = Math.max(1, img.naturalHeight || canvas.height);
+        const ratio = natW / natH;
+        const pad = Math.round(Math.min(canvas.width, canvas.height) * 0.04);
+        const availW = Math.max(1, canvas.width - pad * 2);
+        const availH = Math.max(1, canvas.height - pad * 2);
+
+        let drawW = availW;
+        let drawH = availH;
+        if (availW / availH > ratio) {
+          drawH = availH;
+          drawW = drawH * ratio;
+        } else {
+          drawW = availW;
+          drawH = drawW / ratio;
+        }
+        const drawX = (canvas.width - drawW) * 0.5;
+        const drawY = (canvas.height - drawH) * 0.5;
+        ctx.drawImage(img, drawX, drawY, drawW, drawH);
+
+        dirtyInkFlag = canvasHasVisibleInk(canvas);
+        onStrokeChange?.(dirtyInkFlag);
+        resolve(dirtyInkFlag);
+      };
+      img.onerror = () => {
+        resolve(false);
+      };
+      img.src = imageUrl;
+    });
+  };
+
   const exportReferencePng = (): string | undefined =>
     exportSketchOnPlainWhitePng(canvas);
 
@@ -430,6 +485,7 @@ export function createRegionSketchPad(
     hasInk,
     captureSnapshot,
     restoreSnapshot,
+    loadImageOntoCanvas,
     exportReferencePng,
     destroy,
   };

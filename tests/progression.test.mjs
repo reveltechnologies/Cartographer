@@ -6,14 +6,17 @@ import {
   createNpcRuntime,
 } from "../src/npcLoopEngine.ts";
 import {
+  applyNpcFoodUpkeep,
   checkHousingCapacity,
   checkPlacementCapacity,
-  checkUpgradeEligibility,
+  clampNonNegativeBundle,
+  computeDeltaCost,
   computeFallbackNpcDraft,
+  computeFallbackNpcFit,
   computeFallbackStructureEconomy,
+  computeFallbackStructureRedraw,
   computeNpcStepReward,
   computePlacementReward,
-  computeUpgradeReward,
   createInitialProgressionState,
   doesStructureConcealInside,
   evaluateScaleUnlock,
@@ -23,6 +26,7 @@ import {
   NPC_SPAWN_COST,
   REDRAW_COST,
   refundResources,
+  resolveNpcStepEconomy,
   SCALE_RULES,
   spendResources,
   unlockMapScale,
@@ -36,7 +40,7 @@ test("spendResources enforces treasury limits, supports refunding on failure, an
   // Affordable redraw
   const okRedraw = spendResources(state, REDRAW_COST);
   assert.equal(okRedraw.ok, true);
-  assert.equal(state.resources.ink, 5);
+  assert.equal(state.resources.ink, 10 - REDRAW_COST.ink);
 
   // Refund restores ink
   refundResources(state, REDRAW_COST);
@@ -58,47 +62,120 @@ test("spendResources enforces treasury limits, supports refunding on failure, an
   assert.equal(state.resources.ink, 10);
 });
 
-test("NPC step rewards vary by action and scale up when visiting upgraded structures", () => {
-  const tradeT1 = computeNpcStepReward("trade", 1);
-  const tradeT3 = computeNpcStepReward("trade", 3);
-  const gatherT1 = computeNpcStepReward("gather", 1);
+test("rebalanced structures specialize, resting at homes pays 0 work yield, and patron/worker conversions consume inputs", () => {
+  // Cottage gives housing + rest and STRICTLY zero work yield
+  const cottage = computeFallbackStructureEconomy({
+    subject: "cottage",
+    scale: "town",
+    regionAreaRatio: 0.05,
+  });
+  assert.ok(cottage.housingSlots >= 2);
+  assert.equal(cottage.supportsRest, true);
+  assert.deepEqual(cottage.visitYield, { ink: 0, coins: 0, supplies: 0 });
+  assert.equal(cottage.conversion, undefined);
 
-  assert.ok(tradeT1.resources.coins > gatherT1.resources.coins);
-  assert.ok(gatherT1.resources.supplies > tradeT1.resources.supplies);
-  assert.ok(tradeT3.resources.coins > tradeT1.resources.coins);
-  assert.ok(tradeT3.renown > tradeT1.renown);
+  // Farm produces Food/Supplies with 0 housing
+  const farm = computeFallbackStructureEconomy({
+    subject: "wheat farm",
+    scale: "town",
+    regionAreaRatio: 0.08,
+  });
+  assert.equal(farm.housingSlots, 0);
+  assert.ok(farm.visitYield.supplies >= 4);
+  assert.equal(farm.visitYield.coins, 0);
 
+  // Tavern has patron conversion (Food -> Coins), modest lodging, and rest support
+  const tavern = computeFallbackStructureEconomy({
+    subject: "tavern",
+    scale: "town",
+    regionAreaRatio: 0.09,
+  });
+  assert.ok(tavern.housingSlots >= 1);
+  assert.equal(tavern.supportsRest, true);
+  assert.ok(tavern.conversion);
+  assert.equal(tavern.conversion?.trigger, "patron");
+  assert.ok((tavern.conversion?.input.supplies ?? 0) > 0);
+  assert.ok((tavern.conversion?.output.coins ?? 0) > 0);
+
+  // Blacksmith has worker conversion (Supplies -> Coins) and 0 housing
+  const blacksmith = computeFallbackStructureEconomy({
+    subject: "blacksmith",
+    scale: "town",
+    regionAreaRatio: 0.06,
+  });
+  assert.equal(blacksmith.housingSlots, 0);
+  assert.equal(blacksmith.supportsRest, false);
+  assert.equal(blacksmith.conversion?.trigger, "worker");
+
+  // Resting or staying at a home NEVER pays work yields
+  const state = createInitialProgressionState({
+    resources: { ink: 20, coins: 20, supplies: 10 },
+  });
+  const restAtHome = resolveNpcStepEconomy({
+    state,
+    action: "rest",
+    canWork: true,
+    grantsWorkYield: true,
+    fitsWork: true,
+    structure: { visitYield: farm.visitYield },
+  });
+  assert.deepEqual(restAtHome.resources, { ink: 0, coins: 0, supplies: 0 });
+  assert.equal(restAtHome.reason, "rest_no_work_yield");
+
+  // Patron visiting/resting at Tavern consumes Food and produces Coins (even for non-working NPC!)
+  const suppliesBefore = state.resources.supplies;
+  const coinsBefore = state.resources.coins;
+  const patronRest = resolveNpcStepEconomy({
+    state,
+    action: "rest",
+    canWork: false,
+    grantsWorkYield: false,
+    fitsWork: false,
+    structure: { conversion: tavern.conversion },
+  });
+  assert.equal(patronRest.reason, "patron_conversion");
+  assert.equal(
+    state.resources.supplies,
+    suppliesBefore - (tavern.conversion?.input.supplies ?? 0),
+  );
+  assert.equal(
+    state.resources.coins,
+    coinsBefore + (tavern.conversion?.output.coins ?? 0),
+  );
+
+  // If food runs out, patron conversion does NOT generate free coins
+  state.resources.supplies = 0;
+  const coinsBeforeDry = state.resources.coins;
+  const dryPatron = resolveNpcStepEconomy({
+    state,
+    action: "rest",
+    canWork: true,
+    grantsWorkYield: true,
+    fitsWork: true,
+    structure: { conversion: tavern.conversion },
+  });
+  assert.equal(dryPatron.reason, "conversion_missing_input");
+  assert.equal(state.resources.coins, coinsBeforeDry);
+
+  // Placement no longer hands out free supplies
   const placeBonus = computePlacementReward("structure", "town");
-  assert.ok(placeBonus.resources.supplies > 0);
+  assert.deepEqual(placeBonus.resources, { ink: 0, coins: 0, supplies: 0 });
   assert.ok(placeBonus.renown > 0);
-
-  const upgradeBonus = computeUpgradeReward(2);
-  assert.ok(upgradeBonus.resources.ink > 0);
-  assert.ok(upgradeBonus.renown > 0);
 });
 
-test("map-scale expansion unlocks District -> Region -> Continent, raising tier caps and placement capacity", () => {
+test("map-scale expansion unlocks District -> Region -> Continent without structure tier gates", () => {
   const state = createInitialProgressionState();
   assert.deepEqual(getActiveLimits(state), {
     highestScale: "town",
-    maxTier: 2,
     maxStructures: 6,
     maxNpcs: 4,
   });
-
-  // Town scale caps upgrades at Tier 2; Tier 3 is blocked until District unlocks
-  const t3Blocked = checkUpgradeEligibility(state, 3);
-  assert.equal(t3Blocked.allowed, false);
-  if (!t3Blocked.allowed) {
-    assert.ok(t3Blocked.message.includes("District"));
-  }
 
   // Town capacity check rejects 7th structure
   const atCap = checkPlacementCapacity(state, "structure", {
     structures: 6,
     npcs: 1,
     maps: 0,
-    highestStructureTier: 2,
   });
   assert.equal(atCap.allowed, false);
   if (!atCap.allowed) {
@@ -110,7 +187,6 @@ test("map-scale expansion unlocks District -> Region -> Continent, raising tier 
     structures: 5,
     npcs: 3,
     maps: 0,
-    highestStructureTier: 2,
   });
   assert.equal(skipRegion.canUnlockNow, false);
   assert.ok(skipRegion.missingReason?.includes("District"));
@@ -120,7 +196,6 @@ test("map-scale expansion unlocks District -> Region -> Continent, raising tier 
     structures: 2,
     npcs: 1,
     maps: 0,
-    highestStructureTier: 1,
   };
   const evalDistrict = evaluateScaleUnlock(state, "district", districtCounts);
   assert.equal(evalDistrict.canUnlockNow, true);
@@ -129,15 +204,9 @@ test("map-scale expansion unlocks District -> Region -> Continent, raising tier 
   assert.equal(unlockDistrict.ok, true);
   assert.deepEqual(getActiveLimits(state), {
     highestScale: "district",
-    maxTier: 3,
     maxStructures: 12,
     maxNpcs: 8,
   });
-
-  // Now Tier 3 upgrades are eligible once affordable
-  grantResources(state, { ink: 50, coins: 100, supplies: 50 });
-  const t3Allowed = checkUpgradeEligibility(state, 3);
-  assert.equal(t3Allowed.allowed, true);
 
   // Unlock Region and Continent sequentially
   grantResources(state, { ink: 200, coins: 400, supplies: 200 });
@@ -145,19 +214,16 @@ test("map-scale expansion unlocks District -> Region -> Continent, raising tier 
     structures: SCALE_RULES.region.requiredStructures,
     npcs: SCALE_RULES.region.requiredNpcs,
     maps: 0,
-    highestStructureTier: SCALE_RULES.region.requiredHighestTier,
   });
   assert.equal(unlockRegion.ok, true);
-  assert.equal(getActiveLimits(state).maxTier, 4);
+  assert.equal(getActiveLimits(state).maxStructures, 20);
 
   const unlockContinent = unlockMapScale(state, "continent", {
     structures: SCALE_RULES.continent.requiredStructures,
     npcs: SCALE_RULES.continent.requiredNpcs,
     maps: 0,
-    highestStructureTier: SCALE_RULES.continent.requiredHighestTier,
   });
   assert.equal(unlockContinent.ok, true);
-  assert.equal(getActiveLimits(state).maxTier, 5);
   assert.equal(getActiveLimits(state).maxStructures, 32);
 });
 
@@ -234,7 +300,6 @@ test("Housing capacity blocks NPC creation when full, scales with structure size
     structures: 1,
     npcs: 2,
     maps: 0,
-    highestStructureTier: 1,
     housingUsed: 2,
     housingCapacity: 2,
   });
@@ -248,55 +313,174 @@ test("Housing capacity blocks NPC creation when full, scales with structure size
     structures: 1,
     npcs: 1,
     maps: 0,
-    highestStructureTier: 1,
     housingUsed: 1,
     housingCapacity: 3,
   });
   assert.equal(openCheck.allowed, true);
 
-  // Larger tavern costs more, grants more housing, and yields more than a small tavern
-  const smallTavern = computeFallbackStructureEconomy({
-    subject: "tavern",
+  // Larger cottage costs more and grants more housing than a small cottage, with 0 work yield
+  const smallCottage = computeFallbackStructureEconomy({
+    subject: "cottage",
     scale: "town",
-    tier: 1,
     regionAreaRatio: 0.025,
   });
-  const largeTavern = computeFallbackStructureEconomy({
-    subject: "tavern",
+  const largeCottage = computeFallbackStructureEconomy({
+    subject: "cottage",
     scale: "town",
-    tier: 1,
     regionAreaRatio: 0.14,
   });
-  const well = computeFallbackStructureEconomy({
-    subject: "stone well",
+  const farm = computeFallbackStructureEconomy({
+    subject: "wheat farm",
     scale: "town",
-    tier: 1,
-    regionAreaRatio: 0.03,
+    regionAreaRatio: 0.08,
   });
 
-  assert.equal(smallTavern.sizeCategory, "small");
-  assert.equal(largeTavern.sizeCategory, "large");
-  assert.ok(largeTavern.cost.coins > smallTavern.cost.coins);
-  assert.ok(largeTavern.housingSlots > smallTavern.housingSlots);
-  assert.ok(largeTavern.visitYield.coins > smallTavern.visitYield.coins);
-  assert.equal(well.housingSlots, 0);
+  assert.equal(smallCottage.sizeCategory, "small");
+  assert.equal(largeCottage.sizeCategory, "large");
+  assert.ok(largeCottage.cost.coins > smallCottage.cost.coins);
+  assert.ok(largeCottage.housingSlots > smallCottage.housingSlots);
+  assert.deepEqual(largeCottage.visitYield, { ink: 0, coins: 0, supplies: 0 });
+  assert.equal(farm.housingSlots, 0);
 
-  // NPC visiting a structure with evaluated visitYield earns that structure's yield
-  const visitReward = computeNpcStepReward("trade", 1, largeTavern.visitYield);
-  assert.ok(visitReward.resources.coins >= largeTavern.visitYield.coins);
-  assert.ok(visitReward.resources.supplies >= largeTavern.visitYield.supplies);
+  // Working fitted NPC visiting a food producer earns its yield
+  const visitReward = computeNpcStepReward("gather", farm.visitYield, {
+    canWork: true,
+    grantsWorkYield: true,
+    fitsWork: true,
+  });
+  assert.equal(visitReward.resources.supplies, farm.visitYield.supplies);
 
-  // Fallback NPC draft produces a clean loop referencing drawn landmarks
+  // Unfitted NPC earns 0 work yield
+  const unfittedReward = computeNpcStepReward("gather", farm.visitYield, {
+    canWork: true,
+    grantsWorkYield: true,
+    fitsWork: false,
+  });
+  assert.deepEqual(unfittedReward.resources, { ink: 0, coins: 0, supplies: 0 });
+
+  // Fallback NPC draft assigns scaled foodUpkeep and includes a rest step
   const draft = computeFallbackNpcDraft({
-    prompt: "tavern keeper",
-    landmarkNames: ["Tavern", "Stone Well"],
+    prompt: "farmer",
+    landmarkNames: ["Wheat Farm", "Cottage"],
   });
   assert.equal(draft.housingCost, 1);
-  assert.ok(draft.cost.ink > 0 && draft.cost.coins > 0);
+  assert.equal(draft.foodUpkeep, 2);
   assert.equal(draft.canWork, true);
   assert.equal(draft.grantsWorkYield, true);
-  assert.ok(draft.loop.steps.length >= 2);
-  assert.equal(draft.loop.steps[0]?.target, "Tavern");
+  assert.ok(draft.loop.steps.some((s) => s.action === "rest"));
+
+  const skilledDraft = computeFallbackNpcDraft({
+    prompt: "master blacksmith",
+    landmarkNames: ["Blacksmith", "Cottage"],
+  });
+  assert.equal(skilledDraft.foodUpkeep, 3);
+});
+
+test("NPC food upkeep, common-sense work/rest fit, and Redraw delta cost clamping (>= 0)", () => {
+  // Food upkeep deducts supplies cleanly and blocks when short
+  const state = createInitialProgressionState({
+    resources: { ink: 20, coins: 20, supplies: 3 },
+  });
+  const fed = applyNpcFoodUpkeep(state, 2);
+  assert.deepEqual(fed, { paid: true, consumed: 2 });
+  assert.equal(state.resources.supplies, 1);
+
+  const hungry = applyNpcFoodUpkeep(state, 2);
+  assert.deepEqual(hungry, { paid: false, consumed: 0 });
+  assert.equal(state.resources.supplies, 1);
+
+  // Sandbox mode bypasses food upkeep
+  state.sandboxMode = true;
+  assert.deepEqual(applyNpcFoodUpkeep(state, 5), { paid: true, consumed: 0 });
+  state.sandboxMode = false;
+
+  // Common-sense NPC work fit & rest status evaluation
+  const blacksmithNoForge = computeFallbackNpcFit({
+    npcName: "Orin",
+    role: "blacksmith",
+    canWork: true,
+    steps: [
+      { order: 1, action: "craft", target: "Cottage", summary: "Forge iron" },
+      { order: 2, action: "rest", target: "Cottage", summary: "Sleep at cottage" },
+    ],
+    structures: [
+      {
+        id: "s-cottage",
+        label: "Cottage",
+        subject: "cottage",
+        housingSlots: 2,
+        concealsInside: true,
+        supportsRest: true,
+        hasWorkYield: false,
+        hasPatronConversion: false,
+        hasWorkerConversion: false,
+      },
+    ],
+  });
+  assert.equal(blacksmithNoForge.canWorkNow, false);
+  assert.ok(blacksmithNoForge.workIssue);
+  assert.equal(blacksmithNoForge.canRestNow, true);
+
+  // Adding a Forge fixes work fit; removing the rest step triggers restIssue
+  const blacksmithNoRest = computeFallbackNpcFit({
+    npcName: "Orin",
+    role: "blacksmith",
+    canWork: true,
+    steps: [
+      { order: 1, action: "craft", target: "Blacksmith", summary: "Forge blades" },
+    ],
+    structures: [
+      {
+        id: "s-cottage",
+        label: "Cottage",
+        subject: "cottage",
+        housingSlots: 2,
+        concealsInside: true,
+        supportsRest: true,
+        hasWorkYield: false,
+        hasPatronConversion: false,
+        hasWorkerConversion: false,
+      },
+      {
+        id: "s-forge",
+        label: "Blacksmith",
+        subject: "blacksmith",
+        housingSlots: 0,
+        concealsInside: true,
+        supportsRest: false,
+        hasWorkYield: false,
+        hasPatronConversion: false,
+        hasWorkerConversion: true,
+        workRoles: ["blacksmith", "smith"],
+      },
+    ],
+  });
+  assert.equal(blacksmithNoRest.canWorkNow, true);
+  assert.equal(blacksmithNoRest.canRestNow, false);
+  assert.ok(blacksmithNoRest.restIssue);
+
+  // Redraw delta cost is STRICTLY clamped >= 0 even when downsizing/erasing parts
+  assert.deepEqual(
+    clampNonNegativeBundle({ ink: -5, coins: -12, supplies: 4 }),
+    { ink: 0, coins: 0, supplies: 4 },
+  );
+  const shrinkDelta = computeDeltaCost(
+    { ink: 25, coins: 40, supplies: 15 },
+    { ink: 8, coins: 10, supplies: 0 },
+    3,
+  );
+  assert.deepEqual(shrinkDelta, { ink: 3, coins: 0, supplies: 0 });
+
+  const redrawShrink = computeFallbackStructureRedraw({
+    previousSubject: "grand tavern",
+    previousCost: { ink: 30, coins: 60, supplies: 20 },
+    editText: "small cottage",
+    scale: "town",
+    regionAreaRatio: 0.02,
+  });
+  assert.ok(redrawShrink.deltaCost.ink >= 0);
+  assert.equal(redrawShrink.deltaCost.coins, 0);
+  assert.equal(redrawShrink.deltaCost.supplies, 0);
 });
 
 test("Structure interior concealment and non-working playful NPCs (e.g. Joker/Bard) never grant building yields", () => {
@@ -308,22 +492,19 @@ test("Structure interior concealment and non-working playful NPCs (e.g. Joker/Ba
   assert.equal(doesStructureConcealInside("cobblestone lane"), false);
   assert.equal(doesStructureConcealInside("market stall"), false);
 
-  const tavernEcon = computeFallbackStructureEconomy({
-    subject: "tavern",
+  const farmEcon = computeFallbackStructureEconomy({
+    subject: "wheat farm",
     scale: "town",
-    tier: 1,
     regionAreaRatio: 0.1,
   });
   const wellEcon = computeFallbackStructureEconomy({
     subject: "stone well",
     scale: "town",
-    tier: 1,
     regionAreaRatio: 0.04,
   });
-  assert.equal(tavernEcon.concealsInside, true);
   assert.equal(wellEcon.concealsInside, false);
 
-  // Playful/whimsical roles are detected as non-working
+  // Playful/whimsical roles are detected as non-working with minimal foodUpkeep = 1
   assert.equal(isNonWorkingNpcRole("town joker"), true);
   assert.equal(isNonWorkingNpcRole("wandering bard"), true);
   assert.equal(isNonWorkingNpcRole("tavern keeper"), false);
@@ -335,27 +516,24 @@ test("Structure interior concealment and non-working playful NPCs (e.g. Joker/Ba
   });
   assert.equal(jokerDraft.canWork, false);
   assert.equal(jokerDraft.grantsWorkYield, false);
-  assert.equal(jokerDraft.loop.canWork, false);
-  assert.equal(jokerDraft.loop.grantsWorkYield, false);
+  assert.equal(jokerDraft.foodUpkeep, 1);
 
-  // Even when a non-working NPC visits a high-yield T3 building, reward MUST be strictly zero!
-  const blockedYield = computeNpcStepReward(
-    "trade",
-    3,
-    tavernEcon.visitYield,
-    { canWork: false, grantsWorkYield: false },
-  );
+  // Even when a non-working NPC visits a producing farm, direct work reward MUST be strictly zero!
+  const blockedYield = computeNpcStepReward("gather", farmEcon.visitYield, {
+    canWork: false,
+    grantsWorkYield: false,
+    fitsWork: true,
+  });
   assert.deepEqual(blockedYield.resources, { ink: 0, coins: 0, supplies: 0 });
   assert.equal(blockedYield.renown, 0);
   assert.equal(blockedYield.reason, "non_working");
 
-  // Working NPC visiting the exact same building earns full yield
-  const workingYield = computeNpcStepReward(
-    "trade",
-    3,
-    tavernEcon.visitYield,
-    { canWork: true, grantsWorkYield: true },
-  );
-  assert.ok(workingYield.resources.coins >= tavernEcon.visitYield.coins);
+  // Working fitted NPC visiting the exact same farm earns full yield
+  const workingYield = computeNpcStepReward("gather", farmEcon.visitYield, {
+    canWork: true,
+    grantsWorkYield: true,
+    fitsWork: true,
+  });
+  assert.equal(workingYield.resources.supplies, farmEcon.visitYield.supplies);
   assert.ok(workingYield.renown > 0);
 });

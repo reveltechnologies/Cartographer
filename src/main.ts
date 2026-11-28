@@ -3,7 +3,9 @@ import {
   categorizeBlueprint,
   compileNpcLoop,
   draftNpc,
+  evaluateNpcFit,
   evaluateStructure,
+  evaluateStructureRedraw,
   generateDrawing,
   normalizeNpcStep,
 } from "./apiClient";
@@ -49,6 +51,8 @@ function boot(): void {
     },
     compileLoop: (request) => compileNpcLoop(request),
     evaluateStructure: (request) => evaluateStructure(request),
+    evaluateStructureRedraw: (request) => evaluateStructureRedraw(request),
+    evaluateNpcFit: (request) => evaluateNpcFit(request),
     draftNpc: (request) => draftNpc(request),
     normalizeStep: (request) => normalizeNpcStep(request),
     categorizeBlueprint: (request) => categorizeBlueprint(request),

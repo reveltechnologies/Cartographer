@@ -7,11 +7,16 @@ import type {
   CompileNpcLoopRequest,
   DraftNpcRequest,
   DrawingKind,
+  EconomyResourceBundle,
   EspressoDrawRequest,
+  EvaluateNpcFitRequest,
+  EvaluateStructureRedrawRequest,
   EvaluateStructureRequest,
   NormalizeNpcStepRequest,
   NpcActionType,
+  NpcFitStructureInput,
   NpcLoopStep,
+  StructureConversionSpec,
 } from "./types.js";
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -233,6 +238,152 @@ function parseEvaluateStructureRequest(
     req.existingCategories = existingCategories;
   }
   return req;
+}
+
+function parseResourceBundle(value: unknown): EconomyResourceBundle {
+  if (!isRecord(value)) {
+    return { ink: 0, coins: 0, supplies: 0 };
+  }
+  const num = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+  return {
+    ink: num(value["ink"]),
+    coins: num(value["coins"]),
+    supplies: num(value["supplies"]),
+  };
+}
+
+function parseOptionalConversion(value: unknown): StructureConversionSpec | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const input = parseResourceBundle(value["input"]);
+  const output = parseResourceBundle(value["output"]);
+  const rawTrigger = value["trigger"];
+  const trigger: "patron" | "worker" | "any" =
+    rawTrigger === "patron" || rawTrigger === "worker" || rawTrigger === "any"
+      ? rawTrigger
+      : "worker";
+  const description =
+    typeof value["description"] === "string" ? value["description"].trim() : "";
+  return { input, output, trigger, description };
+}
+
+function parseEvaluateStructureRedrawRequest(
+  body: Record<string, unknown>,
+): EvaluateStructureRedrawRequest {
+  const req: EvaluateStructureRedrawRequest = {
+    previousSubject:
+      typeof body["previousSubject"] === "string" ? body["previousSubject"] : "",
+    previousCost: parseResourceBundle(body["previousCost"]),
+    previousHousingSlots:
+      typeof body["previousHousingSlots"] === "number" &&
+      Number.isFinite(body["previousHousingSlots"])
+        ? Math.max(0, Math.round(body["previousHousingSlots"]))
+        : 0,
+    scale: parseMapScale(body["scale"]),
+    regionAreaRatio:
+      typeof body["regionAreaRatio"] === "number" &&
+      Number.isFinite(body["regionAreaRatio"])
+        ? body["regionAreaRatio"]
+        : 0.06,
+  };
+  if (typeof body["previousSummary"] === "string") {
+    req.previousSummary = body["previousSummary"];
+  }
+  if (isRecord(body["previousVisitYield"])) {
+    req.previousVisitYield = parseResourceBundle(body["previousVisitYield"]);
+  }
+  const prevConversion = parseOptionalConversion(body["previousConversion"]);
+  if (prevConversion) {
+    req.previousConversion = prevConversion;
+  }
+  if (
+    typeof body["previousReferenceImage"] === "string" &&
+    body["previousReferenceImage"].trim()
+  ) {
+    req.previousReferenceImage = body["previousReferenceImage"];
+  }
+  if (typeof body["editText"] === "string") {
+    req.editText = body["editText"];
+  }
+  if (
+    typeof body["revisedReferenceImage"] === "string" &&
+    body["revisedReferenceImage"].trim()
+  ) {
+    req.revisedReferenceImage = body["revisedReferenceImage"];
+  }
+  if (typeof body["widthPx"] === "number" && Number.isFinite(body["widthPx"])) {
+    req.widthPx = body["widthPx"];
+  }
+  if (typeof body["heightPx"] === "number" && Number.isFinite(body["heightPx"])) {
+    req.heightPx = body["heightPx"];
+  }
+  if (typeof body["existingLandmarks"] === "string") {
+    req.existingLandmarks = body["existingLandmarks"];
+  }
+  const existingCategories = parseStringArray(body["existingCategories"]);
+  if (existingCategories) {
+    req.existingCategories = existingCategories;
+  }
+  return req;
+}
+
+function parseEvaluateNpcFitRequest(
+  body: Record<string, unknown>,
+): EvaluateNpcFitRequest {
+  const rawSteps = Array.isArray(body["steps"]) ? body["steps"] : [];
+  const steps: EvaluateNpcFitRequest["steps"] = rawSteps
+    .filter(isRecord)
+    .slice(0, 12)
+    .map((s, idx) => ({
+      order:
+        typeof s["order"] === "number" && Number.isFinite(s["order"])
+          ? Math.max(1, Math.round(s["order"]))
+          : idx + 1,
+      action: parseNpcAction(s["action"]) ?? "custom",
+      target: typeof s["target"] === "string" ? s["target"] : "",
+      summary: typeof s["summary"] === "string" ? s["summary"] : "",
+    }));
+
+  const rawStructures = Array.isArray(body["structures"]) ? body["structures"] : [];
+  const structures: NpcFitStructureInput[] = rawStructures
+    .filter(isRecord)
+    .slice(0, 40)
+    .map((s, idx) => {
+      const entry: NpcFitStructureInput = {
+        id: typeof s["id"] === "string" && s["id"] ? s["id"] : `struct_${idx + 1}`,
+        label: typeof s["label"] === "string" ? s["label"] : "Structure",
+        subject: typeof s["subject"] === "string" ? s["subject"] : "",
+        housingSlots:
+          typeof s["housingSlots"] === "number" && Number.isFinite(s["housingSlots"])
+            ? Math.max(0, Math.round(s["housingSlots"]))
+            : 0,
+        concealsInside: Boolean(s["concealsInside"]),
+        hasWorkYield: Boolean(s["hasWorkYield"]),
+        hasPatronConversion: Boolean(s["hasPatronConversion"]),
+        hasWorkerConversion: Boolean(s["hasWorkerConversion"]),
+      };
+      if (typeof s["summary"] === "string") {
+        entry.summary = s["summary"];
+      }
+      if (typeof s["supportsRest"] === "boolean") {
+        entry.supportsRest = s["supportsRest"];
+      }
+      const roles = parseStringArray(s["workRoles"]);
+      if (roles) {
+        entry.workRoles = roles;
+      }
+      return entry;
+    });
+
+  return {
+    npcName: typeof body["npcName"] === "string" ? body["npcName"] : "Villager",
+    role: typeof body["role"] === "string" ? body["role"] : "townsfolk",
+    canWork: body["canWork"] === undefined ? true : Boolean(body["canWork"]),
+    steps,
+    structures,
+  };
 }
 
 function parseDraftNpcRequest(body: Record<string, unknown>): DraftNpcRequest {
@@ -470,6 +621,60 @@ async function handleRequest(
           provider: "server",
           retryable: false,
           message: "Failed to handle structure evaluation request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/evaluate-structure-redraw") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.evaluateStructureRedraw(
+        parseEvaluateStructureRedrawRequest(body),
+      );
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle structure redraw evaluation request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/evaluate-npc-fit") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.evaluateNpcFit(
+        parseEvaluateNpcFitRequest(body),
+      );
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle NPC fit evaluation request.",
         });
       }
     }

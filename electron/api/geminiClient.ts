@@ -15,6 +15,10 @@ import {
   type DraftNpcRequest,
   type DraftNpcResult,
   type EconomyResourceBundle,
+  type EvaluateNpcFitRequest,
+  type EvaluateNpcFitResult,
+  type EvaluateStructureRedrawRequest,
+  type EvaluateStructureRedrawResult,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
   type NormalizeNpcStepRequest,
@@ -22,7 +26,9 @@ import {
   type NpcActionType,
   type NpcLoopReaction,
   type NpcLoopStep,
+  type NpcStepFitVerdict,
   type RegionCreationCategory,
+  type StructureConversionSpec,
   type StructureEconomySpec,
   type StructureSizeCategory,
 } from "./types.js";
@@ -139,6 +145,36 @@ const SYSTEM_INSTRUCTION = [
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
 
+const STRUCTURE_CONVERSION_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    input: {
+      type: "OBJECT",
+      properties: {
+        ink: { type: "INTEGER" },
+        coins: { type: "INTEGER" },
+        supplies: { type: "INTEGER" },
+      },
+      required: ["ink", "coins", "supplies"],
+    },
+    output: {
+      type: "OBJECT",
+      properties: {
+        ink: { type: "INTEGER" },
+        coins: { type: "INTEGER" },
+        supplies: { type: "INTEGER" },
+      },
+      required: ["ink", "coins", "supplies"],
+    },
+    trigger: {
+      type: "STRING",
+      enum: ["patron", "worker", "any"],
+    },
+    description: { type: "STRING" },
+  },
+  required: ["input", "output", "trigger", "description"],
+};
+
 const STRUCTURE_EVALUATION_SCHEMA = {
   type: "OBJECT",
   properties: {
@@ -161,6 +197,12 @@ const STRUCTURE_EVALUATION_SCHEMA = {
       },
       required: ["ink", "coins", "supplies"],
     },
+    conversion: STRUCTURE_CONVERSION_SCHEMA,
+    workRoles: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+    supportsRest: { type: "BOOLEAN" },
     sizeCategory: {
       type: "STRING",
       enum: ["small", "medium", "large", "grand"],
@@ -179,6 +221,8 @@ const STRUCTURE_EVALUATION_SCHEMA = {
     "cost",
     "housingSlots",
     "visitYield",
+    "workRoles",
+    "supportsRest",
     "sizeCategory",
     "category",
     "catalogCategory",
@@ -190,28 +234,67 @@ const STRUCTURE_EVALUATION_SCHEMA = {
 };
 
 const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
-  "You are the creation interpreter and town economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
-  "Inspect the player's text and/or attached hand-drawn sketch image along with the drawn footprint size, tier, and map scale.",
+  "You are the creation interpreter and town economy appraiser for Cartographer, a challenging hand-drawn medieval parchment map game.",
+  "Inspect the player's text and/or attached hand-drawn sketch image along with the drawn footprint size and map scale.",
   "Players can create ANYTHING they imagine on the map—NOT just houses or buildings! They may draw or ask for:",
   "- nature: trees, giant magical tree with hanging lights, ancient oak, glowing mushrooms, pond, waterfall, rock formation, crystal grove, flower garden, cliff.",
-  "- structure: buildings & architecture (tavern, blacksmith, cottage, watchtower, bakery, windmill, castle, chapel, treehouse, library, guildhall).",
+  "- structure: buildings & architecture (tavern, blacksmith, cottage, watchtower, bakery, windmill, castle, chapel, treehouse, library, guildhall, farm).",
   "- landmark: outdoor landmarks & props (stone well, fountain, bridge, market stall, stone gate, bonfire, statue, obelisk, signpost, dock, lantern post).",
   "- creative: imaginative, whimsical, or unusual creations (floating crystal island, glowing rune portal, giant hourglass, celestial astrolabe, enchanted archway).",
   "CRITICAL INTERPRETATION RULES:",
   "- NEVER force a house, building, roof, walls, or chimney onto a natural, landmark, or creative request or rough sketch!",
   "- Faithfully honor rough, playful, or imaginative sketches and prompts (e.g., if the player asks for or sketches a giant magical tree with hanging lights, classify as 'nature', keep it purely a giant tree with hanging lights/lanterns on its branches, and NEVER turn it into a cottage or house).",
   "- category: choose exactly one of 'nature', 'structure', 'landmark', or 'creative'.",
-  "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name fitting this creation (e.g., 'Housing', 'Workshops', 'Nature', 'Landmarks', 'Markets', 'Fortifications', 'Civic', 'Wonders', 'Maps'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
+  "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name fitting this creation (e.g., 'Housing', 'Workshops', 'Food', 'Nature', 'Landmarks', 'Markets', 'Hospitality', 'Civic', 'Wonders', 'Maps'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
   "- inferredSubject: concise 1-4 word display title faithfully naming the creation (e.g., 'Giant Lantern Tree', 'Ancient Oak', 'Tavern', 'Stone Well', 'Glowing Portal').",
   "- drawingPrompt: concise, vivid 6-28 word visual description for the vector ink illustrator that faithfully depicts the player's exact subject and visual details without style buzzwords. For 'structure', describe the physical building exterior (roof, walls, doorway, workshop details) with no people. For 'nature', 'landmark', or 'creative', describe ONLY that exact natural feature, prop, or imaginative object with NO houses, NO generic buildings, and NO people.",
-  "Economy guidelines:",
-  "- Resources are Ink, Coins, and Supplies. Players start with 60 Ink, 80 Coins, 40 Supplies.",
-  "- Larger drawn footprints and higher tiers/scales cost more and grant stronger yields/housing.",
-  "- Typical Town T1 small creation cost: ink 8-14, coins 6-16, supplies 0-8. Large Town T1 creation: ink 16-28, coins 16-36, supplies 6-16.",
-  "- housingSlots (integer 0 to 8): ONLY habitable buildings/dwellings/workshops grant housing slots (e.g. cottage/workshop: 1-2, tavern/inn/house: 2-5). Natural features (trees, ponds, waterfalls, crystals), outdoor landmarks (wells, lanes, bridges, statues, lanterns), and non-habitable creative objects MUST grant 0 housingSlots (unless explicitly habitable like a treehouse).",
-  "- visitYield (ink 0-18, coins 0-28, supplies 0-22): resources produced when a WORKING NPC visits/gathers/works there (e.g. magical tree or shrine yields ink + supplies; orchard/forest yields supplies; tavern yields coins + ink; blacksmith yields supplies + coins).",
-  "- concealsInside (boolean): true ONLY for enclosed roofed structures with interiors that hide an NPC (tavern, inn, cottage, house, blacksmith, bakery, chapel, tower, library, treehouse). false for open-air nature (trees, gardens, ponds, rocks), landmarks (well, lane, bridge, market stall, gate, statue), and open creative objects.",
-  "- summary: a concise 1-sentence appraisal (max 90 chars).",
+  "CHALLENGING & LOGICAL ECONOMY RULES (CRITICAL):",
+  "- The 3 resources are Ink (drawing/lore), Coins (trade/treasury), and Supplies (Food & Supplies — used to feed NPCs and supply workshops/taverns). Players start with 50 Ink, 65 Coins, 25 Supplies.",
+  "- NO CHEAP DO-EVERYTHING BUILDINGS! Structures MUST specialize in 1 primary purpose (or cost dramatically more if grand and multi-purpose). Never hand out free housing + coins + food + ink all at once on a modest building!",
+  "- Pure Dwellings / Homes / Cottages / Lodgings: grant housingSlots (1-4 by footprint size) and supportsRest: true, with visitYield STRICTLY { ink: 0, coins: 0, supplies: 0 }, NO conversion, and workRoles: []. Resting or living at home NEVER pays out work yields!",
+  "- Food / Supply Producers (farms, orchards, gardens, fishing docks, mills, berry groves, wells): grant 0 housingSlots (unless explicitly a large costly farmhouse), visitYield focused on supplies (3-8 supplies, 0 coins, 0-1 ink), workRoles listing logical gatherers/farmers/millers/fishers.",
+  "- Lore / Ink Producers (libraries, scriptoriums, shrines, observatories, magical trees, wizard towers): grant 0 housingSlots (unless expensive residential tower), visitYield focused on ink (3-6 ink, 0-1 coins, 0 supplies), workRoles listing logical scribes/scholars/mystics/herbalists.",
+  "- Trade / Coin Stalls & Markets: grant 0 housingSlots, modest coin yield (4-7 coins) for merchants/traders/bakers, OR a resource conversion.",
+  "- RESOURCE-CONVERTING STRUCTURES (conversion field — optional, omit if not a converter): For hospitality, kitchens, workshops, taverns, inns, tea houses, bakeries, smithies, alchemists, breweries, etc., define a logical conversion that CONSUMES one resource and PRODUCES another!",
+  "  * Example Tavern/Inn: housingSlots 1-2 (higher cost!), supportsRest: true, visitYield: { ink: 0, coins: 0, supplies: 0 }, conversion: { input: { ink: 0, coins: 0, supplies: 3 }, output: { ink: 0, coins: 9, supplies: 0 }, trigger: 'patron', description: '3 Food -> 9 Coins (patrons)' }. Because trigger is 'patron', ANY NPC visiting or resting there as a patron consumes 3 Food/Supplies to generate 9 Coins!",
+  "  * Example Blacksmith/Forge: housingSlots 0, supportsRest: false, visitYield: { ink: 0, coins: 0, supplies: 0 }, conversion: { input: { ink: 0, coins: 0, supplies: 2 }, output: { ink: 0, coins: 8, supplies: 0 }, trigger: 'worker', description: '2 Supplies -> 8 Coins (smithing)' }, workRoles: ['blacksmith', 'smith', 'armorer'].",
+  "  * Example Scribe Press / Alchemist: conversion consuming coins+supplies to produce Ink with trigger 'worker'.",
+  "- housingSlots (integer 0 to 6): ONLY genuinely habitable buildings grant housingSlots. Natural features, outdoor landmarks, farms, workshops, and non-habitable creations MUST grant 0 housingSlots.",
+  "- workRoles: 0 to 5 concise occupation/role names that logically work at this structure (empty [] for pure homes/shelters or purely decorative scenery).",
+  "- supportsRest (boolean): true for places an NPC can logically rest/sleep/relax (cottage, home, tavern, inn, garden, park, bench, shrine, glade); false for loud/hazardous/pure work sites (blacksmith forge, mine, watchtower, quarry, market stall).",
+  "- concealsInside (boolean): true ONLY for enclosed roofed structures with interiors; false for open-air nature, landmarks, and open creative objects.",
+  "- summary: concise 1-sentence appraisal (max 90 chars) explaining its real role (e.g. 'Cozy shelter (+2 housing, no work yield)' or 'Patron tavern: 3 Food -> 9 Coins').",
+  "- Return ONLY valid JSON matching the requested schema.",
+].join("\n");
+
+const STRUCTURE_REDRAW_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    evaluation: STRUCTURE_EVALUATION_SCHEMA,
+    deltaCost: {
+      type: "OBJECT",
+      properties: {
+        ink: { type: "INTEGER" },
+        coins: { type: "INTEGER" },
+        supplies: { type: "INTEGER" },
+      },
+      required: ["ink", "coins", "supplies"],
+    },
+    changeSummary: { type: "STRING" },
+  },
+  required: ["evaluation", "deltaCost", "changeSummary"],
+};
+
+const STRUCTURE_REDRAW_SYSTEM_INSTRUCTION = [
+  "You are the architectural appraiser for Cartographer evaluating a player's canvas-based REDRAW of an existing placed structure.",
+  "Compare the PRIOR structure (its prior stats and Image 1 if attached) against the REVISED structure (the player's edited sketch in Image 2 and/or optional edit notes).",
+  "Rules:",
+  "- Produce the full updated 'evaluation' for the revised structure following all Cartographer specialization, conversion, housing, rest, and no-do-everything economy rules.",
+  "- Calculate 'deltaCost': the ADDITIONAL resources required for any expansions, additions, or rework between the prior and revised structure.",
+  "- CRITICAL CLAMPING RULE: Every resource in deltaCost (ink, coins, supplies) MUST be >= 0! NEVER return negative numbers and NEVER give refunds or free resources when parts are erased or downsized!",
+  "- Re-inking visual edits costs at least modest ink (typically 3-10 Ink depending on scope); adding wings/floors/chimneys/ovens/housing/conversions adds extra coins & supplies proportional to the expansion.",
+  "- If the player only erased parts or shrank the building, coins and supplies delta should be 0 (never negative) and ink delta should be small (2-5 Ink for re-inking).",
+  "- changeSummary: concise 1-sentence description (max 90 chars) of what changed.",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
 
@@ -231,6 +314,7 @@ const NPC_DRAFT_SCHEMA = {
       required: ["ink", "coins", "supplies"],
     },
     housingCost: { type: "INTEGER" },
+    foodUpkeep: { type: "INTEGER" },
     canWork: { type: "BOOLEAN" },
     grantsWorkYield: { type: "BOOLEAN" },
     catalogCategory: { type: "STRING" },
@@ -253,6 +337,7 @@ const NPC_DRAFT_SCHEMA = {
     "appearance",
     "cost",
     "housingCost",
+    "foodUpkeep",
     "canWork",
     "grantsWorkYield",
     "catalogCategory",
@@ -266,20 +351,67 @@ const NPC_DRAFT_SCHEMA = {
 };
 
 const NPC_DRAFT_SYSTEM_INSTRUCTION = [
-  "You are the NPC designer & economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
-  "Inspect the player's text request and/or attached hand-drawn character sketch along with the town's drawn landmarks, then design the NPC, appraise their recruitment cost, and compile a coherent 2-5 step behavior loop.",
+  "You are the NPC designer & economy appraiser for Cartographer, a challenging hand-drawn medieval parchment map game.",
+  "Inspect the player's text request and/or attached hand-drawn character sketch along with the town's drawn landmarks, then design the NPC, appraise their recruitment cost & food upkeep, and compile a coherent 2-4 step behavior loop.",
   "Rules:",
   "- If a hand-drawn reference sketch is attached, faithfully honor the sketched character's attire, props, silhouette, and vibe (e.g. a jester hat -> playful non-working jester; hammer/apron -> blacksmith; cloak/staff -> traveler; lantern/halberd -> guard).",
   "- npcName: short evocative medieval first name (or keep the name if the player gave one).",
   "- role: concise 1-3 word role title.",
   "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name for this NPC (e.g., 'Townsfolk', 'Artisans', 'Guards', 'Entertainers', 'Travelers', 'Scholars', 'NPCs'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
   "- appearance & drawingPromptSuggestion: short concrete visual description of a single medieval character suitable for dip-pen black ink illustration.",
-  "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, street singer, idle wanderer, pet) who wander, sing, joke, or entertain with NO economic resource generation. Set BOTH to true for productive workers/tradesfolk/guards.",
+  "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, street singer, idle wanderer, pet) who wander, sing, joke, or entertain with NO work yield. Set BOTH to true for productive workers/tradesfolk/guards.",
   "- cost: balanced recruitment cost (playful/non-working villager: ink 5-8, coins 6-12, supplies 0; typical working villager: ink 6-10, coins 10-18, supplies 0-4; skilled artisan/guard/alchemist/knight: ink 10-16, coins 18-32, supplies 2-10).",
   "- housingCost: integer 1 (or 2 only for a retinue/noble).",
-  "- steps: 2 to 4 ordered steps referencing existing drawn landmarks when relevant. Keep each step summary ultra-concise (3 to 6 words max, game-like cue such as 'Tap ale barrels', 'Juggle on porch', 'Sweep front steps'). For non-working playful NPCs (like a joker), prefer playful actions (move_to, interact, wait, rest) such as telling jokes, singing, juggling, or wandering rather than craft/trade/gather.",
+  "- foodUpkeep (integer 1 to 6): Food/Supplies consumed per completed behavior loop cycle, scaled to the NPC's value & output! Playful/idle NPC: 1; modest worker (farmer, woodcutter, baker, tavern keeper): 2; skilled artisan/guard/merchant/scribe: 3; elite specialist/alchemist/knight/retinue: 4-6.",
+  "- steps: 2 to 4 ordered steps referencing existing drawn landmarks when relevant. Include a logical 'rest' step at a shelter/home/tavern/garden when resting spots exist on the map! Keep each step summary ultra-concise (3 to 6 words max). Only assign work actions to landmarks that logically match the NPC's role (do NOT send a blacksmith to forge inside a plain cottage!). For non-working playful NPCs, prefer playful actions (move_to, interact, wait, rest).",
   "- entersInterior on each step: true if going inside an enclosed building, false if staying outdoors (garden, square, street, well, porch, outside).",
   "- reactions: 1 to 2 concise reactive rules (short 1-3 word trigger).",
+  "- Return ONLY valid JSON matching the requested schema.",
+].join("\n");
+
+const NPC_FIT_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    workableStructureIds: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+    canWorkNow: { type: "BOOLEAN" },
+    workIssue: { type: "STRING" },
+    canRestNow: { type: "BOOLEAN" },
+    restIssue: { type: "STRING" },
+    stepVerdicts: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          order: { type: "INTEGER" },
+          structureId: { type: "STRING" },
+          fitsWork: { type: "BOOLEAN" },
+          reason: { type: "STRING" },
+        },
+        required: ["order", "fitsWork"],
+      },
+    },
+  },
+  required: [
+    "workableStructureIds",
+    "canWorkNow",
+    "canRestNow",
+    "stepVerdicts",
+  ],
+};
+
+const NPC_FIT_SYSTEM_INSTRUCTION = [
+  "You are the common-sense work & rest judge for Cartographer, a living medieval parchment town game.",
+  "Evaluate whether the given NPC logically fits working at the placed structures on the map, and whether the NPC can rest properly.",
+  "Rules:",
+  "- Use genuine common sense—never let an arbitrary NPC work at an unrelated building (e.g., a Blacksmith cannot forge at a Cottage, Pond, or Orchard; a Farmer cannot harvest crops inside a Watchtower; a Scholar cannot research ink at a plain Hay Barn; nobody generates work yields from resting at a plain Home/Cottage!).",
+  "- Respect creative pairings sensibly (e.g. a Lantern Keeper fits a Lantern Tree or Watchtower; a Baker fits a Bakery, Mill, or Market Stall; a Tavern Keeper fits a Tavern/Inn; an Herbalist fits a Garden, Forest, or Apothecary).",
+  "- workableStructureIds: IDs from the provided Structures list where this NPC can logically perform productive work (must have work yield or worker conversion, NOT a pure zero-yield shelter/home). Empty array if canWork is false or no placed structure fits this NPC's role.",
+  "- stepVerdicts: for each step in the NPC's loop, judge fitsWork (true ONLY if canWork is true, the step is a work action—never 'rest', 'wait', or 'move_to'—and it targets a structure ID in workableStructureIds). Provide a short reason if false.",
+  "- canWorkNow: true if canWork is false (non-working playful NPCs are not expected to work) OR if at least one step in the loop has fitsWork: true (and workableStructureIds is non-empty). If canWork is true and canWorkNow is false, set workIssue to a clear concise tooltip sentence (max 110 chars) explaining what workplace or work step is missing!",
+  "- canRestNow: true ONLY if the NPC's loop contains at least one 'rest' step (or explicit sleep/nap/rest activity) AND there is a resting place on the map (a structure with supportsRest: true or housingSlots > 0, or a matching outdoor rest landmark like a garden/tavern/cottage). Otherwise set canRestNow: false and restIssue to a clear concise tooltip sentence (max 110 chars) explaining whether they lack a Rest step or a resting place!",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
 
@@ -646,6 +778,53 @@ function inferSizeCategory(regionAreaRatio: number): StructureSizeCategory {
   return "small";
 }
 
+function normalizeStructureConversion(
+  raw: unknown,
+): StructureConversionSpec | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const input = normalizeResourceBundle(
+    raw["input"],
+    { maxInk: 30, maxCoins: 60, maxSupplies: 30 },
+    { ink: 0, coins: 0, supplies: 0 },
+  );
+  const output = normalizeResourceBundle(
+    raw["output"],
+    { maxInk: 30, maxCoins: 60, maxSupplies: 30 },
+    { ink: 0, coins: 0, supplies: 0 },
+  );
+  const hasInput = input.ink > 0 || input.coins > 0 || input.supplies > 0;
+  const hasOutput = output.ink > 0 || output.coins > 0 || output.supplies > 0;
+  if (!hasInput || !hasOutput) {
+    return undefined;
+  }
+  const rawTrigger = raw["trigger"];
+  const trigger: "patron" | "worker" | "any" =
+    rawTrigger === "patron" || rawTrigger === "worker" || rawTrigger === "any"
+      ? rawTrigger
+      : "worker";
+  const formatPart = (b: EconomyResourceBundle): string =>
+    [
+      b.ink > 0 ? `${b.ink} Ink` : "",
+      b.coins > 0 ? `${b.coins}c` : "",
+      b.supplies > 0 ? `${b.supplies} Food` : "",
+    ]
+      .filter(Boolean)
+      .join(" + ");
+  const description =
+    typeof raw["description"] === "string" && raw["description"].trim()
+      ? raw["description"].trim().slice(0, 72)
+      : `${formatPart(input)} → ${formatPart(output)}`;
+  return { input, output, trigger, description };
+}
+
+const PURE_SHELTER_RE =
+  /\b(house|home|cottage|cabin|hut|homestead|dwelling|lodge|manor|villa|residence|dormitory|quarters|hostel)\b/i;
+
+const RESTABLE_PLACE_RE =
+  /\b(house|home|cottage|cabin|hut|homestead|dwelling|lodge|manor|villa|residence|tavern|inn|alehouse|pub|garden|park|bench|glade|meadow|shrine|chapel|sanctuary|tea\s*house|bathhouse|camp|hearth)\b/i;
+
 function validateStructureEvaluation(
   raw: unknown,
   fallbackSize: StructureSizeCategory,
@@ -665,14 +844,14 @@ function validateStructureEvaluation(
   const cost = normalizeResourceBundle(
     raw["cost"],
     { maxInk: 120, maxCoins: 240, maxSupplies: 140 },
-    { ink: 10, coins: 12, supplies: 4 },
+    { ink: 10, coins: 14, supplies: 4 },
   );
   const visitYield = normalizeResourceBundle(
     raw["visitYield"],
-    { maxInk: 25, maxCoins: 40, maxSupplies: 30 },
-    { ink: 2, coins: 6, supplies: 4 },
+    { maxInk: 18, maxCoins: 24, maxSupplies: 20 },
+    { ink: 0, coins: 0, supplies: 0 },
   );
-  const housingSlots = clampInt(raw["housingSlots"], 0, 8, 1);
+  const housingSlots = clampInt(raw["housingSlots"], 0, 6, 0);
 
   const rawSize = raw["sizeCategory"];
   const sizeCategory: StructureSizeCategory =
@@ -702,6 +881,14 @@ function validateStructureEvaluation(
       : undefined;
   const effectiveSubject = subject || inferredSubject || "Sketched Creation";
 
+  const conversion = normalizeStructureConversion(raw["conversion"]);
+  const rawWorkRoles = Array.isArray(raw["workRoles"])
+    ? raw["workRoles"]
+        .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+        .map((r) => r.trim().slice(0, 32))
+        .slice(0, 6)
+    : [];
+
   const concealsInside =
     typeof raw["concealsInside"] === "boolean"
       ? raw["concealsInside"]
@@ -709,21 +896,43 @@ function validateStructureEvaluation(
         ? false
         : !OPEN_AIR_STRUCTURE_RE.test(effectiveSubject);
 
+  const supportsRest =
+    typeof raw["supportsRest"] === "boolean"
+      ? raw["supportsRest"]
+      : housingSlots > 0 || RESTABLE_PLACE_RE.test(effectiveSubject);
+
+  // Enforce no free work yields on pure residential homes/cottages with no conversion.
+  const isPureShelter =
+    PURE_SHELTER_RE.test(effectiveSubject) &&
+    !conversion &&
+    rawWorkRoles.length === 0 &&
+    housingSlots > 0;
+  const finalVisitYield: EconomyResourceBundle = isPureShelter
+    ? { ink: 0, coins: 0, supplies: 0 }
+    : visitYield;
+
   const summary =
     typeof raw["summary"] === "string" && raw["summary"].trim()
       ? raw["summary"].trim().slice(0, 140)
-      : housingSlots > 0
-        ? `${sizeCategory} ${effectiveSubject} (+${housingSlots} housing)`
-        : `${sizeCategory} ${effectiveSubject}`;
+      : conversion
+        ? `${effectiveSubject} (${conversion.description})`
+        : housingSlots > 0
+          ? `${sizeCategory} ${effectiveSubject} (+${housingSlots} housing)`
+          : `${sizeCategory} ${effectiveSubject}`;
 
   const spec: StructureEconomySpec = {
     cost,
     housingSlots,
-    visitYield,
+    visitYield: finalVisitYield,
+    workRoles: rawWorkRoles,
+    supportsRest,
     sizeCategory,
     concealsInside,
     summary,
   };
+  if (conversion !== undefined) {
+    spec.conversion = conversion;
+  }
   if (category !== undefined) {
     spec.category = category;
   }
@@ -787,6 +996,9 @@ function validateDraftedNpc(
       ? raw["grantsWorkYield"] && canWork
       : (loop.grantsWorkYield ?? canWork) && canWork;
 
+  const defaultUpkeep = !canWork ? 1 : cost.coins >= 22 ? 3 : 2;
+  const foodUpkeep = clampInt(raw["foodUpkeep"], 1, 6, defaultUpkeep);
+
   loop.canWork = canWork;
   loop.grantsWorkYield = grantsWorkYield;
 
@@ -800,10 +1012,146 @@ function validateDraftedNpc(
     appearance,
     cost,
     housingCost,
+    foodUpkeep,
     canWork,
     grantsWorkYield,
     catalogCategory,
     loop,
+  };
+}
+
+function validateStructureRedrawEvaluation(
+  raw: unknown,
+  fallbackSize: StructureSizeCategory,
+  fallbackSubject: string,
+  previousCost: EconomyResourceBundle,
+  existingCategories: ReadonlyArray<string> = [],
+): {
+  evaluation: StructureEconomySpec;
+  deltaCost: EconomyResourceBundle;
+  changeSummary: string;
+} {
+  if (!isRecord(raw)) {
+    throw new ApiServiceError({
+      status: 502,
+      code: "invalid_gemini_response",
+      provider: "gemini",
+      retryable: true,
+      message: "Gemini returned a non-object redraw evaluation payload.",
+    });
+  }
+
+  const evalNode = isRecord(raw["evaluation"]) ? raw["evaluation"] : raw;
+  const evaluation = validateStructureEvaluation(
+    evalNode,
+    fallbackSize,
+    fallbackSubject,
+    existingCategories,
+  );
+
+  // Strictly clamp every delta resource >= 0 so erasing/shrinking NEVER yields refunds or negative cost.
+  const rawDelta = isRecord(raw["deltaCost"]) ? raw["deltaCost"] : undefined;
+  const fallbackDelta: EconomyResourceBundle = {
+    ink: Math.max(0, evaluation.cost.ink - previousCost.ink),
+    coins: Math.max(0, evaluation.cost.coins - previousCost.coins),
+    supplies: Math.max(0, evaluation.cost.supplies - previousCost.supplies),
+  };
+  const deltaCost: EconomyResourceBundle = rawDelta
+    ? {
+        ink: clampInt(rawDelta["ink"], 0, 120, fallbackDelta.ink),
+        coins: clampInt(rawDelta["coins"], 0, 240, fallbackDelta.coins),
+        supplies: clampInt(rawDelta["supplies"], 0, 140, fallbackDelta.supplies),
+      }
+    : fallbackDelta;
+
+  const changeSummary =
+    typeof raw["changeSummary"] === "string" && raw["changeSummary"].trim()
+      ? raw["changeSummary"].trim().slice(0, 120)
+      : `Revised ${evaluation.inferredSubject || fallbackSubject}`;
+
+  return { evaluation, deltaCost, changeSummary };
+}
+
+function validateNpcFitResult(
+  raw: unknown,
+  request: EvaluateNpcFitRequest,
+  model: string,
+): EvaluateNpcFitResult {
+  if (!isRecord(raw)) {
+    throw new ApiServiceError({
+      status: 502,
+      code: "invalid_gemini_response",
+      provider: "gemini",
+      retryable: true,
+      message: "Gemini returned a non-object NPC fit evaluation payload.",
+    });
+  }
+
+  const validStructureIds = new Set(request.structures.map((s) => s.id));
+  const workableStructureIds = Array.isArray(raw["workableStructureIds"])
+    ? Array.from(
+        new Set(
+          raw["workableStructureIds"].filter(
+            (id): id is string => typeof id === "string" && validStructureIds.has(id),
+          ),
+        ),
+      )
+    : [];
+
+  const rawVerdicts = Array.isArray(raw["stepVerdicts"]) ? raw["stepVerdicts"] : [];
+  const stepVerdicts: NpcStepFitVerdict[] = [];
+  for (const item of rawVerdicts) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const order = clampInt(item["order"], 1, 20, stepVerdicts.length + 1);
+    const sid =
+      typeof item["structureId"] === "string" && validStructureIds.has(item["structureId"])
+        ? item["structureId"]
+        : undefined;
+    const fitsWork = Boolean(item["fitsWork"]) && request.canWork;
+    const reason =
+      typeof item["reason"] === "string" && item["reason"].trim()
+        ? item["reason"].trim().slice(0, 120)
+        : undefined;
+    stepVerdicts.push({
+      order,
+      ...(sid !== undefined ? { structureId: sid } : {}),
+      fitsWork,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+
+  const canWorkNow = !request.canWork
+    ? true
+    : typeof raw["canWorkNow"] === "boolean"
+      ? raw["canWorkNow"] && workableStructureIds.length > 0
+      : workableStructureIds.length > 0;
+  const canRestNow =
+    typeof raw["canRestNow"] === "boolean" ? raw["canRestNow"] : true;
+
+  const workIssue =
+    !canWorkNow && typeof raw["workIssue"] === "string" && raw["workIssue"].trim()
+      ? raw["workIssue"].trim().slice(0, 140)
+      : !canWorkNow
+        ? `${request.npcName} (${request.role}) has no logical workplace or work step on the map.`
+        : undefined;
+  const restIssue =
+    !canRestNow && typeof raw["restIssue"] === "string" && raw["restIssue"].trim()
+      ? raw["restIssue"].trim().slice(0, 140)
+      : !canRestNow
+        ? `${request.npcName} has no rest step or resting place available.`
+        : undefined;
+
+  return {
+    workableStructureIds,
+    canWorkNow,
+    ...(workIssue !== undefined ? { workIssue } : {}),
+    canRestNow,
+    ...(restIssue !== undefined ? { restIssue } : {}),
+    stepVerdicts,
+    model,
+    evaluatedAt: new Date().toISOString(),
   };
 }
 
@@ -832,7 +1180,9 @@ export class GeminiNpcCompiler {
     userPrompt: string,
     responseSchema: Record<string, unknown>,
     contextLabel: string,
-    inlineImage?: { mimeType: "image/png" | "image/jpeg"; data: string },
+    inlineImage?:
+      | { mimeType: "image/png" | "image/jpeg"; data: string }
+      | ReadonlyArray<{ mimeType: "image/png" | "image/jpeg"; data: string }>,
   ): Promise<unknown> {
     if (!this.isConfigured()) {
       throw new ApiServiceError({
@@ -847,12 +1197,15 @@ export class GeminiNpcCompiler {
     const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`;
     const userParts: Array<Record<string, unknown>> = [];
     if (inlineImage) {
-      userParts.push({
-        inlineData: {
-          mimeType: inlineImage.mimeType,
-          data: inlineImage.data,
-        },
-      });
+      const list = Array.isArray(inlineImage) ? inlineImage : [inlineImage];
+      for (const img of list) {
+        userParts.push({
+          inlineData: {
+            mimeType: img.mimeType,
+            data: img.data,
+          },
+        });
+      }
     }
     userParts.push({ text: userPrompt });
 
@@ -1025,7 +1378,6 @@ export class GeminiNpcCompiler {
     }
 
     const scale = request.scale ?? "town";
-    const tier = clampInt(request.tier, 1, 5, 1);
     const areaRatio =
       typeof request.regionAreaRatio === "number" &&
       Number.isFinite(request.regionAreaRatio)
@@ -1048,7 +1400,6 @@ export class GeminiNpcCompiler {
         ? ["Reference Sketch: Attached inline. Faithfully identify what the player sketched (nature, structure, landmark, or creative) without forcing a house or building onto non-building sketches."]
         : []),
       `Map Scale: ${scale}`,
-      `Tier: T${tier}`,
       `Drawn Footprint: ${dims} (${areaPercent}% of parchment sheet -> ${sizeCategory} footprint)`,
       ...(request.existingLandmarks?.trim()
         ? [`Existing Map Context: ${request.existingLandmarks.trim()}`]
@@ -1079,6 +1430,203 @@ export class GeminiNpcCompiler {
       model: this.model,
       evaluatedAt: new Date().toISOString(),
     };
+  }
+
+  async evaluateStructureRedraw(
+    request: EvaluateStructureRedrawRequest,
+  ): Promise<EvaluateStructureRedrawResult> {
+    const previousSubject =
+      typeof request.previousSubject === "string" ? request.previousSubject.trim() : "";
+    const editText =
+      typeof request.editText === "string" ? request.editText.trim() : "";
+    const rawPrevImg =
+      typeof request.previousReferenceImage === "string"
+        ? request.previousReferenceImage.trim()
+        : "";
+    const rawRevImg =
+      typeof request.revisedReferenceImage === "string"
+        ? request.revisedReferenceImage.trim()
+        : "";
+    const validatedPrev = rawPrevImg
+      ? validateReferenceImageDataUrl(rawPrevImg, "gemini")
+      : undefined;
+    const validatedRev = rawRevImg
+      ? validateReferenceImageDataUrl(rawRevImg, "gemini")
+      : undefined;
+
+    if (!editText && !validatedRev) {
+      throw new ApiServiceError({
+        status: 400,
+        code: "invalid_request",
+        param: "revisedReferenceImage",
+        provider: "gemini",
+        retryable: false,
+        message: "Provide edited sketch strokes or text notes to evaluate a redraw.",
+      });
+    }
+    if (editText.length > 600) {
+      throw new ApiServiceError({
+        status: 413,
+        code: "request_too_large",
+        param: "editText",
+        provider: "gemini",
+        retryable: false,
+        message: "Redraw edit notes exceed the 600-character limit.",
+      });
+    }
+
+    const scale = request.scale ?? "town";
+    const areaRatio =
+      typeof request.regionAreaRatio === "number" &&
+      Number.isFinite(request.regionAreaRatio)
+        ? Math.max(0.005, Math.min(1, request.regionAreaRatio))
+        : 0.06;
+    const sizeCategory = inferSizeCategory(areaRatio);
+    const dims =
+      request.widthPx && request.heightPx
+        ? `${Math.round(request.widthPx)}x${Math.round(request.heightPx)}px`
+        : "standard";
+    const prevCost = normalizeResourceBundle(
+      request.previousCost,
+      { maxInk: 240, maxCoins: 480, maxSupplies: 240 },
+      { ink: 10, coins: 12, supplies: 4 },
+    );
+    const existingCategories = Array.isArray(request.existingCategories)
+      ? request.existingCategories
+          .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          .slice(0, 24)
+      : [];
+
+    const inlineImages: Array<{ mimeType: "image/png" | "image/jpeg"; data: string }> = [];
+    const imageLegend: string[] = [];
+    if (validatedPrev) {
+      inlineImages.push({
+        mimeType: validatedPrev.mimeType,
+        data: validatedPrev.base64Data,
+      });
+      imageLegend.push(`Image ${inlineImages.length}: PRIOR placed ink structure before player edits.`);
+    }
+    if (validatedRev) {
+      inlineImages.push({
+        mimeType: validatedRev.mimeType,
+        data: validatedRev.base64Data,
+      });
+      imageLegend.push(`Image ${inlineImages.length}: REVISED player-edited sketch (with erasures and/or added ink strokes).`);
+    }
+
+    const lines = [
+      `Prior Structure: ${previousSubject || "Structure"}`,
+      ...(request.previousSummary?.trim()
+        ? [`Prior Summary: ${request.previousSummary.trim()}`]
+        : []),
+      `Prior Cost: Ink ${prevCost.ink}, Coins ${prevCost.coins}, Supplies ${prevCost.supplies}`,
+      `Prior Housing Slots: ${Math.max(0, Math.round(request.previousHousingSlots || 0))}`,
+      ...(request.previousVisitYield
+        ? [
+            `Prior Work Yield: Ink ${request.previousVisitYield.ink}, Coins ${request.previousVisitYield.coins}, Supplies ${request.previousVisitYield.supplies}`,
+          ]
+        : []),
+      ...(request.previousConversion
+        ? [`Prior Conversion: ${request.previousConversion.description} (${request.previousConversion.trigger})`]
+        : []),
+      `Player Edit Notes: ${editText || "(none — infer all changes from the revised sketch)"}`,
+      ...imageLegend,
+      `Map Scale: ${scale}`,
+      `Footprint: ${dims} (${(areaRatio * 100).toFixed(1)}% -> ${sizeCategory})`,
+      ...(request.existingLandmarks?.trim()
+        ? [`Existing Map Context: ${request.existingLandmarks.trim()}`]
+        : []),
+      ...(existingCategories.length > 0
+        ? [`Existing Catalog Categories: ${existingCategories.join(", ")}`]
+        : []),
+    ];
+
+    const parsedJson = await this.generateStructuredJson(
+      STRUCTURE_REDRAW_SYSTEM_INSTRUCTION,
+      lines.join("\n"),
+      STRUCTURE_REDRAW_SCHEMA,
+      "evaluating structure redraw changes",
+      inlineImages.length > 0 ? inlineImages : undefined,
+    );
+
+    const validated = validateStructureRedrawEvaluation(
+      parsedJson,
+      sizeCategory,
+      editText || previousSubject || "Revised Structure",
+      prevCost,
+      existingCategories,
+    );
+
+    return {
+      evaluation: validated.evaluation,
+      deltaCost: validated.deltaCost,
+      changeSummary: validated.changeSummary,
+      model: this.model,
+      evaluatedAt: new Date().toISOString(),
+    };
+  }
+
+  async evaluateNpcFit(
+    request: EvaluateNpcFitRequest,
+  ): Promise<EvaluateNpcFitResult> {
+    const npcName =
+      typeof request.npcName === "string" && request.npcName.trim()
+        ? request.npcName.trim()
+        : "Villager";
+    const role =
+      typeof request.role === "string" && request.role.trim()
+        ? request.role.trim()
+        : "townsfolk";
+    const steps = Array.isArray(request.steps) ? request.steps.slice(0, 12) : [];
+    const structures = Array.isArray(request.structures)
+      ? request.structures.slice(0, 40)
+      : [];
+
+    const structureLines =
+      structures.length > 0
+        ? structures.map((s) => {
+            const traits = [
+              s.housingSlots > 0 ? `+${s.housingSlots} housing` : "",
+              s.supportsRest ? "supportsRest=true" : "supportsRest=false",
+              s.hasWorkYield ? "hasWorkYield=true" : "hasWorkYield=false",
+              s.hasPatronConversion ? "patronConversion=true" : "",
+              s.hasWorkerConversion ? "workerConversion=true" : "",
+              s.workRoles && s.workRoles.length > 0
+                ? `roles=[${s.workRoles.join(", ")}]`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(", ");
+            return `- id=${s.id} | "${s.label}" (subject="${s.subject}") | ${traits}${s.summary ? ` | ${s.summary}` : ""}`;
+          })
+        : ["(none — no structures placed on the parchment yet)"];
+
+    const stepLines =
+      steps.length > 0
+        ? steps.map(
+            (st) =>
+              `${st.order}. action=${st.action} | target="${st.target}" | summary="${st.summary}"`,
+          )
+        : ["(no steps defined)"];
+
+    const lines = [
+      `NPC: ${npcName}`,
+      `Role: ${role}`,
+      `Working NPC (canWork): ${request.canWork ? "true" : "false"}`,
+      "Behavior Loop Steps:",
+      ...stepLines,
+      "Placed Structures on Parchment:",
+      ...structureLines,
+    ];
+
+    const parsedJson = await this.generateStructuredJson(
+      NPC_FIT_SYSTEM_INSTRUCTION,
+      lines.join("\n"),
+      NPC_FIT_SCHEMA,
+      "evaluating NPC work and rest fit",
+    );
+
+    return validateNpcFitResult(parsedJson, request, this.model);
   }
 
   async draftNpc(request: DraftNpcRequest): Promise<DraftNpcResult> {

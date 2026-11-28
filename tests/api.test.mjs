@@ -919,5 +919,126 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
       () => npcSketchCompiler.draftNpc({ referenceImage: "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }),
       (err) => err instanceof ApiServiceError && err.status === 400 && err.param === "referenceImage",
     );
+
+    // Gemini evaluateStructureRedraw sends both prior & revised inline images and clamps negative deltaCost >= 0
+    let capturedRedrawBody;
+    const redrawCompiler = new GeminiNpcCompiler({
+      apiKey: "gemini-redraw-secret",
+      model: "gemini-3.8-flash",
+      fetchImpl: async (_url, init) => {
+        capturedRedrawBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        evaluation: {
+                          cost: { ink: 10, coins: 12, supplies: 0 },
+                          housingSlots: 2,
+                          visitYield: { ink: 0, coins: 0, supplies: 0 },
+                          workRoles: [],
+                          supportsRest: true,
+                          sizeCategory: "small",
+                          category: "structure",
+                          catalogCategory: "Housing",
+                          concealsInside: true,
+                          inferredSubject: "Trimmed Cottage",
+                          drawingPrompt: "small stone cottage with timber door",
+                          summary: "Smaller shelter (+2 housing, no work yield).",
+                        },
+                        deltaCost: { ink: 3, coins: -15, supplies: -8 },
+                        changeSummary: "Removed tavern wing, now a modest cottage.",
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    const redrawRes = await redrawCompiler.evaluateStructureRedraw({
+      previousSubject: "Tavern",
+      previousCost: { ink: 18, coins: 28, supplies: 8 },
+      previousHousingSlots: 2,
+      previousReferenceImage: samplePngA,
+      revisedReferenceImage: samplePngB,
+      editText: "erase side wing into a small cottage",
+      scale: "town",
+      regionAreaRatio: 0.05,
+    });
+    assert.deepEqual(redrawRes.deltaCost, { ink: 3, coins: 0, supplies: 0 });
+    assert.equal(redrawRes.evaluation.housingSlots, 2);
+    assert.deepEqual(redrawRes.evaluation.visitYield, { ink: 0, coins: 0, supplies: 0 });
+    assert.equal(capturedRedrawBody.contents[0].parts.length, 3); // 2 inline images + text prompt
+    assert.equal(capturedRedrawBody.contents[0].parts[0].inlineData.mimeType, "image/png");
+    assert.equal(capturedRedrawBody.contents[0].parts[1].inlineData.mimeType, "image/png");
+
+    // Gemini evaluateNpcFit evaluates common-sense work & rest readiness
+    const fitCompiler = new GeminiNpcCompiler({
+      apiKey: "gemini-fit-secret",
+      model: "gemini-3.8-flash",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        workableStructureIds: [],
+                        canWorkNow: false,
+                        workIssue: "Orin (blacksmith) needs a forge or smithy to work.",
+                        canRestNow: false,
+                        restIssue: "Orin has no Rest step in his behavior loop.",
+                        stepVerdicts: [
+                          {
+                            order: 1,
+                            structureId: "s-cottage",
+                            fitsWork: false,
+                            reason: "Cannot forge metal in a plain cottage.",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+
+    const fitRes = await fitCompiler.evaluateNpcFit({
+      npcName: "Orin",
+      role: "blacksmith",
+      canWork: true,
+      steps: [{ order: 1, action: "craft", target: "Cottage", summary: "Forge iron" }],
+      structures: [
+        {
+          id: "s-cottage",
+          label: "Cottage",
+          subject: "cottage",
+          housingSlots: 2,
+          concealsInside: true,
+          supportsRest: true,
+          hasWorkYield: false,
+          hasPatronConversion: false,
+          hasWorkerConversion: false,
+        },
+      ],
+    });
+    assert.equal(fitRes.canWorkNow, false);
+    assert.match(fitRes.workIssue ?? "", /forge/i);
+    assert.equal(fitRes.canRestNow, false);
+    assert.match(fitRes.restIssue ?? "", /rest/i);
   });
 });

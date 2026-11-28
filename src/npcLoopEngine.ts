@@ -14,6 +14,10 @@ export interface ParchmentLandmark {
   centerX: number;
   centerY: number;
   concealsInside?: boolean;
+  housingSlots?: number;
+  supportsRest?: boolean;
+  conversionDescription?: string;
+  workRoles?: ReadonlyArray<string>;
 }
 
 export interface OverlapItemBox {
@@ -74,6 +78,7 @@ export interface NpcAdvanceResult {
   completedStep?: {
     step: NpcLoopStep;
     matchedLandmarkId: string | undefined;
+    loopCompleted?: boolean;
   };
 }
 
@@ -280,11 +285,25 @@ export function buildMapContextFromLandmarks(
   for (const item of landmarks) {
     if (item.role === "structure") {
       const info = numbered.get(item.id);
-      if (info?.displayName) {
-        names.push(info.displayName);
-      } else if (item.subject.trim() || item.label.trim()) {
-        names.push(item.subject.trim() || item.label.trim());
+      const baseName =
+        info?.displayName || item.subject.trim() || item.label.trim();
+      if (!baseName) {
+        continue;
       }
+      const notes: string[] = [];
+      if (item.housingSlots && item.housingSlots > 0) {
+        notes.push(`+${item.housingSlots} housing`);
+      }
+      if (item.supportsRest) {
+        notes.push("rest");
+      }
+      if (item.conversionDescription) {
+        notes.push(item.conversionDescription);
+      }
+      if (item.workRoles && item.workRoles.length > 0) {
+        notes.push(`roles: ${item.workRoles.slice(0, 3).join("/")}`);
+      }
+      names.push(notes.length > 0 ? `${baseName} (${notes.join("; ")})` : baseName);
     } else if (item.role === "map") {
       const mapName = item.subject.trim() || item.label.trim();
       if (mapName) {
@@ -537,41 +556,47 @@ export function stepNpcToNext(
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
-): { completed: boolean } {
+): { completed: boolean; loopWrapped: boolean } {
   const count = runtime.loop.steps.length;
   if (count <= 1) {
     if (runtime.loop.loopMode === "once") {
       runtime.status = "completed";
-      return { completed: true };
+      return { completed: true, loopWrapped: true };
     }
     assignRuntimeTarget(runtime, currentX, currentY, landmarks);
-    return { completed: false };
+    return { completed: false, loopWrapped: true };
   }
 
   let nextIndex = runtime.stepIndex + runtime.direction;
+  let loopWrapped = false;
   if (runtime.loop.loopMode === "once") {
     if (nextIndex >= count) {
       runtime.status = "completed";
       runtime.phase = "acting";
       runtime.stepElapsedMs = runtime.stepDurationMs;
-      return { completed: true };
+      return { completed: true, loopWrapped: true };
     }
   } else if (runtime.loop.loopMode === "ping_pong") {
     if (nextIndex >= count) {
       runtime.direction = -1;
       nextIndex = count - 2;
+      loopWrapped = true;
     } else if (nextIndex < 0) {
       runtime.direction = 1;
       nextIndex = 1;
+      loopWrapped = true;
     }
   } else {
     // "repeat"
+    if (nextIndex >= count) {
+      loopWrapped = true;
+    }
     nextIndex = ((nextIndex % count) + count) % count;
   }
 
   runtime.stepIndex = nextIndex;
   assignRuntimeTarget(runtime, currentX, currentY, landmarks);
-  return { completed: false };
+  return { completed: false, loopWrapped };
 }
 
 export function restartNpcRuntime(
@@ -671,15 +696,27 @@ export function advanceNpcRuntime(
   // Acting phase
   runtime.stepElapsedMs += safeDt;
   let completedStep:
-    | { step: NpcLoopStep; matchedLandmarkId: string | undefined }
+    | {
+        step: NpcLoopStep;
+        matchedLandmarkId: string | undefined;
+        loopCompleted?: boolean;
+      }
     | undefined;
   if (runtime.stepElapsedMs >= runtime.stepDurationMs) {
-    completedStep = {
-      step: getCurrentNpcStep(runtime),
-      matchedLandmarkId: runtime.matchedLandmarkId,
-    };
+    const finishedStep = getCurrentNpcStep(runtime);
+    const finishedLandmarkId = runtime.matchedLandmarkId;
     const prevStatus = runtime.status;
-    stepNpcToNext(runtime, runtime.targetX, runtime.targetY, landmarks);
+    const { loopWrapped } = stepNpcToNext(
+      runtime,
+      runtime.targetX,
+      runtime.targetY,
+      landmarks,
+    );
+    completedStep = {
+      step: finishedStep,
+      matchedLandmarkId: finishedLandmarkId,
+      ...(loopWrapped ? { loopCompleted: true } : {}),
+    };
     stepChanged = true;
     statusChanged = runtime.status !== prevStatus;
   }

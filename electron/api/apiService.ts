@@ -21,6 +21,10 @@ import {
   type DraftNpcResult,
   type EspressoDrawRequest,
   type EspressoDrawResult,
+  type EvaluateNpcFitRequest,
+  type EvaluateNpcFitResult,
+  type EvaluateStructureRedrawRequest,
+  type EvaluateStructureRedrawResult,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
   type NormalizeNpcStepRequest,
@@ -124,6 +128,28 @@ export class CartographerApiService {
   ): Promise<ApiResult<EvaluateStructureResult>> {
     try {
       const data = await this.gemini.evaluateStructure(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async evaluateStructureRedraw(
+    request: EvaluateStructureRedrawRequest,
+  ): Promise<ApiResult<EvaluateStructureRedrawResult>> {
+    try {
+      const data = await this.gemini.evaluateStructureRedraw(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async evaluateNpcFit(
+    request: EvaluateNpcFitRequest,
+  ): Promise<ApiResult<EvaluateNpcFitResult>> {
+    try {
+      const data = await this.gemini.evaluateNpcFit(request);
       return { ok: true, data };
     } catch (error) {
       return { ok: false, error: this.toSafeError(error, "gemini") };

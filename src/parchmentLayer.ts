@@ -9,12 +9,19 @@ import type {
   DraftNpcRequest,
   DraftNpcResult,
   EspressoDrawResult,
+  EvaluateNpcFitRequest,
+  EvaluateNpcFitResult,
+  EvaluateStructureRedrawRequest,
+  EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
   NpcActionType,
+  NpcFitStructureInput,
+  NpcLoopStep,
   RegionCreationCategory,
+  StructureConversionSpec,
   StructureSizeCategory,
 } from "./apiTypes";
 import {
@@ -31,9 +38,7 @@ import {
 import {
   classifyCreationCategory,
   formatStructureLabel,
-  getTierDescriptor,
   MAP_SCALES,
-  MAX_STRUCTURE_TIER,
   MIN_STRUCTURE_TIER,
   TOWN_NPC_PRESETS,
   TOWN_PROMPT_SUGGESTIONS,
@@ -60,14 +65,15 @@ import {
   type ParchmentLandmark,
 } from "./npcLoopEngine";
 import {
+  applyNpcFoodUpkeep,
   checkHousingCapacity,
   checkPlacementCapacity,
-  checkUpgradeEligibility,
+  clampNonNegativeBundle,
   computeFallbackNpcDraft,
+  computeFallbackNpcFit,
   computeFallbackStructureEconomy,
-  computeNpcStepReward,
+  computeFallbackStructureRedraw,
   computePlacementReward,
-  computeUpgradeReward,
   createInitialProgressionState,
   doesStructureConcealInside,
   evaluateScaleUnlock,
@@ -81,6 +87,7 @@ import {
   NPC_SPAWN_COST,
   REDRAW_COST,
   refundResources,
+  resolveNpcStepEconomy,
   SCALE_RULES,
   spendResources,
   unlockMapScale,
@@ -133,9 +140,14 @@ export interface PlaceSvgInput {
   loop?: CompiledNpcLoop;
   loopInstruction?: string;
   autoPlayLoop?: boolean;
+  cost?: ResourceBundle;
   housingSlots?: number;
   housingCost?: number;
+  foodUpkeep?: number;
   visitYield?: ResourceBundle;
+  conversion?: StructureConversionSpec;
+  workRoles?: string[];
+  supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
@@ -164,14 +176,20 @@ export interface ParchmentItemSnapshot {
   intrinsicHeight: number;
   housingSlots?: number;
   housingCost?: number;
+  foodUpkeep?: number;
+  isHungry?: boolean;
   visitYield?: ResourceBundle;
+  conversion?: StructureConversionSpec;
+  supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
   concealsInside?: boolean;
   canWork?: boolean;
   grantsWorkYield?: boolean;
+  workIssue?: string;
+  restIssue?: string;
   insideStructureId?: string;
   economySummary?: string;
-  busyAction?: "redraw" | "upgrade" | "compile";
+  busyAction?: "redraw" | "compile";
   hasLoop?: boolean;
   loopStatus?: NpcLoopStatus;
   loopStepText?: string;
@@ -199,6 +217,14 @@ export type ParchmentStructureEvaluator = (
   request: EvaluateStructureRequest,
 ) => Promise<ApiResult<EvaluateStructureResult>>;
 
+export type ParchmentStructureRedrawEvaluator = (
+  request: EvaluateStructureRedrawRequest,
+) => Promise<ApiResult<EvaluateStructureRedrawResult>>;
+
+export type ParchmentNpcFitEvaluator = (
+  request: EvaluateNpcFitRequest,
+) => Promise<ApiResult<EvaluateNpcFitResult>>;
+
 export type ParchmentNpcDrafter = (
   request: DraftNpcRequest,
 ) => Promise<ApiResult<DraftNpcResult>>;
@@ -218,7 +244,6 @@ export interface ProgressionSnapshot {
   unlockedScales: ReadonlyArray<MapScale>;
   activeScale: MapScale;
   highestScale: MapScale;
-  maxTier: number;
   maxStructures: number;
   maxNpcs: number;
   counts: SettlementCounts;
@@ -249,6 +274,7 @@ interface ParchmentItemState {
   tier: number;
   cacheKey: string | undefined;
   monochromeInk: boolean;
+  rawSvg: string;
   sanitized: SanitizedSvg;
   /** Normalized center coordinates (0..1) relative to stage dimensions. */
   centerX: number;
@@ -259,9 +285,15 @@ interface ParchmentItemState {
   regionBounds: { widthRatio: number; heightRatio: number } | undefined;
   /** Monotonic ordering within the same role (map < structure < npc). */
   order: number;
+  cost: ResourceBundle;
   housingSlots: number;
   housingCost: number;
+  foodUpkeep: number;
+  isHungry: boolean;
   visitYield: ResourceBundle | undefined;
+  conversion: StructureConversionSpec | undefined;
+  workRoles: string[];
+  supportsRest: boolean;
   sizeCategory: StructureSizeCategory | undefined;
   creationCategory: RegionCreationCategory;
   drawingPrompt: string | undefined;
@@ -271,9 +303,12 @@ interface ParchmentItemState {
   insideStructureId: string | undefined;
   economySummary: string | undefined;
   regionAreaRatio: number;
-  busyAction: "redraw" | "upgrade" | "compile" | undefined;
+  busyAction: "redraw" | "compile" | undefined;
   npcRuntime: NpcRuntimeState | undefined;
+  fitResult: EvaluateNpcFitResult | undefined;
+  fitKey: string;
   badgeElement: HTMLDivElement | undefined;
+  statusElement: HTMLDivElement | undefined;
   element: HTMLDivElement;
   imgElement: HTMLImageElement;
   rasterUrl: string | undefined;
@@ -285,6 +320,7 @@ interface ParchmentItemState {
   lastBadgeText: string;
   lastBadgeStatus: string;
   lastBadgeHidden: boolean | undefined;
+  lastStatusKey: string;
 }
 
 interface RegionEditDraft {
@@ -293,6 +329,8 @@ interface RegionEditDraft {
   mode: "sketch" | "text";
   text: string;
   sketchSnapshot: SketchPadSnapshot | undefined;
+  redrawItemId?: string;
+  previousReferenceImage?: string;
 }
 
 interface PendingPreviewState {
@@ -312,15 +350,22 @@ interface PendingPreviewState {
   regionBounds: { widthRatio: number; heightRatio: number } | undefined;
   regionAreaRatio: number;
   cost: ResourceBundle;
+  revisedTotalCost?: ResourceBundle;
   housingSlots: number;
   housingCost: number;
+  foodUpkeep: number;
   visitYield: ResourceBundle | undefined;
+  conversion?: StructureConversionSpec;
+  workRoles?: string[];
+  supportsRest?: boolean;
   sizeCategory: StructureSizeCategory | undefined;
   creationCategory?: RegionCreationCategory;
   catalogCategory?: string;
   drawingPrompt?: string;
   regionDraft?: RegionEditDraft;
   sourceBlueprintId?: string;
+  redrawTargetId?: string;
+  changeSummary?: string;
   concealsInside: boolean;
   canWork: boolean;
   grantsWorkYield: boolean;
@@ -345,6 +390,8 @@ export interface ParchmentLayerOptions {
   generateItem?: ParchmentItemGenerator;
   compileLoop?: ParchmentNpcLoopCompiler;
   evaluateStructure?: ParchmentStructureEvaluator;
+  evaluateStructureRedraw?: ParchmentStructureRedrawEvaluator;
+  evaluateNpcFit?: ParchmentNpcFitEvaluator;
   draftNpc?: ParchmentNpcDrafter;
   normalizeStep?: ParchmentNpcStepNormalizer;
   categorizeBlueprint?: ParchmentBlueprintCategorizer;
@@ -388,7 +435,6 @@ export interface ParchmentLayerController {
   getScale(): MapScale;
   setScale(scale: MapScale): void;
   redrawItem(id: string): Promise<void>;
-  upgradeItem(id: string): Promise<void>;
   removeItem(id: string): boolean;
   setItemRole(id: string, role: ParchmentLayerRole): void;
   scaleItem(id: string, nextScale: number): void;
@@ -465,13 +511,13 @@ function defaultRoleForScale(scale: MapScale): ParchmentLayerRole {
 
 function roleBadgeText(item: ParchmentItemState): string {
   if (item.role === "map") {
-    return item.tier > 1 ? `Map · T${item.tier}` : "Map";
+    return "Map";
   }
   if (item.role === "npc") {
-    return item.tier > 1 ? `NPC · T${item.tier}` : "NPC";
+    return "NPC";
   }
   const scaleMeta = MAP_SCALES.find((entry) => entry.id === item.scaleLevel);
-  return `${scaleMeta?.label ?? "Town"} · T${item.tier}`;
+  return scaleMeta?.label ?? "Town";
 }
 
 /**
@@ -588,8 +634,6 @@ function formatNpcStepSummary(runtime: NpcRuntimeState): string {
 }
 
 const ACTION_GLYPHS = {
-  upgrade:
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19 V5.5"/><path d="M6.8 10.6 Q12 5.2 17.2 10.6"/><path d="M8.5 15.8 Q12 13.0 15.5 15.8"/></svg>`,
   redraw:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M19.2 11.2 A7.4 7.4 0 1 1 16.5 5.8"/><path d="M16.8 3.2 L17.3 6.9 L13.6 7.1"/></svg>`,
   adjust:
@@ -616,6 +660,10 @@ const ACTION_GLYPHS = {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 6.8 Q12 5.9 18.6 6.8"/><path d="M5.4 6.8 L5.2 9.1"/><path d="M18.6 6.8 L18.8 9.1"/><path d="M12 6.5 Q11.7 12.5 12 18.6"/><path d="M8.6 18.6 Q12 18.2 15.4 18.6"/></svg>`,
   backToEdit:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.2 L4.8 11.4 L9.2 15.6"/><path d="M5.4 11.4 H14.4 Q19.2 11.4 19.2 15.6 Q19.2 18.8 15.2 19"/></svg>`,
+  statusNoWork:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.2 L15.4 7.2 L17.6 9.5 L15.4 11.4 L9.2 11.4 Z"/><path d="M11.6 11.4 L11.4 19.2"/><path d="M4.8 19.2 L19.2 4.8" stroke-width="2.3"/></svg>`,
+  statusNoRest:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 14.8 A6.4 6.4 0 1 1 10.6 6.2 A5.2 5.2 0 0 0 16.2 14.8 Z"/><path d="M4.8 19.2 L19.2 4.8" stroke-width="2.3"/></svg>`,
 } as const;
 
 function makeGlyphImg(svgMarkup: string, inkColor = "#1f1208"): HTMLImageElement {
@@ -705,6 +753,9 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
     intrinsicHeight: item.sanitized.intrinsicHeight,
     housingSlots: item.housingSlots,
     housingCost: item.housingCost,
+    foodUpkeep: item.foodUpkeep,
+    isHungry: item.isHungry,
+    supportsRest: item.supportsRest,
     concealsInside: item.concealsInside,
     canWork: item.canWork,
     grantsWorkYield: item.grantsWorkYield,
@@ -717,6 +768,20 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   }
   if (item.visitYield !== undefined) {
     snapshot.visitYield = { ...item.visitYield };
+  }
+  if (item.conversion !== undefined) {
+    snapshot.conversion = {
+      input: { ...item.conversion.input },
+      output: { ...item.conversion.output },
+      trigger: item.conversion.trigger,
+      description: item.conversion.description,
+    };
+  }
+  if (item.fitResult?.workIssue) {
+    snapshot.workIssue = item.fitResult.workIssue;
+  }
+  if (item.fitResult?.restIssue) {
+    snapshot.restIssue = item.fitResult.restIssue;
   }
   if (item.sizeCategory !== undefined) {
     snapshot.sizeCategory = item.sizeCategory;
@@ -743,6 +808,8 @@ export function createParchmentLayer({
   generateItem,
   compileLoop,
   evaluateStructure,
+  evaluateStructureRedraw,
+  evaluateNpcFit,
   draftNpc,
   normalizeStep,
   categorizeBlueprint,
@@ -774,6 +841,9 @@ export function createParchmentLayer({
 
   const npcBadgesLayer = document.createElement("div");
   npcBadgesLayer.className = "parchment-npc-badges";
+
+  const npcStatusLayer = document.createElement("div");
+  npcStatusLayer.className = "parchment-npc-status-layer";
 
   const rewardPopupsLayer = document.createElement("div");
   rewardPopupsLayer.className = "parchment-reward-popups";
@@ -1306,18 +1376,10 @@ export function createParchmentLayer({
   actionRing.setAttribute("role", "toolbar");
   actionRing.setAttribute("aria-label", "Object actions");
 
-  const upgradeBtn = createActionCircleButton(
-    ACTION_GLYPHS.upgrade,
-    "Upgrade structure",
-    "Upgrade structure tier",
-    "primary",
-  );
-  upgradeBtn.dataset["action"] = "upgrade";
-
   const redrawBtn = createActionCircleButton(
     ACTION_GLYPHS.redraw,
     "Redraw ink artwork",
-    "Redraw ink artwork",
+    "Redraw on sketch canvas",
     "default",
   );
   redrawBtn.dataset["action"] = "redraw";
@@ -1363,7 +1425,6 @@ export function createParchmentLayer({
   removeBtn.dataset["action"] = "erase";
 
   actionRing.append(
-    upgradeBtn,
     npcPlayPauseBtn,
     npcStepBtn,
     npcLoopPopoverBtn,
@@ -1524,6 +1585,7 @@ export function createParchmentLayer({
   selectionLayer.append(
     npcTrailSvg,
     npcBadgesLayer,
+    npcStatusLayer,
     rewardPopupsLayer,
     resourceFlyLayer,
     regionMarquee,
@@ -1534,12 +1596,12 @@ export function createParchmentLayer({
     selectionBox,
   );
 
-  // --- Stationary Pinned Hand-Inked Memory / Blueprint Catalog Folio (mirrors NPC sheet aesthetic) ---
+  // --- Stationary Pinned Hand-Inked Contextual Blueprint Catalog Folio (opens/closes automatically with creation flow) ---
   const catalogSheet = document.createElement("aside");
   catalogSheet.id = "parchment-catalog-sheet";
   catalogSheet.className = "parchment-catalog-sheet";
   catalogSheet.setAttribute("role", "dialog");
-  catalogSheet.setAttribute("aria-label", "Memory blueprint catalog");
+  catalogSheet.setAttribute("aria-label", "Remembered Buildings catalog");
   catalogSheet.hidden = true;
 
   const catalogHead = document.createElement("div");
@@ -1548,18 +1610,12 @@ export function createParchmentLayer({
   catalogTitleGroup.className = "parchment-ladder-title-group";
   const catalogTitleEl = document.createElement("div");
   catalogTitleEl.className = "parchment-npc-step-text";
-  catalogTitleEl.textContent = "Memory Folio";
+  catalogTitleEl.textContent = "Remembered Buildings";
   const catalogSubtitleEl = document.createElement("span");
   catalogSubtitleEl.className = "parchment-catalog-subtitle";
-  catalogSubtitleEl.textContent = "0 saved blueprints";
+  catalogSubtitleEl.textContent = "0 saved";
   catalogTitleGroup.append(catalogTitleEl, catalogSubtitleEl);
-
-  const catalogCloseBtn = document.createElement("button");
-  catalogCloseBtn.type = "button";
-  catalogCloseBtn.className = "parchment-prompt-cancel";
-  catalogCloseBtn.textContent = "×";
-  catalogCloseBtn.setAttribute("aria-label", "Close memory folio");
-  catalogHead.append(catalogTitleGroup, catalogCloseBtn);
+  catalogHead.append(catalogTitleGroup);
 
   const catalogSearchRow = document.createElement("div");
   catalogSearchRow.className = "parchment-catalog-search-row";
@@ -1716,6 +1772,8 @@ export function createParchmentLayer({
         rect: RectBox;
         generating: boolean;
         fromBackToEdit?: boolean;
+        redrawItemId?: string;
+        previousReferenceImage?: string;
       }
     | undefined;
 
@@ -1862,16 +1920,12 @@ export function createParchmentLayer({
     let structures = 0;
     let npcs = 0;
     let maps = 0;
-    let highestStructureTier = 0;
     let housingUsed = 0;
     let housingCapacity = 0;
     for (const item of items.values()) {
       if (item.role === "structure") {
         structures += 1;
         housingCapacity += Math.max(0, item.housingSlots);
-        if (item.tier > highestStructureTier) {
-          highestStructureTier = item.tier;
-        }
       } else if (item.role === "npc") {
         npcs += 1;
         housingUsed += Math.max(1, item.housingCost);
@@ -1883,7 +1937,6 @@ export function createParchmentLayer({
       structures,
       npcs,
       maps,
-      highestStructureTier,
       housingUsed,
       housingCapacity,
     };
@@ -1899,7 +1952,6 @@ export function createParchmentLayer({
       unlockedScales: [...progression.unlockedScales],
       activeScale,
       highestScale: limits.highestScale,
-      maxTier: limits.maxTier,
       maxStructures: limits.maxStructures,
       maxNpcs: limits.maxNpcs,
       counts,
@@ -2057,15 +2109,15 @@ export function createParchmentLayer({
     coinsCounter.root.setAttribute("aria-label", `Coins: ${snapshot.resources.coins}`);
     setInkTooltip(
       coinsCounter.root,
-      `Coins (${snapshot.resources.coins}) — earned when NPCs work at structures, spent on construction & upgrades`,
+      `Coins (${snapshot.resources.coins}) — earned from trade & conversions, spent on structures & redraw expansions`,
       "bottom",
     );
 
     suppliesCounter.valueEl.textContent = String(snapshot.resources.supplies);
-    suppliesCounter.root.setAttribute("aria-label", `Supplies: ${snapshot.resources.supplies}`);
+    suppliesCounter.root.setAttribute("aria-label", `Food & Supplies: ${snapshot.resources.supplies}`);
     setInkTooltip(
       suppliesCounter.root,
-      `Supplies (${snapshot.resources.supplies}) — earned from workshops & gathering, spent on larger structures & upgrades`,
+      `Food & Supplies (${snapshot.resources.supplies}) — feeds NPC upkeep each cycle, fuels tavern/workshop conversions & builds larger structures`,
       "bottom",
     );
 
@@ -2080,12 +2132,12 @@ export function createParchmentLayer({
     setInkTooltip(
       housingCounter.root,
       snapshot.housingCapacity === 0
-        ? "Housing (0/0) — draw a tavern, cottage, or workshop to grant housing slots for NPCs"
-        : `Housing (${housingText} slots) — structures grant housing (larger buildings grant more); each NPC needs a slot`,
+        ? "Housing (0/0) — draw a cottage, home, or inn to grant housing slots for NPCs"
+        : `Housing (${housingText} slots) — dwellings grant housing & rest; each NPC needs a slot`,
       "bottom",
     );
 
-    ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText} · T≤${snapshot.maxTier}`;
+    ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText}`;
     ledgerCapEl.title = `Settlement renown: ${snapshot.renown} · Completed NPC steps: ${snapshot.stepsCompleted}`;
     ledgerSandboxEl.hidden = !snapshot.sandboxMode;
 
@@ -2098,7 +2150,7 @@ export function createParchmentLayer({
     scaleToggleBtn.dataset["unlockable"] = anyUnlockable ? "true" : "false";
     setInkTooltip(
       scaleToggleBtn,
-      `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText} · T≤${snapshot.maxTier}${anyUnlockable ? " · New scale ready!" : ""}`,
+      `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText}${anyUnlockable ? " · New scale ready!" : ""}`,
       "top",
     );
 
@@ -2128,47 +2180,239 @@ export function createParchmentLayer({
     }
   };
 
+  const buildNpcFitRequest = (item: ParchmentItemState): EvaluateNpcFitRequest => {
+    const structures: NpcFitStructureInput[] = [];
+    for (const s of items.values()) {
+      if (s.role !== "structure") {
+        continue;
+      }
+      const hasWorkYield = Boolean(
+        s.visitYield &&
+          (s.visitYield.ink > 0 || s.visitYield.coins > 0 || s.visitYield.supplies > 0),
+      );
+      const hasPatronConversion = Boolean(
+        s.conversion &&
+          (s.conversion.trigger === "patron" || s.conversion.trigger === "any"),
+      );
+      const hasWorkerConversion = Boolean(
+        s.conversion &&
+          (s.conversion.trigger === "worker" || s.conversion.trigger === "any"),
+      );
+      structures.push({
+        id: s.id,
+        label: s.label,
+        subject: s.subject,
+        ...(s.economySummary ? { summary: s.economySummary } : {}),
+        housingSlots: s.housingSlots,
+        concealsInside: s.concealsInside,
+        supportsRest: s.supportsRest,
+        hasWorkYield,
+        hasPatronConversion,
+        hasWorkerConversion,
+        ...(s.workRoles.length > 0 ? { workRoles: s.workRoles } : {}),
+      });
+    }
+
+    const steps = item.npcRuntime
+      ? item.npcRuntime.loop.steps.map((st) => ({
+          order: st.order,
+          action: st.action,
+          target: st.target,
+          summary: st.summary,
+        }))
+      : [];
+
+    return {
+      npcName: item.label,
+      role: item.npcRole || item.subject,
+      canWork: item.canWork,
+      steps,
+      structures,
+    };
+  };
+
+  const evaluateFitForNpc = (item: ParchmentItemState): void => {
+    if (item.role !== "npc") {
+      return;
+    }
+    const request = buildNpcFitRequest(item);
+    const key = JSON.stringify({
+      role: request.role,
+      canWork: request.canWork,
+      steps: request.steps,
+      structures: request.structures.map((s) => ({
+        id: s.id,
+        subject: s.subject,
+        h: s.housingSlots,
+        r: s.supportsRest,
+        w: s.hasWorkYield,
+        wc: s.hasWorkerConversion,
+        roles: s.workRoles,
+      })),
+    });
+    if (item.fitKey === key && item.fitResult) {
+      return;
+    }
+    item.fitKey = key;
+    // Apply immediate deterministic fit so circular status icons update without delay.
+    item.fitResult = computeFallbackNpcFit(request);
+    item.lastStatusKey = "";
+
+    if (!evaluateNpcFit) {
+      return;
+    }
+    const expectedKey = key;
+    const targetId = item.id;
+    void evaluateNpcFit(request)
+      .then((res) => {
+        if (!res.ok) {
+          return;
+        }
+        const live = items.get(targetId);
+        if (!live || live.fitKey !== expectedKey) {
+          return;
+        }
+        live.fitResult = res.data;
+        live.lastStatusKey = "";
+        const { width: stageW, height: stageH } = getStageSize();
+        layoutItem(live, stageW, stageH);
+        if (selectedId === live.id) {
+          updateSelectionOverlay();
+        }
+        emitChange();
+      })
+      .catch(() => {
+        // Keep fallback fit cleanly if Gemini is offline.
+      });
+  };
+
+  const evaluateAllNpcsFit = (): void => {
+    for (const item of items.values()) {
+      if (item.role === "npc") {
+        evaluateFitForNpc(item);
+      }
+    }
+  };
+
+  const doesNpcFitStepWork = (
+    item: ParchmentItemState,
+    step: NpcLoopStep,
+    matchedLandmarkId: string | undefined,
+  ): boolean => {
+    if (!item.canWork || !matchedLandmarkId) {
+      return false;
+    }
+    if (item.fitResult) {
+      const verdict = item.fitResult.stepVerdicts.find((v) => v.order === step.order);
+      if (verdict) {
+        if (verdict.structureId && verdict.structureId !== matchedLandmarkId) {
+          return item.fitResult.workableStructureIds.includes(matchedLandmarkId);
+        }
+        return verdict.fitsWork;
+      }
+      return item.fitResult.workableStructureIds.includes(matchedLandmarkId);
+    }
+    return false;
+  };
+
   const awardNpcCompletedStep = (
     item: ParchmentItemState,
-    action: NpcRuntimeState["loop"]["steps"][number]["action"],
+    step: NpcLoopStep,
     matchedLandmarkId: string | undefined,
+    loopCompleted = false,
   ): void => {
-    // Non-working / playful NPCs (e.g. Joker, Bard) NEVER generate economic yields
-    // from buildings or loop steps, even when visiting or standing on a structure.
-    if (!item.canWork || !item.grantsWorkYield) {
-      progression.stepsCompleted += 1;
-      return;
+    let economyChanged = false;
+    const prevHungry = item.isHungry;
+
+    // Deduct balanced food upkeep once per completed behavior cycle (or feed a hungry NPC when food recovers).
+    if (item.foodUpkeep > 0 && (loopCompleted || item.isHungry)) {
+      const upkeepRes = applyNpcFoodUpkeep(progression, item.foodUpkeep);
+      item.isHungry = !upkeepRes.paid;
+      if (upkeepRes.consumed > 0) {
+        economyChanged = true;
+        spawnFloatingReward(item.centerX, item.centerY, `−${upkeepRes.consumed} Food`);
+        animateResourceTokenToLedger(
+          item.centerX,
+          item.centerY,
+          "res-supplies",
+          `−${upkeepRes.consumed}`,
+          "spend",
+        );
+      } else if (item.isHungry && !prevHungry) {
+        spawnFloatingReward(item.centerX, item.centerY, `Hungry (−${item.foodUpkeep} Food)`);
+      }
     }
 
     const matchedItem = matchedLandmarkId ? items.get(matchedLandmarkId) : undefined;
-    const structureTier =
-      matchedItem && matchedItem.role === "structure" ? matchedItem.tier : 1;
-    const structureYield =
-      matchedItem && matchedItem.role === "structure"
-        ? matchedItem.visitYield
-        : undefined;
-    const reward = computeNpcStepReward(action, structureTier, structureYield, {
+    const matchedStructure =
+      matchedItem && matchedItem.role === "structure" ? matchedItem : undefined;
+    const fitsWork = doesNpcFitStepWork(item, step, matchedStructure?.id);
+
+    const outcome = resolveNpcStepEconomy({
+      state: progression,
+      action: step.action,
       canWork: item.canWork,
       grantsWorkYield: item.grantsWorkYield,
+      isHungry: item.isHungry,
+      fitsWork,
+      ...(matchedStructure
+        ? {
+            structure: {
+              ...(matchedStructure.visitYield !== undefined
+                ? { visitYield: matchedStructure.visitYield }
+                : {}),
+              ...(matchedStructure.conversion !== undefined
+                ? { conversion: matchedStructure.conversion }
+                : {}),
+            },
+          }
+        : {}),
     });
-    if (
-      reward.resources.ink <= 0 &&
-      reward.resources.coins <= 0 &&
-      reward.resources.supplies <= 0 &&
-      reward.renown <= 0
-    ) {
-      return;
-    }
-    grantResources(progression, reward.resources, reward.renown);
+
     progression.stepsCompleted += 1;
 
-    const rewardText = formatRewardShort(reward.resources);
-    if (rewardText) {
-      spawnFloatingReward(item.centerX, item.centerY, rewardText);
-      animateResourceBundleToLedger(item.centerX, item.centerY, reward.resources, "gain");
+    const gainedText = formatRewardShort(outcome.resources);
+    const consumedText =
+      outcome.consumed &&
+      (outcome.consumed.ink > 0 ||
+        outcome.consumed.coins > 0 ||
+        outcome.consumed.supplies > 0)
+        ? formatCostShort(outcome.consumed)
+        : "";
+
+    if (gainedText) {
+      economyChanged = true;
+      const popupText = consumedText ? `−${consumedText} → ${gainedText}` : gainedText;
+      spawnFloatingReward(item.centerX, item.centerY, popupText);
+      if (outcome.consumed) {
+        animateResourceBundleToLedger(
+          item.centerX,
+          item.centerY,
+          outcome.consumed,
+          "spend",
+        );
+      }
+      animateResourceBundleToLedger(
+        item.centerX,
+        item.centerY,
+        outcome.resources,
+        "gain",
+      );
     }
-    syncScaleUi();
-    emitProgressionChange();
+
+    if (item.isHungry !== prevHungry) {
+      item.lastStatusKey = "";
+      const { width: stageW, height: stageH } = getStageSize();
+      layoutItem(item, stageW, stageH);
+      if (selectedId === item.id) {
+        updateSelectionOverlay();
+      }
+    }
+
+    if (economyChanged || outcome.renown > 0) {
+      syncScaleUi();
+      emitProgressionChange();
+    }
   };
 
   const getLandmarks = (): ParchmentLandmark[] => {
@@ -2186,6 +2430,12 @@ export function createParchmentLayer({
           centerX: item.centerX,
           centerY: item.centerY,
           concealsInside: item.concealsInside,
+          housingSlots: item.housingSlots,
+          supportsRest: item.supportsRest,
+          ...(item.conversion?.description
+            ? { conversionDescription: item.conversion.description }
+            : {}),
+          ...(item.workRoles.length > 0 ? { workRoles: item.workRoles } : {}),
         });
       }
     }
@@ -2228,6 +2478,9 @@ export function createParchmentLayer({
         item.badgeElement.hidden = nextHidden;
         item.lastBadgeHidden = nextHidden;
       }
+      if (item.statusElement) {
+        item.statusElement.hidden = Boolean(nextInsideId);
+      }
       return true;
     }
     return false;
@@ -2243,6 +2496,7 @@ export function createParchmentLayer({
         retargetNpcRuntime(item.npcRuntime, item.centerX, item.centerY, landmarks);
       }
     }
+    evaluateAllNpcsFit();
   };
 
   const syncNpcDockButtonState = (): void => {
@@ -2305,20 +2559,18 @@ export function createParchmentLayer({
     catalogSearchInput.placeholder = isNpcCatalog
       ? "Search NPCs, roles, loops…"
       : "Search buildings, stats, tags…";
-    catalogCloseBtn.setAttribute(
-      "aria-label",
-      isNpcCatalog ? "Close remembered NPCs" : "Close remembered buildings",
-    );
 
     const favCount = kindEntries.reduce((acc, e) => acc + (e.favorite ? 1 : 0), 0);
-    catalogSubtitleEl.textContent = `${kindEntries.length} saved · ${favCount} ★`;
+    catalogSubtitleEl.textContent =
+      favCount > 0
+        ? `${kindEntries.length} saved · ${favCount} ★`
+        : `${kindEntries.length} saved`;
     catalogSearchClearBtn.hidden = catalogSearchQuery.trim().length === 0;
 
-    // Reset active category if it no longer exists after deletion.
+    // Reset active category if it no longer exists (including when Favorites drops to 0).
     const summaries = buildCategorySummaries(kindEntries);
     if (
       catalogCategoryFilter !== CATALOG_ALL_FILTER &&
-      catalogCategoryFilter !== CATALOG_FAVORITES_FILTER &&
       !summaries.some((s) => s.id === catalogCategoryFilter)
     ) {
       catalogCategoryFilter = CATALOG_ALL_FILTER;
@@ -2422,7 +2674,6 @@ export function createParchmentLayer({
     }
 
     const counts = getSettlementCounts();
-    const limits = getActiveLimits(progression);
 
     for (const entry of pageEntries) {
       const card = document.createElement("article");
@@ -2536,17 +2787,13 @@ export function createParchmentLayer({
         const sizeWord = entry.sizeCategory
           ? `${entry.sizeCategory.charAt(0).toUpperCase()}${entry.sizeCategory.slice(1)}`
           : "";
-        typeBadge.textContent = [
-          `${scaleLabel} T${entry.tier}`,
-          sizeWord,
-          insideTag,
-        ]
+        typeBadge.textContent = [scaleLabel, sizeWord, insideTag]
           .filter(Boolean)
           .join(" · ");
       }
       metaRow.appendChild(typeBadge);
 
-      // Sims-like compact icon stats row (cost, housing, yields)
+      // Sims-like compact icon stats row (cost, housing, food upkeep, yields, conversions)
       const statsRow = document.createElement("div");
       statsRow.className = "parchment-catalog-stats";
 
@@ -2595,6 +2842,14 @@ export function createParchmentLayer({
         );
         hChip.classList.add("parchment-catalog-stat-chip");
         statsRow.appendChild(hChip);
+
+        const upkeep = entry.foodUpkeep ?? (entry.canWork ? 2 : 1);
+        if (upkeep > 0) {
+          const uChip = createResourceChip("res-supplies", `${upkeep}/loop`, "normal");
+          uChip.classList.add("parchment-catalog-stat-chip");
+          setInkTooltip(uChip, `Consumes ${upkeep} Food/Supplies per loop cycle`, "top");
+          statsRow.appendChild(uChip);
+        }
       } else {
         if (entry.housingSlots > 0) {
           const hChip = createResourceChip(
@@ -2605,7 +2860,12 @@ export function createParchmentLayer({
           hChip.classList.add("parchment-catalog-stat-chip");
           statsRow.appendChild(hChip);
         }
-        if (entry.visitYield) {
+        if (entry.conversion) {
+          const convTag = document.createElement("span");
+          convTag.className = "parchment-catalog-stat-tag parchment-catalog-stat-conv";
+          convTag.textContent = entry.conversion.description;
+          statsRow.appendChild(convTag);
+        } else if (entry.visitYield) {
           const yEntries: Array<{
             id: "res-ink" | "res-coins" | "res-supplies";
             val: number;
@@ -2636,27 +2896,18 @@ export function createParchmentLayer({
           : entry.summary || `${entry.subject} blueprint`;
 
       const scaleLocked = !isScaleUnlocked(progression, entry.scaleLevel);
-      const tierLocked = !progression.sandboxMode && entry.tier > limits.maxTier;
       const placeBtn = document.createElement("button");
       placeBtn.type = "button";
       placeBtn.className = "parchment-catalog-place-btn";
       placeBtn.dataset["catalogAction"] = "place";
       placeBtn.textContent = scaleLocked
         ? `${SCALE_RULES[entry.scaleLevel].label} locked`
-        : tierLocked
-          ? `Need T${entry.tier}`
-          : "Place";
-      placeBtn.disabled = scaleLocked || tierLocked;
+        : "Place";
+      placeBtn.disabled = scaleLocked;
       if (scaleLocked) {
         setInkTooltip(
           placeBtn,
           `Unlock ${SCALE_RULES[entry.scaleLevel].label} scale first (or enable Sandbox)`,
-          "top",
-        );
-      } else if (tierLocked) {
-        setInkTooltip(
-          placeBtn,
-          `Expand map scale to support Tier ${entry.tier} structures`,
           "top",
         );
       } else {
@@ -2841,16 +3092,6 @@ export function createParchmentLayer({
       return false;
     }
 
-    const limits = getActiveLimits(progression);
-    if (!progression.sandboxMode && entry.tier > limits.maxTier) {
-      showStatusMessage(
-        `Expand map scale to allow Tier ${entry.tier} structures before placing "${entry.label}".`,
-        "warning",
-        4600,
-      );
-      return false;
-    }
-
     let prepared: SanitizedSvg;
     try {
       prepared = prepareSvgForParchment(entry.rawSvg, {
@@ -2940,7 +3181,22 @@ export function createParchmentLayer({
       cost: { ...entry.cost },
       housingSlots: entry.housingSlots,
       housingCost: entry.housingCost,
+      foodUpkeep: entry.foodUpkeep ?? (entry.kind === "npc" ? (entry.canWork ? 2 : 1) : 0),
       visitYield: entry.visitYield ? { ...entry.visitYield } : undefined,
+      ...(entry.conversion !== undefined
+        ? {
+            conversion: {
+              input: { ...entry.conversion.input },
+              output: { ...entry.conversion.output },
+              trigger: entry.conversion.trigger,
+              description: entry.conversion.description,
+            },
+          }
+        : {}),
+      ...(entry.workRoles !== undefined ? { workRoles: [...entry.workRoles] } : {}),
+      ...(entry.supportsRest !== undefined
+        ? { supportsRest: entry.supportsRest }
+        : {}),
       sizeCategory: entry.sizeCategory,
       ...(entry.creationCategory !== undefined
         ? { creationCategory: entry.creationCategory }
@@ -3106,6 +3362,119 @@ export function createParchmentLayer({
     badge.style.transform = `translate3d(${(box.left + box.width * 0.5).toFixed(1)}px, ${(box.top + box.height + 4).toFixed(1)}px, 0) translateX(-50%)`;
   };
 
+  const ensureNpcStatusElement = (item: ParchmentItemState): HTMLDivElement | undefined => {
+    if (item.role !== "npc") {
+      if (item.statusElement) {
+        item.statusElement.remove();
+        item.statusElement = undefined;
+      }
+      return undefined;
+    }
+    if (!item.statusElement) {
+      const container = document.createElement("div");
+      container.className = "parchment-npc-status-ring";
+      container.dataset["npcId"] = item.id;
+      container.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      npcStatusLayer.appendChild(container);
+      item.statusElement = container;
+    }
+    return item.statusElement;
+  };
+
+  const updateNpcStatusIcons = (
+    item: ParchmentItemState,
+    box: RectBox,
+  ): void => {
+    if (item.role !== "npc") {
+      return;
+    }
+    const workTooltip = item.isHungry
+      ? `Hungry: Need ${item.foodUpkeep} Food/Supplies for upkeep before ${item.label} can earn work yields.`
+      : item.canWork && item.fitResult && !item.fitResult.canWorkNow
+        ? item.fitResult.workIssue ||
+          `Cannot work: No logical workplace or work step available for ${item.label}.`
+        : "";
+    const restTooltip =
+      item.fitResult && !item.fitResult.canRestNow
+        ? item.fitResult.restIssue ||
+          `Cannot rest: Missing a Rest step or resting place for ${item.label}.`
+        : "";
+
+    const shouldShow =
+      !item.insideStructureId && (workTooltip.length > 0 || restTooltip.length > 0);
+
+    if (!shouldShow) {
+      if (item.statusElement) {
+        item.statusElement.hidden = true;
+      }
+      return;
+    }
+
+    const container = ensureNpcStatusElement(item);
+    if (!container) {
+      return;
+    }
+    container.hidden = false;
+
+    const statusKey = `${workTooltip}|${restTooltip}`;
+    if (item.lastStatusKey !== statusKey) {
+      item.lastStatusKey = statusKey;
+      container.replaceChildren();
+
+      const makeStatusBadge = (
+        kind: "no-work" | "no-rest",
+        glyphSvg: string,
+        ariaLabel: string,
+        tooltipText: string,
+      ): HTMLButtonElement => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "parchment-npc-status-icon";
+        btn.dataset["statusKind"] = kind;
+        btn.setAttribute("aria-label", ariaLabel);
+        setInkTooltip(btn, tooltipText, "top");
+        btn.appendChild(
+          makeGlyphImg(glyphSvg, kind === "no-work" ? "#7c2210" : "#3a2410"),
+        );
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          selectItem(item.id);
+          npcInspectorOpenItemId = item.id;
+          editingStepIndex = null;
+          addingStepOpen = false;
+          lastLadderRenderKey = "";
+          updateSelectionOverlay();
+        });
+        return btn;
+      };
+
+      if (workTooltip) {
+        container.appendChild(
+          makeStatusBadge(
+            "no-work",
+            ACTION_GLYPHS.statusNoWork,
+            `Work issue for ${item.label}`,
+            workTooltip,
+          ),
+        );
+      }
+      if (restTooltip) {
+        container.appendChild(
+          makeStatusBadge(
+            "no-rest",
+            ACTION_GLYPHS.statusNoRest,
+            `Rest issue for ${item.label}`,
+            restTooltip,
+          ),
+        );
+      }
+    }
+
+    const x = box.left + box.width * 0.5;
+    const y = Math.max(8, box.top - 30);
+    container.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translateX(-50%)`;
+  };
+
   const updateSelectedNpcTrail = (
     selected: ParchmentItemState | undefined,
     stageW: number,
@@ -3208,8 +3577,9 @@ export function createParchmentLayer({
       if (advanced.completedStep) {
         awardNpcCompletedStep(
           item,
-          advanced.completedStep.step.action,
+          advanced.completedStep.step,
           advanced.completedStep.matchedLandmarkId,
+          Boolean(advanced.completedStep.loopCompleted),
         );
       }
 
@@ -3402,26 +3772,34 @@ export function createParchmentLayer({
     textCancelBtn.disabled = isGenerating;
     promptInput.disabled = isGenerating;
 
-    const confirmHint = isNpc
-      ? hasSketch && hasText
-        ? `Confirm & draft NPC from sketch + "${promptInput.value.trim()}"`
-        : hasSketch
-          ? "Confirm & draft NPC from your sketch"
-          : hasText
-            ? `Confirm & draft NPC "${promptInput.value.trim()}"`
-            : "Sketch your NPC inside the frame or switch to Text mode, then confirm"
-      : hasSketch && hasText
-        ? `Confirm & ink sketch + "${promptInput.value.trim()}"`
-        : hasSketch
-          ? "Confirm & ink structure from your sketch"
-          : hasText
-            ? `Confirm & ink "${promptInput.value.trim()}"`
-            : "Sketch inside the frame or switch to Text mode, then confirm";
+    const isRedraw = Boolean(pendingRegion?.redrawItemId);
+    const confirmHint = isRedraw
+      ? "Confirm & appraise redraw changes (delta cost ≥ 0)"
+      : isNpc
+        ? hasSketch && hasText
+          ? `Confirm & draft NPC from sketch + "${promptInput.value.trim()}"`
+          : hasSketch
+            ? "Confirm & draft NPC from your sketch"
+            : hasText
+              ? `Confirm & draft NPC "${promptInput.value.trim()}"`
+              : "Sketch your NPC inside the frame or switch to Text mode, then confirm"
+        : hasSketch && hasText
+          ? `Confirm & ink sketch + "${promptInput.value.trim()}"`
+          : hasSketch
+            ? "Confirm & ink structure from your sketch"
+            : hasText
+              ? `Confirm & ink "${promptInput.value.trim()}"`
+              : "Sketch inside the frame or switch to Text mode, then confirm";
     setInkTooltip(sketchConfirmBtn, confirmHint, "bottom");
     setInkTooltip(textConfirmBtn, `${confirmHint} (Enter)`, "bottom");
 
     const meta = MAP_SCALES.find((entry) => entry.id === activeScale) ?? MAP_SCALES[0]!;
-    if (isNpc) {
+    if (isRedraw) {
+      suggestionRow.hidden = true;
+      npcSuggestionRow.hidden = true;
+      promptInput.placeholder =
+        "Optional edit notes (e.g. add chimney, expand roof, turn into bakery)...";
+    } else if (isNpc) {
       promptInput.placeholder = hasSketch
         ? "Optional NPC notes or role (e.g. lantern keeper, baker, town joker)..."
         : "Who joins your town? (e.g. tavern keeper, baker, guard, joker...)";
@@ -3445,8 +3823,14 @@ export function createParchmentLayer({
     },
   });
 
-  const dismissPendingRegion = (): void => {
+  const dismissPendingRegion = (preserveRedrawHidden = false): void => {
     window.clearTimeout(invalidMarqueeTimer);
+    if (!preserveRedrawHidden && pendingRegion?.redrawItemId) {
+      const target = items.get(pendingRegion.redrawItemId);
+      if (target) {
+        delete target.element.dataset["redrawing"];
+      }
+    }
     pendingRegion = undefined;
     regionMode = "sketch";
     sketchPad?.setInteractive(false);
@@ -3489,7 +3873,7 @@ export function createParchmentLayer({
         btn.textContent = `✦ ${rule.label}`;
         setInkTooltip(
           btn,
-          `Click to unlock ${rule.label} (${formatCostShort(rule.unlockCost)}) — T${rule.maxTier}, ${rule.maxStructures} bldg, ${rule.maxNpcs} NPC`,
+          `Click to unlock ${rule.label} (${formatCostShort(rule.unlockCost)}) — ${rule.maxStructures} bldg, ${rule.maxNpcs} NPC`,
           "top",
         );
       } else {
@@ -3527,7 +3911,7 @@ export function createParchmentLayer({
     if (!result.alreadyUnlocked) {
       const rule = SCALE_RULES[scale];
       showStatusMessage(
-        `Expanded to ${rule.label} scale! Unlocked Tier ${rule.maxTier} upgrades and ${rule.maxStructures} structure / ${rule.maxNpcs} NPC slots.`,
+        `Expanded to ${rule.label} scale! Unlocked ${rule.maxStructures} structure and ${rule.maxNpcs} NPC slots.`,
         "info",
         5000,
       );
@@ -3677,13 +4061,17 @@ export function createParchmentLayer({
     const { width: stageW, height: stageH } = getStageSize();
     const box = getPreviewBox(preview, stageW, stageH);
 
-    previewTitleEl.textContent = preview.label;
+    previewTitleEl.textContent = preview.redrawTargetId
+      ? `Redraw · ${preview.label}`
+      : preview.label;
     if (preview.kind === "npc") {
       const stepCount = preview.loop?.steps.length ?? 0;
       previewMetaEl.textContent =
         stepCount > 0
           ? `${preview.npcRole ?? "Townsfolk"} · ${stepCount}-step loop`
           : preview.npcRole ?? "Townsfolk";
+    } else if (preview.changeSummary) {
+      previewMetaEl.textContent = preview.changeSummary;
     } else {
       const sizeWord = preview.sizeCategory
         ? `${preview.sizeCategory.charAt(0).toUpperCase()}${preview.sizeCategory.slice(1)}`
@@ -3733,7 +4121,7 @@ export function createParchmentLayer({
       if (previewCostRow.childElementCount === 0) {
         const freeTag = document.createElement("span");
         freeTag.className = "parchment-cost-free";
-        freeTag.textContent = "Free";
+        freeTag.textContent = preview.redrawTargetId ? "No extra cost" : "Free";
         previewCostRow.appendChild(freeTag);
       }
     }
@@ -3756,16 +4144,29 @@ export function createParchmentLayer({
           housingBlockedReason ? "deficit" : "normal",
         ),
       );
+      if (preview.foodUpkeep > 0) {
+        const uChip = createResourceChip(
+          "res-supplies",
+          `${preview.foodUpkeep}/loop`,
+          "normal",
+        );
+        setInkTooltip(
+          uChip,
+          `Food upkeep: consumes ${preview.foodUpkeep} Food/Supplies each completed loop cycle`,
+          "top",
+        );
+        previewCostRow.appendChild(uChip);
+      }
     }
 
     previewYieldRow.replaceChildren();
     if (preview.kind === "npc" && (!preview.canWork || !preview.grantsWorkYield)) {
       const playfulBadge = document.createElement("span");
       playfulBadge.className = "parchment-playful-tag";
-      playfulBadge.textContent = "♪ Playful · no economic yield";
+      playfulBadge.textContent = "♪ Playful · no work yield";
       setInkTooltip(
         playfulBadge,
-        "Whimsical NPC — wanders, jokes & entertains without triggering building yields",
+        "Whimsical NPC — wanders, jokes & entertains without earning work yields",
         "top",
       );
       previewYieldRow.appendChild(playfulBadge);
@@ -3778,6 +4179,19 @@ export function createParchmentLayer({
         );
         setInkTooltip(hChip, `Grants +${preview.housingSlots} housing slots for NPCs`, "top");
         previewYieldRow.appendChild(hChip);
+      }
+      if (preview.conversion) {
+        const convTag = document.createElement("span");
+        convTag.className = "parchment-playful-tag parchment-conv-tag";
+        convTag.textContent = `⇄ ${preview.conversion.description}`;
+        setInkTooltip(
+          convTag,
+          preview.conversion.trigger === "patron"
+            ? "Resource converter — triggers when NPCs visit or rest here as patrons"
+            : "Resource converter — triggers when a fitted worker works here",
+          "top",
+        );
+        previewYieldRow.appendChild(convTag);
       }
       if (preview.visitYield) {
         const yieldEntries: Array<{
@@ -3792,12 +4206,12 @@ export function createParchmentLayer({
         if (hasAnyYield) {
           const yieldLabel = document.createElement("span");
           yieldLabel.className = "parchment-yield-prefix";
-          yieldLabel.textContent = "Yield";
+          yieldLabel.textContent = "Work";
           previewYieldRow.appendChild(yieldLabel);
           for (const e of yieldEntries) {
             if (e.val > 0) {
               const chip = createResourceChip(e.id, `+${e.val}`, "gain");
-              setInkTooltip(chip, "Generated when working NPCs visit this structure", "top");
+              setInkTooltip(chip, "Generated when a logically fitted working NPC works here", "top");
               previewYieldRow.appendChild(chip);
             }
           }
@@ -3869,10 +4283,14 @@ export function createParchmentLayer({
     updatePreviewConfirmCard();
   };
 
-  const discardPendingPreview = (quiet = true): void => {
+  const discardPendingPreview = (
+    quiet = true,
+    keepRedrawHidden = false,
+  ): void => {
     if (!pendingPreview) {
       return;
     }
+    const redrawTargetId = pendingPreview.redrawTargetId;
     if (resizeState?.target === "preview") {
       resizeState = undefined;
     }
@@ -3880,6 +4298,12 @@ export function createParchmentLayer({
     pendingPreview = undefined;
     previewConfirmCard.hidden = true;
     delete selectionBox.dataset["mode"];
+    if (!keepRedrawHidden && redrawTargetId) {
+      const target = items.get(redrawTargetId);
+      if (target) {
+        delete target.element.dataset["redrawing"];
+      }
+    }
     updateSelectionOverlay();
     if (!quiet) {
       setCatalogOpen(false);
@@ -3893,8 +4317,9 @@ export function createParchmentLayer({
       "element" | "imgElement" | "rasterWidth" | "rasterHeight" | "rasterToken"
     >,
   ): void => {
-    discardPendingPreview(true);
-    dismissPendingRegion();
+    const keepHidden = Boolean(spec.redrawTargetId);
+    discardPendingPreview(true, keepHidden);
+    dismissPendingRegion(keepHidden);
     selectItem(null);
     if (scalePopoverOpen) {
       setScalePopoverOpen(false);
@@ -3992,6 +4417,156 @@ export function createParchmentLayer({
     if (!preview) {
       return;
     }
+
+    // --- In-place commit for Canvas-Based Structure Redraw (strictly >= 0 delta cost) ---
+    if (preview.redrawTargetId) {
+      const target = items.get(preview.redrawTargetId);
+      if (!target) {
+        discardPendingPreview(true);
+        return;
+      }
+      const deltaCost = clampNonNegativeBundle(preview.cost);
+      const spent = spendResources(progression, deltaCost);
+      if (!spent.ok) {
+        updatePreviewConfirmCard();
+        showStatusMessage(spent.message, "warning", 5200);
+        return;
+      }
+
+      preview.element.remove();
+      pendingPreview = undefined;
+      previewConfirmCard.hidden = true;
+      delete selectionBox.dataset["mode"];
+      setCatalogOpen(false);
+
+      const prevHousing = target.housingSlots;
+      const nextTotalCost = preview.revisedTotalCost
+        ? clampNonNegativeBundle(preview.revisedTotalCost)
+        : {
+            ink: target.cost.ink + deltaCost.ink,
+            coins: target.cost.coins + deltaCost.coins,
+            supplies: target.cost.supplies + deltaCost.supplies,
+          };
+
+      target.rawSvg = preview.rawSvg;
+      target.sanitized = preview.sanitized;
+      target.subject = preview.subject;
+      target.label = preview.label;
+      target.cacheKey = preview.cacheKey;
+      target.centerX = preview.centerX;
+      target.centerY = preview.centerY;
+      target.scale = preview.scale;
+      target.regionBounds = preview.regionBounds
+        ? { ...preview.regionBounds }
+        : target.regionBounds;
+      target.cost = nextTotalCost;
+      target.housingSlots = preview.housingSlots;
+      target.visitYield = preview.visitYield ? { ...preview.visitYield } : undefined;
+      target.conversion = preview.conversion
+        ? {
+            input: { ...preview.conversion.input },
+            output: { ...preview.conversion.output },
+            trigger: preview.conversion.trigger,
+            description: preview.conversion.description,
+          }
+        : undefined;
+      target.workRoles = preview.workRoles ? [...preview.workRoles] : [];
+      target.supportsRest = preview.supportsRest ?? target.housingSlots > 0;
+      target.sizeCategory = preview.sizeCategory;
+      target.creationCategory =
+        preview.creationCategory ?? classifyCreationCategory(preview.subject);
+      target.drawingPrompt = preview.drawingPrompt;
+      target.concealsInside = preview.concealsInside;
+      target.economySummary = preview.summary;
+      target.rasterUrl = undefined;
+      target.rasterWidth = 0;
+      target.rasterHeight = 0;
+      target.rasterToken += 1;
+      target.imgElement.src = preview.sanitized.dataUrl;
+      target.imgElement.alt = target.label;
+      target.element.setAttribute("aria-label", `${roleBadgeText(target)}: ${target.label}`);
+      delete target.element.dataset["redrawing"];
+      triggerInkRevealOnElement(target.element);
+
+      invalidateLandmarksCache();
+      retargetAllNpcRuntimes();
+
+      const housingDelta = target.housingSlots - prevHousing;
+      if (!progression.sandboxMode) {
+        animateResourceBundleToLedger(
+          target.centerX,
+          target.centerY,
+          deltaCost,
+          "spend",
+          housingDelta,
+        );
+      } else if (housingDelta !== 0) {
+        animateResourceTokenToLedger(
+          target.centerX,
+          target.centerY,
+          "res-housing",
+          `${housingDelta > 0 ? "+" : "−"}${Math.abs(housingDelta)}`,
+          housingDelta > 0 ? "gain" : "spend",
+        );
+      }
+
+      rememberBlueprintWithCategory({
+        kind: "structure",
+        role: target.role,
+        label: target.label,
+        subject: target.subject,
+        scaleLevel: target.scaleLevel,
+        tier: MIN_STRUCTURE_TIER,
+        rawSvg: target.rawSvg,
+        ...(target.cacheKey !== undefined ? { cacheKey: target.cacheKey } : {}),
+        aspectRatio: target.sanitized.aspectRatio,
+        ...(target.regionBounds !== undefined
+          ? { regionBounds: { ...target.regionBounds } }
+          : {}),
+        regionAreaRatio: target.regionAreaRatio,
+        cost: { ...target.cost },
+        housingSlots: target.housingSlots,
+        housingCost: 0,
+        ...(target.visitYield !== undefined
+          ? { visitYield: { ...target.visitYield } }
+          : {}),
+        ...(target.conversion !== undefined ? { conversion: target.conversion } : {}),
+        ...(target.workRoles.length > 0 ? { workRoles: [...target.workRoles] } : {}),
+        supportsRest: target.supportsRest,
+        ...(target.sizeCategory !== undefined ? { sizeCategory: target.sizeCategory } : {}),
+        creationCategory: target.creationCategory,
+        ...(target.drawingPrompt !== undefined
+          ? { drawingPrompt: target.drawingPrompt }
+          : {}),
+        concealsInside: target.concealsInside,
+        canWork: true,
+        grantsWorkYield: true,
+        ...(target.economySummary !== undefined
+          ? { summary: target.economySummary }
+          : {}),
+        ...(preview.catalogCategory !== undefined
+          ? { catalogCategory: preview.catalogCategory }
+          : {}),
+        categorySource:
+          preview.source === "gemini" &&
+          Boolean(preview.catalogCategory) &&
+          preview.catalogCategory !== FALLBACK_CATALOG_CATEGORY
+            ? "gemini"
+            : "fallback",
+      });
+
+      syncScaleUi();
+      layout();
+      emitProgressionChange();
+      emitChange();
+      showStatusMessage(
+        `Redrew "${target.label}"${preview.changeSummary ? ` — ${preview.changeSummary}` : ""}.`,
+        "info",
+        3600,
+      );
+      return;
+    }
+
     const counts = getSettlementCounts();
 
     if (preview.kind === "npc") {
@@ -4051,16 +4626,23 @@ export function createParchmentLayer({
         ...(preview.npcRole !== undefined ? { npcRole: preview.npcRole } : {}),
         role: preview.role,
         scaleLevel: preview.scaleLevel,
-        tier: preview.tier,
+        tier: MIN_STRUCTURE_TIER,
         ...(preview.cacheKey !== undefined ? { cacheKey: preview.cacheKey } : {}),
         monochromeInk: true,
         ...(finalRegionRect !== undefined
           ? { regionRect: finalRegionRect }
           : { centerX: preview.centerX, centerY: preview.centerY }),
         scale: preview.scale,
+        cost: { ...preview.cost },
         housingSlots: preview.housingSlots,
         housingCost: preview.housingCost,
+        foodUpkeep: preview.foodUpkeep,
         ...(preview.visitYield !== undefined ? { visitYield: preview.visitYield } : {}),
+        ...(preview.conversion !== undefined ? { conversion: preview.conversion } : {}),
+        ...(preview.workRoles !== undefined ? { workRoles: preview.workRoles } : {}),
+        ...(preview.supportsRest !== undefined
+          ? { supportsRest: preview.supportsRest }
+          : {}),
         ...(preview.sizeCategory !== undefined ? { sizeCategory: preview.sizeCategory } : {}),
         ...(preview.creationCategory !== undefined
           ? { creationCategory: preview.creationCategory }
@@ -4132,7 +4714,7 @@ export function createParchmentLayer({
         subject: preview.subject,
         ...(preview.npcRole !== undefined ? { npcRole: preview.npcRole } : {}),
         scaleLevel: preview.scaleLevel,
-        tier: preview.tier,
+        tier: MIN_STRUCTURE_TIER,
         rawSvg: preview.rawSvg,
         ...(preview.cacheKey !== undefined ? { cacheKey: preview.cacheKey } : {}),
         aspectRatio: preview.sanitized.aspectRatio,
@@ -4143,8 +4725,14 @@ export function createParchmentLayer({
         cost: { ...preview.cost },
         housingSlots: preview.housingSlots,
         housingCost: preview.housingCost,
+        foodUpkeep: preview.foodUpkeep,
         ...(preview.visitYield !== undefined
           ? { visitYield: { ...preview.visitYield } }
+          : {}),
+        ...(preview.conversion !== undefined ? { conversion: preview.conversion } : {}),
+        ...(preview.workRoles !== undefined ? { workRoles: preview.workRoles } : {}),
+        ...(preview.supportsRest !== undefined
+          ? { supportsRest: preview.supportsRest }
           : {}),
         ...(preview.sizeCategory !== undefined
           ? { sizeCategory: preview.sizeCategory }
@@ -4179,7 +4767,7 @@ export function createParchmentLayer({
     emitProgressionChange();
     showStatusMessage(
       preview.kind === "npc"
-        ? `Inked "${placed.label}" onto parchment (${preview.loop?.steps.length ?? 0}-step loop active).`
+        ? `Inked "${placed.label}" onto parchment (${preview.loop?.steps.length ?? 0}-step loop · ${preview.foodUpkeep} Food/loop).`
         : `Inked "${placed.label}" onto parchment${preview.housingSlots > 0 ? ` (+${preview.housingSlots} housing)` : ""}.`,
       "info",
       3400,
@@ -4191,7 +4779,7 @@ export function createParchmentLayer({
     if (scalePopoverOpen) {
       setScalePopoverOpen(false);
     }
-    if (draft.kind === "structure" && activeTool !== "draw") {
+    if (draft.kind === "structure" && !draft.redrawItemId && activeTool !== "draw") {
       activeTool = "draw";
       syncToolUi();
     }
@@ -4211,14 +4799,31 @@ export function createParchmentLayer({
       rect,
       generating: false,
       fromBackToEdit: true,
+      ...(draft.redrawItemId !== undefined
+        ? { redrawItemId: draft.redrawItemId }
+        : {}),
+      ...(draft.previousReferenceImage !== undefined
+        ? { previousReferenceImage: draft.previousReferenceImage }
+        : {}),
     };
+    if (draft.redrawItemId) {
+      const redrawTarget = items.get(draft.redrawItemId);
+      if (redrawTarget) {
+        redrawTarget.element.dataset["redrawing"] = "true";
+      }
+    }
     regionMode = draft.mode;
-    regionMarquee.dataset["kind"] = draft.kind;
+    regionMarquee.dataset["kind"] = draft.redrawItemId ? "redraw" : draft.kind;
     regionWarning.hidden = true;
+    const redrawLabel = draft.redrawItemId
+      ? items.get(draft.redrawItemId)?.label
+      : undefined;
     renderMarquee(
       rect,
       "valid",
-      formatPendingRegionTag(draft.kind, rect, draft.mode),
+      redrawLabel
+        ? `Redraw · ${redrawLabel} · ${draft.mode === "sketch" ? "Sketch" : "Text"}`
+        : formatPendingRegionTag(draft.kind, rect, draft.mode),
     );
 
     if (sketchPad) {
@@ -4259,7 +4864,11 @@ export function createParchmentLayer({
     } else {
       promptInput.blur();
     }
-    openContextualCatalog(draft.kind);
+    if (draft.redrawItemId) {
+      setCatalogOpen(false);
+    } else {
+      openContextualCatalog(draft.kind);
+    }
   };
 
   const backToEditFromPreview = (): void => {
@@ -4268,7 +4877,7 @@ export function createParchmentLayer({
       return;
     }
     // Cleanly remove uncommitted preview without touching resources before restoring draft.
-    discardPendingPreview(true);
+    discardPendingPreview(true, Boolean(draft.redrawItemId));
     reopenRegionPromptWithDraft(draft);
     showStatusMessage(
       "Returned to edit — refine your sketch or text and confirm again.",
@@ -4375,6 +4984,7 @@ export function createParchmentLayer({
         getLandmarks(),
       );
       syncNpcInteriorState(current);
+      evaluateFitForNpc(current);
       editingStepIndex = null;
       lastLadderRenderKey = "";
       layout();
@@ -4438,6 +5048,7 @@ export function createParchmentLayer({
       }
 
       addNpcLoopStep(current.npcRuntime, nextStep);
+      evaluateFitForNpc(current);
       addingStepOpen = false;
       ladderPage = Math.floor(
         Math.max(0, current.npcRuntime.loop.steps.length - 1) / RUNGS_PER_PAGE,
@@ -4585,9 +5196,12 @@ export function createParchmentLayer({
     }
     npcSheetPortrait.alt = item.label;
 
+    const upkeepLabel =
+      item.foodUpkeep > 0 ? ` · ${item.foodUpkeep} Food/loop` : "";
+    const hungerLabel = item.isHungry ? " · Hungry!" : "";
     npcRoleTraitBadge.textContent = item.canWork
-      ? `${item.npcRole || "Townsfolk"} · Working`
-      : `${item.npcRole || "Playful"} · ♪ No yield`;
+      ? `${item.npcRole || "Townsfolk"} · Working${upkeepLabel}${hungerLabel}`
+      : `${item.npcRole || "Playful"} · ♪ No work yield${upkeepLabel}${hungerLabel}`;
     npcRoleTraitBadge.dataset["working"] = item.canWork ? "true" : "false";
 
     if (rt) {
@@ -4795,6 +5409,7 @@ export function createParchmentLayer({
           ) {
             editingStepIndex = null;
             syncNpcInteriorState(item);
+            evaluateFitForNpc(item);
             lastLadderRenderKey = "";
             layout();
             emitChange();
@@ -5057,8 +5672,10 @@ export function createParchmentLayer({
       setInkTooltip(
         actionCaption,
         [
-          selected.economySummary || `${selected.scaleLevel} · T${selected.tier}`,
-          yieldStr ? `NPC visit yield: ${yieldStr}` : "",
+          selected.economySummary || selected.scaleLevel,
+          selected.conversion ? `Converts: ${selected.conversion.description}` : "",
+          yieldStr ? `Work yield: ${yieldStr}` : "",
+          selected.supportsRest ? "Rest ok" : "",
           selected.concealsInside ? "Enclosed interior" : "Open-air landmark",
         ]
           .filter(Boolean)
@@ -5069,11 +5686,8 @@ export function createParchmentLayer({
 
     const isBusy = selected.busyAction !== undefined;
     const canGenerate = generateItem !== undefined;
-    const atMaxTier = selected.tier >= MAX_STRUCTURE_TIER;
-    const nextTier = Math.min(MAX_STRUCTURE_TIER, selected.tier + 1);
-    const upgradeCheck = checkUpgradeEligibility(progression, nextTier);
 
-    // Structure / Map circular buttons
+    // Structure / Map / NPC circular buttons (upgrades removed; structures open canvas Redraw)
     const redrawCostLabel = progression.sandboxMode
       ? "Free"
       : formatCostShort(REDRAW_COST);
@@ -5083,27 +5697,11 @@ export function createParchmentLayer({
       redrawBtn,
       selected.busyAction === "redraw"
         ? "Redrawing ink artwork…"
-        : `Redraw (${redrawCostLabel})`,
+        : isNpc
+          ? `Redraw NPC portrait (${redrawCostLabel})`
+          : "Redraw on sketch canvas — edit ink/text with Gemini delta pricing (≥ 0)",
       "top",
     );
-
-    upgradeBtn.hidden = !canGenerate || isNpc;
-    upgradeBtn.disabled = isBusy || atMaxTier;
-    if (selected.busyAction === "upgrade") {
-      setInkTooltip(upgradeBtn, `Upgrading to Tier ${nextTier}…`, "top");
-    } else if (atMaxTier) {
-      setInkTooltip(upgradeBtn, `Max Tier (T${MAX_STRUCTURE_TIER})`, "top");
-    } else if (progression.sandboxMode) {
-      setInkTooltip(upgradeBtn, `Upgrade → T${nextTier} (Free)`, "top");
-    } else {
-      setInkTooltip(
-        upgradeBtn,
-        upgradeCheck.allowed
-          ? `Upgrade → T${nextTier} (${formatCostShort(upgradeCheck.cost)})`
-          : upgradeCheck.message,
-        "top",
-      );
-    }
 
     adjustBtn.hidden = isNpc;
     adjustBtn.disabled = isBusy;
@@ -5125,11 +5723,9 @@ export function createParchmentLayer({
     if (selected.busyAction) {
       busyBadge.hidden = false;
       busyBadge.textContent =
-        selected.busyAction === "upgrade"
-          ? `Inking Tier ${selected.tier + 1} upgrade…`
-          : selected.busyAction === "compile"
-            ? "Compiling Gemini loop…"
-            : "Re-inking drawing…";
+        selected.busyAction === "compile"
+          ? "Compiling Gemini loop…"
+          : "Re-inking drawing…";
     } else {
       busyBadge.hidden = true;
     }
@@ -5242,6 +5838,7 @@ export function createParchmentLayer({
       item.element.dataset["moving"] = nextMoving;
     }
     updateNpcBadge(item, box);
+    updateNpcStatusIcons(item, box);
   };
 
   const layout = (): void => {
@@ -5368,6 +5965,7 @@ export function createParchmentLayer({
     }
     item.element.remove();
     item.badgeElement?.remove();
+    item.statusElement?.remove();
     items.delete(id);
     invalidateLandmarksCache();
     for (const other of items.values()) {
@@ -5403,6 +6001,7 @@ export function createParchmentLayer({
     for (const item of items.values()) {
       item.element.remove();
       item.badgeElement?.remove();
+      item.statusElement?.remove();
     }
     items.clear();
     invalidateLandmarksCache();
@@ -5465,6 +6064,7 @@ export function createParchmentLayer({
       autoPlay,
     );
     syncNpcInteriorState(item);
+    evaluateFitForNpc(item);
     lastLadderRenderKey = "";
     layout();
     if (autoPlay) {
@@ -5513,8 +6113,13 @@ export function createParchmentLayer({
     const finishedStep = getCurrentNpcStep(rt);
     const finishedLandmarkId = rt.matchedLandmarkId;
     const landmarks = getLandmarks();
-    const { completed } = stepNpcToNext(rt, item.centerX, item.centerY, landmarks);
-    awardNpcCompletedStep(item, finishedStep.action, finishedLandmarkId);
+    const { completed, loopWrapped } = stepNpcToNext(
+      rt,
+      item.centerX,
+      item.centerY,
+      landmarks,
+    );
+    awardNpcCompletedStep(item, finishedStep, finishedLandmarkId, loopWrapped);
     if (!completed) {
       // Snap smoothly when paused, or animate when playing.
       if (rt.status !== "playing") {
@@ -5742,6 +6347,7 @@ export function createParchmentLayer({
         cost: { ...NPC_SPAWN_COST },
         housingSlots: 0,
         housingCost: finalSnap.housingCost ?? 1,
+        foodUpkeep: finalSnap.foodUpkeep ?? (finalSnap.canWork === false ? 1 : 2),
         concealsInside: false,
         canWork: finalSnap.canWork ?? true,
         grantsWorkYield: finalSnap.grantsWorkYield ?? true,
@@ -5774,12 +6380,107 @@ export function createParchmentLayer({
     }
   };
 
+  const startStructureRedraw = async (id: string): Promise<void> => {
+    const item = items.get(id);
+    if (!item || item.busyAction || item.role === "npc") {
+      return;
+    }
+    if (pendingRegion?.generating) {
+      return;
+    }
+
+    discardPendingPreview(true);
+    dismissPendingRegion();
+    selectItem(null);
+    if (scalePopoverOpen) {
+      setScalePopoverOpen(false);
+    }
+    // Never open the remembered-buildings catalog during canvas-based Redraw.
+    setCatalogOpen(false);
+
+    const { width: stageW, height: stageH } = getStageSize();
+    const rawBox = computeItemBox(
+      {
+        role: item.role,
+        centerX: item.centerX,
+        centerY: item.centerY,
+        scale: item.scale,
+        aspectRatio: item.sanitized.aspectRatio,
+        regionBounds: item.regionBounds,
+      },
+      stageW,
+      stageH,
+    );
+    const clampedW = clamp(Math.round(rawBox.width), 96, Math.max(96, stageW - 24));
+    const clampedH = clamp(Math.round(rawBox.height), 96, Math.max(96, stageH - 160));
+    const rect: RectBox = {
+      left: Math.round(clamp(rawBox.left, 12, Math.max(12, stageW - clampedW - 12))),
+      top: Math.round(clamp(rawBox.top, 74, Math.max(74, stageH - clampedH - 140))),
+      width: clampedW,
+      height: clampedH,
+    };
+
+    item.element.dataset["redrawing"] = "true";
+    pendingRegion = {
+      kind: "structure",
+      rect,
+      generating: false,
+      redrawItemId: item.id,
+    };
+    const regionRef = pendingRegion;
+    regionMode = "sketch";
+    regionMarquee.dataset["kind"] = "redraw";
+    regionWarning.hidden = true;
+    renderMarquee(rect, "valid", `Redraw · ${item.label} · Sketch`);
+    sketchPad?.resize(rect.width, rect.height);
+    sketchPad?.clear();
+    sketchPad?.setTool("pen");
+    promptInput.value = "";
+    clearPromptInlineError();
+
+    regionModeRing.hidden = false;
+    regionControlsBar.hidden = false;
+    syncRegionControlsUi();
+    positionRegionControls(rect);
+    promptInput.blur();
+
+    // Load the structure's clean transparent-background ink drawing directly into the sketch canvas.
+    try {
+      const cleanInk = prepareSvgForParchment(item.rawSvg, {
+        monochromeInk: true,
+        silhouetteCutout: false,
+      });
+      await sketchPad?.loadImageOntoCanvas(cleanInk.dataUrl);
+      if (pendingRegion === regionRef) {
+        const exportedPrev = sketchPad?.exportReferencePng();
+        if (exportedPrev !== undefined) {
+          regionRef.previousReferenceImage = exportedPrev;
+        }
+        syncRegionControlsUi();
+      }
+    } catch {
+      // Allow the player to sketch fresh or add text notes even if image rasterization fails.
+    }
+
+    showStatusMessage(
+      `Redrawing "${item.label}" — erase parts, sketch additions, or add text notes, then confirm.`,
+      "info",
+      4200,
+    );
+  };
+
   const redrawItem = async (id: string): Promise<void> => {
     if (!generateItem) {
       return;
     }
     const item = items.get(id);
     if (!item || item.busyAction) {
+      return;
+    }
+
+    // Structures & maps open the interactive sketch-canvas Redraw flow with Gemini delta cost.
+    if (item.role !== "npc") {
+      await startStructureRedraw(id);
       return;
     }
 
@@ -5800,7 +6501,7 @@ export function createParchmentLayer({
         subject: item.drawingPrompt || item.subject,
         category: item.creationCategory,
         scale: item.scaleLevel,
-        tier: item.tier,
+        tier: MIN_STRUCTURE_TIER,
         role: item.role,
         bypassCache: true,
       });
@@ -5819,8 +6520,9 @@ export function createParchmentLayer({
 
       const prepared = prepareSvgForParchment(result.data.svg, {
         monochromeInk: current.monochromeInk,
-        silhouetteCutout: current.role !== "map",
+        silhouetteCutout: true,
       });
+      current.rawSvg = result.data.svg;
       current.sanitized = prepared;
       current.cacheKey = result.data.cacheKey;
       current.rasterUrl = undefined;
@@ -5837,215 +6539,6 @@ export function createParchmentLayer({
       refundResources(progression, REDRAW_COST);
       emitProgressionChange();
       const msg = error instanceof Error ? error.message : "Failed to redraw SVG.";
-      showStatusMessage(msg, "warning", 5200);
-    } finally {
-      const current = items.get(id);
-      if (current) {
-        current.busyAction = undefined;
-        layout();
-        emitChange();
-      }
-    }
-  };
-
-  const upgradeItem = async (id: string): Promise<void> => {
-    if (!generateItem) {
-      return;
-    }
-    const item = items.get(id);
-    if (!item || item.busyAction || item.tier >= MAX_STRUCTURE_TIER) {
-      return;
-    }
-
-    const nextTier = Math.min(MAX_STRUCTURE_TIER, item.tier + 1);
-    const eligibility = checkUpgradeEligibility(progression, nextTier);
-    if (!eligibility.allowed) {
-      showStatusMessage(eligibility.message, "warning", 5200);
-      return;
-    }
-
-    const spend = spendResources(progression, eligibility.cost);
-    if (!spend.ok) {
-      showStatusMessage(spend.message, "warning", 5200);
-      return;
-    }
-    emitProgressionChange();
-
-    const tierDesc = getTierDescriptor(nextTier);
-    item.busyAction = "upgrade";
-    layout();
-    emitChange();
-    showStatusMessage(
-      `Upgrading "${item.subject}" to Tier ${nextTier} (${tierDesc.title})…`,
-      "info",
-    );
-
-    try {
-      const mapContext = getMapContext();
-      const [result, evalRes] = await Promise.all([
-        generateItem({
-          subject: item.drawingPrompt || item.subject,
-          category: item.creationCategory,
-          scale: item.scaleLevel,
-          tier: nextTier,
-          role: item.role,
-          bypassCache: false,
-        }),
-        item.role === "structure" && evaluateStructure
-          ? evaluateStructure({
-              subject: item.subject,
-              scale: item.scaleLevel,
-              tier: nextTier,
-              regionAreaRatio: item.regionAreaRatio,
-              ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
-              ...(blueprintCatalog.getDynamicCategories("structure").length > 0
-                ? { existingCategories: blueprintCatalog.getDynamicCategories("structure") }
-                : {}),
-            }).catch(() => undefined)
-          : Promise.resolve(undefined),
-      ]);
-
-      const current = items.get(id);
-      if (!current) {
-        return;
-      }
-
-      if (!result.ok) {
-        refundResources(progression, eligibility.cost);
-        emitProgressionChange();
-        showStatusMessage(formatApiError(result.error), "warning", 5200);
-        return;
-      }
-
-      const prepared = prepareSvgForParchment(result.data.svg, {
-        monochromeInk: current.monochromeInk,
-        silhouetteCutout: current.role !== "map",
-      });
-      current.tier = nextTier;
-      current.label = formatStructureLabel(current.subject, nextTier);
-      current.sanitized = prepared;
-      current.cacheKey = result.data.cacheKey;
-      current.rasterUrl = undefined;
-      current.rasterWidth = 0;
-      current.rasterHeight = 0;
-      current.rasterToken += 1;
-      current.imgElement.src = prepared.dataUrl;
-      current.imgElement.alt = current.label;
-      current.element.setAttribute("aria-label", `${roleBadgeText(current)}: ${current.label}`);
-      invalidateLandmarksCache();
-
-      let housingGain = 0;
-      let upgradedCost: ResourceBundle = { ...SCALE_RULES[current.scaleLevel].drawCost };
-      let upgradedCatalogCategory: string | undefined;
-      let upgradedCategorySource: "gemini" | "fallback" = "fallback";
-      if (current.role === "structure") {
-        const prevHousing = current.housingSlots;
-        const evalSpec =
-          evalRes && evalRes.ok
-            ? evalRes.data.evaluation
-            : computeFallbackStructureEconomy({
-                subject: current.subject,
-                scale: current.scaleLevel,
-                tier: nextTier,
-                regionAreaRatio: current.regionAreaRatio,
-                role: "structure",
-              });
-        current.housingSlots = Math.max(prevHousing, evalSpec.housingSlots);
-        current.visitYield = evalSpec.visitYield;
-        current.sizeCategory = evalSpec.sizeCategory;
-        current.concealsInside = evalSpec.concealsInside;
-        current.economySummary = evalSpec.summary;
-        upgradedCost = { ...evalSpec.cost };
-        if (evalRes && evalRes.ok && evalSpec.catalogCategory) {
-          upgradedCatalogCategory = evalSpec.catalogCategory;
-          upgradedCategorySource = "gemini";
-        }
-        housingGain = Math.max(0, current.housingSlots - prevHousing);
-      }
-
-      rememberBlueprintWithCategory({
-        kind: current.role === "npc" ? "npc" : "structure",
-        role: current.role,
-        label: current.label,
-        subject: current.subject,
-        ...(current.npcRole !== undefined ? { npcRole: current.npcRole } : {}),
-        scaleLevel: current.scaleLevel,
-        tier: current.tier,
-        rawSvg: result.data.svg,
-        ...(result.data.cacheKey !== undefined
-          ? { cacheKey: result.data.cacheKey }
-          : {}),
-        aspectRatio: prepared.aspectRatio,
-        ...(current.regionBounds !== undefined
-          ? { regionBounds: { ...current.regionBounds } }
-          : {}),
-        regionAreaRatio: current.regionAreaRatio,
-        cost: upgradedCost,
-        housingSlots: current.housingSlots,
-        housingCost: current.housingCost,
-        ...(current.visitYield !== undefined
-          ? { visitYield: { ...current.visitYield } }
-          : {}),
-        ...(current.sizeCategory !== undefined
-          ? { sizeCategory: current.sizeCategory }
-          : {}),
-        creationCategory: current.creationCategory,
-        ...(current.drawingPrompt !== undefined
-          ? { drawingPrompt: current.drawingPrompt }
-          : {}),
-        concealsInside: current.concealsInside,
-        canWork: current.canWork,
-        grantsWorkYield: current.grantsWorkYield,
-        ...(current.economySummary !== undefined
-          ? { summary: current.economySummary }
-          : {}),
-        ...(upgradedCatalogCategory !== undefined
-          ? { catalogCategory: upgradedCatalogCategory }
-          : {}),
-        categorySource: upgradedCategorySource,
-      });
-
-      triggerInkRevealOnElement(current.element);
-      if (!progression.sandboxMode) {
-        animateResourceBundleToLedger(
-          current.centerX,
-          current.centerY,
-          eligibility.cost,
-          "spend",
-          housingGain,
-        );
-      } else if (housingGain > 0) {
-        animateResourceTokenToLedger(
-          current.centerX,
-          current.centerY,
-          "res-housing",
-          `+${housingGain}`,
-          "gain",
-        );
-      }
-
-      const reward = computeUpgradeReward(nextTier);
-      grantResources(progression, reward.resources, reward.renown);
-      const rewardParts = [
-        formatRewardShort(reward.resources),
-        housingGain > 0 ? `+${housingGain} Housing` : "",
-      ].filter(Boolean);
-      const rewardText = rewardParts.join(" · ");
-      if (rewardText) {
-        spawnFloatingReward(current.centerX, current.centerY, rewardText);
-      }
-      syncScaleUi();
-      emitProgressionChange();
-
-      showStatusMessage(
-        `Upgraded to ${current.label}! (${rewardText || `+${reward.renown} Renown`})`,
-        "info",
-        3600,
-      );
-    } catch (error) {
-      refundResources(progression, eligibility.cost);
-      emitProgressionChange();
-      const msg = error instanceof Error ? error.message : "Failed to upgrade drawing.";
       showStatusMessage(msg, "warning", 5200);
     } finally {
       const current = items.get(id);
@@ -6300,11 +6793,12 @@ export function createParchmentLayer({
     regionMode = nextMode;
     clearPromptInlineError();
     const rect = pendingRegion.rect;
-    regionTag.textContent = formatPendingRegionTag(
-      pendingRegion.kind,
-      rect,
-      nextMode,
-    );
+    const redrawLabel = pendingRegion.redrawItemId
+      ? items.get(pendingRegion.redrawItemId)?.label
+      : undefined;
+    regionTag.textContent = redrawLabel
+      ? `Redraw · ${redrawLabel} · ${nextMode === "sketch" ? "Sketch" : "Text"}`
+      : formatPendingRegionTag(pendingRegion.kind, rect, nextMode);
     syncRegionControlsUi();
     positionRegionControls(rect);
     if (nextMode === "text") {
@@ -6331,7 +6825,9 @@ export function createParchmentLayer({
     if (regionMode === "text") {
       promptInput.focus();
     }
-    openContextualCatalog(regionRef.kind);
+    if (!regionRef.redrawItemId) {
+      openContextualCatalog(regionRef.kind);
+    }
   };
 
   const submitPendingRegion = async (): Promise<void> => {
@@ -6387,11 +6883,214 @@ export function createParchmentLayer({
       mode: regionMode,
       text: rawText,
       sketchSnapshot: sketchPad?.captureSnapshot(),
+      ...(regionRef.redrawItemId !== undefined
+        ? { redrawItemId: regionRef.redrawItemId }
+        : {}),
+      ...(regionRef.previousReferenceImage !== undefined
+        ? { previousReferenceImage: regionRef.previousReferenceImage }
+        : {}),
     };
     const { width: stageW, height: stageH } = getStageSize();
     const regionAreaRatio =
       (targetRect.width * targetRect.height) /
       Math.max(1, stageW * stageH);
+
+    // --- Canvas-Based Structure Redraw Path (Gemini delta cost >= 0, no catalog) ---
+    if (regionRef.redrawItemId) {
+      const targetItem = items.get(regionRef.redrawItemId);
+      if (!targetItem) {
+        dismissPendingRegion();
+        return;
+      }
+
+      regionRef.generating = true;
+      setCatalogOpen(false);
+      clearPromptInlineError();
+      regionModeRing.hidden = true;
+      regionControlsBar.hidden = true;
+      sketchPad?.setInteractive(false);
+      regionMarquee.dataset["sketchActive"] = "false";
+
+      renderMarquee(
+        targetRect,
+        "generating",
+        `Appraising changes to "${targetItem.label}"…`,
+      );
+      showStatusMessage(
+        `Appraising redraw changes & delta cost for "${targetItem.label}"…`,
+        "info",
+      );
+
+      try {
+        const mapContext = getMapContext();
+        const existingCatalogCategories = blueprintCatalog.getDynamicCategories("structure");
+        const redrawReq: EvaluateStructureRedrawRequest = {
+          previousSubject: targetItem.subject,
+          ...(targetItem.economySummary !== undefined
+            ? { previousSummary: targetItem.economySummary }
+            : {}),
+          previousCost: { ...targetItem.cost },
+          previousHousingSlots: targetItem.housingSlots,
+          ...(targetItem.visitYield !== undefined
+            ? { previousVisitYield: { ...targetItem.visitYield } }
+            : {}),
+          ...(targetItem.conversion !== undefined
+            ? { previousConversion: targetItem.conversion }
+            : {}),
+          ...(regionRef.previousReferenceImage !== undefined
+            ? { previousReferenceImage: regionRef.previousReferenceImage }
+            : {}),
+          ...(rawText ? { editText: rawText } : {}),
+          ...(referenceImage !== undefined
+            ? { revisedReferenceImage: referenceImage }
+            : {}),
+          scale: targetItem.scaleLevel,
+          regionAreaRatio,
+          widthPx: Math.round(targetRect.width),
+          heightPx: Math.round(targetRect.height),
+          ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
+          ...(existingCatalogCategories.length > 0
+            ? { existingCategories: existingCatalogCategories }
+            : {}),
+        };
+
+        const evalRes = evaluateStructureRedraw
+          ? await evaluateStructureRedraw(redrawReq).catch(() => undefined)
+          : undefined;
+
+        if (pendingRegion !== regionRef) {
+          return;
+        }
+
+        const evaluated =
+          evalRes && evalRes.ok
+            ? evalRes.data
+            : computeFallbackStructureRedraw({
+                previousSubject: targetItem.subject,
+                previousCost: targetItem.cost,
+                ...(rawText ? { editText: rawText } : {}),
+                scale: targetItem.scaleLevel,
+                regionAreaRatio,
+                role: targetItem.role === "map" ? "map" : "structure",
+              });
+        const source: "gemini" | "fallback" =
+          evalRes && evalRes.ok ? "gemini" : "fallback";
+
+        const evaluation = evaluated.evaluation;
+        // Double-clamp deltaCost >= 0 on the client as well so erasures never grant free refunds.
+        const deltaCost = clampNonNegativeBundle(evaluated.deltaCost);
+        const resolvedSubject =
+          evaluation.inferredSubject?.trim() ||
+          rawText ||
+          targetItem.subject;
+        const resolvedCategory: RegionCreationCategory =
+          evaluation.category ?? classifyCreationCategory(resolvedSubject);
+        const drawingSubject =
+          evaluation.drawingPrompt?.trim() ||
+          (rawText ? `${targetItem.subject}, ${rawText}` : targetItem.subject);
+
+        renderMarquee(targetRect, "generating", `Re-inking "${resolvedSubject}"…`);
+        showStatusMessage(`Re-inking "${resolvedSubject}"…`, "info");
+
+        const drawRes = await generateItem({
+          subject: drawingSubject,
+          category: resolvedCategory,
+          ...(referenceImage !== undefined ? { referenceImage } : {}),
+          scale: targetItem.scaleLevel,
+          tier: MIN_STRUCTURE_TIER,
+          role: targetItem.role,
+          bypassCache: true,
+        });
+
+        if (pendingRegion !== regionRef) {
+          return;
+        }
+
+        if (!drawRes.ok) {
+          const msg = formatApiError(drawRes.error);
+          restoreRegionControlsAfterError(regionRef, targetRect, "Retry", msg);
+          showStatusMessage(msg, "warning", 5200);
+          return;
+        }
+
+        const prepared = prepareSvgForParchment(drawRes.data.svg, {
+          monochromeInk: true,
+          silhouetteCutout: targetItem.role !== "map",
+        });
+        const centerX = clamp(
+          (targetRect.left + targetRect.width * 0.5) / Math.max(stageW, 1),
+          0.04,
+          0.96,
+        );
+        const centerY = clamp(
+          (targetRect.top + targetRect.height * 0.5) / Math.max(stageH, 1),
+          0.04,
+          0.96,
+        );
+
+        dismissPendingRegion(true);
+        openPreview({
+          kind: "structure",
+          subject: resolvedSubject,
+          label: formatStructureLabel(resolvedSubject, MIN_STRUCTURE_TIER),
+          npcRole: undefined,
+          role: targetItem.role,
+          scaleLevel: targetItem.scaleLevel,
+          tier: MIN_STRUCTURE_TIER,
+          cacheKey: drawRes.data.cacheKey,
+          rawSvg: drawRes.data.svg,
+          sanitized: prepared,
+          centerX,
+          centerY,
+          scale: 1,
+          regionBounds: {
+            widthRatio: Math.max(36, targetRect.width) / Math.max(stageW, 1),
+            heightRatio: Math.max(36, targetRect.height) / Math.max(stageH, 1),
+          },
+          regionAreaRatio,
+          cost: deltaCost,
+          revisedTotalCost: evaluation.cost,
+          housingSlots: targetItem.role === "structure" ? evaluation.housingSlots : 0,
+          housingCost: 0,
+          foodUpkeep: 0,
+          visitYield: evaluation.visitYield,
+          ...(evaluation.conversion !== undefined
+            ? { conversion: evaluation.conversion }
+            : {}),
+          ...(evaluation.workRoles !== undefined
+            ? { workRoles: evaluation.workRoles }
+            : {}),
+          ...(evaluation.supportsRest !== undefined
+            ? { supportsRest: evaluation.supportsRest }
+            : {}),
+          sizeCategory: evaluation.sizeCategory,
+          creationCategory: resolvedCategory,
+          ...(evaluation.catalogCategory !== undefined
+            ? { catalogCategory: evaluation.catalogCategory }
+            : {}),
+          ...(drawingSubject ? { drawingPrompt: drawingSubject } : {}),
+          regionDraft: savedRegionDraft,
+          redrawTargetId: targetItem.id,
+          changeSummary: evaluated.changeSummary,
+          concealsInside:
+            targetItem.role === "structure" ? evaluation.concealsInside : false,
+          canWork: true,
+          grantsWorkYield: true,
+          summary: evaluation.summary,
+          source,
+          loop: undefined,
+          loopInstruction: undefined,
+        });
+      } catch (error) {
+        const msg =
+          error instanceof Error ? error.message : "Failed to redraw structure.";
+        if (pendingRegion === regionRef) {
+          restoreRegionControlsAfterError(regionRef, targetRect, "Error", msg);
+        }
+        showStatusMessage(msg, "warning", 5200);
+      }
+      return;
+    }
 
     // --- NPC Sketch-and-Text Creation Path ---
     if (regionKind === "npc") {
@@ -6540,6 +7239,7 @@ export function createParchmentLayer({
           cost: draft.cost,
           housingSlots: 0,
           housingCost: draft.housingCost,
+          foodUpkeep: draft.foodUpkeep,
           visitYield: undefined,
           sizeCategory: undefined,
           ...(draft.catalogCategory !== undefined
@@ -6733,7 +7433,17 @@ export function createParchmentLayer({
         cost: evaluation.cost,
         housingSlots: targetRole === "structure" ? evaluation.housingSlots : 0,
         housingCost: 0,
+        foodUpkeep: 0,
         visitYield: evaluation.visitYield,
+        ...(evaluation.conversion !== undefined
+          ? { conversion: evaluation.conversion }
+          : {}),
+        ...(evaluation.workRoles !== undefined
+          ? { workRoles: evaluation.workRoles }
+          : {}),
+        ...(evaluation.supportsRest !== undefined
+          ? { supportsRest: evaluation.supportsRest }
+          : {}),
         sizeCategory: evaluation.sizeCategory,
         creationCategory: resolvedCategory,
         ...(evaluation.catalogCategory !== undefined
@@ -7069,13 +7779,6 @@ export function createParchmentLayer({
     }
   });
 
-  upgradeBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (selectedId) {
-      void upgradeItem(selectedId);
-    }
-  });
-
   adjustBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!selectedId) {
@@ -7232,11 +7935,6 @@ export function createParchmentLayer({
   });
   catalogSheet.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
-  });
-
-  catalogCloseBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    setCatalogOpen(false);
   });
 
   catalogSearchInput.addEventListener("input", () => {
@@ -7579,7 +8277,7 @@ export function createParchmentLayer({
       silhouetteCutout: input.role !== "map",
     });
     const id = `parchment-item-${nextIdCounter++}`;
-    const tier = clamp(input.tier ?? MIN_STRUCTURE_TIER, MIN_STRUCTURE_TIER, MAX_STRUCTURE_TIER);
+    const tier = MIN_STRUCTURE_TIER;
     const scaleLevel: MapScale = input.scaleLevel ?? activeScale;
     const subject = (input.subject ?? input.label).trim() || "Structure";
     const label = input.label.trim() || formatStructureLabel(subject, tier);
@@ -7633,7 +8331,7 @@ export function createParchmentLayer({
 
     const housingSlots =
       input.role === "structure"
-        ? (input.housingSlots ?? fallbackEcon?.housingSlots ?? 1)
+        ? (input.housingSlots ?? fallbackEcon?.housingSlots ?? 0)
         : 0;
     const housingCost =
       input.role === "npc" ? (input.housingCost ?? 1) : 0;
@@ -7641,6 +8339,25 @@ export function createParchmentLayer({
       input.role === "structure"
         ? (input.visitYield ?? fallbackEcon?.visitYield)
         : undefined;
+    const conversion =
+      input.role === "structure"
+        ? (input.conversion ?? fallbackEcon?.conversion)
+        : undefined;
+    const workRoles =
+      input.role === "structure"
+        ? (input.workRoles ?? fallbackEcon?.workRoles ?? [])
+        : [];
+    const supportsRest =
+      input.role === "structure"
+        ? (input.supportsRest ?? fallbackEcon?.supportsRest ?? housingSlots > 0)
+        : false;
+    const itemCost: ResourceBundle = input.cost
+      ? clampNonNegativeBundle(input.cost)
+      : fallbackEcon?.cost
+        ? { ...fallbackEcon.cost }
+        : input.role === "npc"
+          ? { ...NPC_SPAWN_COST }
+          : { ...SCALE_RULES[scaleLevel].drawCost };
     const sizeCategory = input.sizeCategory ?? fallbackEcon?.sizeCategory;
     const concealsInside =
       input.role === "structure"
@@ -7663,6 +8380,10 @@ export function createParchmentLayer({
         ? (input.grantsWorkYield ?? input.loop?.grantsWorkYield ?? canWork) &&
           canWork
         : true;
+    const foodUpkeep =
+      input.role === "npc"
+        ? Math.max(1, Math.min(6, Math.round(input.foodUpkeep ?? (canWork ? 2 : 1))))
+        : 0;
     const economySummary = input.economySummary ?? fallbackEcon?.summary;
 
     const element = document.createElement("div");
@@ -7700,15 +8421,22 @@ export function createParchmentLayer({
       tier,
       cacheKey: input.cacheKey,
       monochromeInk,
+      rawSvg: input.svg,
       sanitized,
       centerX,
       centerY,
       scale: clamp(input.scale ?? 1, MIN_SCALE, MAX_SCALE),
       regionBounds,
       order: nextOrderCounter++,
+      cost: itemCost,
       housingSlots,
       housingCost,
+      foodUpkeep,
+      isHungry: false,
       visitYield,
+      conversion,
+      workRoles: [...workRoles],
+      supportsRest,
       sizeCategory,
       creationCategory:
         input.creationCategory ?? classifyCreationCategory(subject),
@@ -7721,7 +8449,10 @@ export function createParchmentLayer({
       regionAreaRatio,
       busyAction: undefined,
       npcRuntime,
+      fitResult: undefined,
+      fitKey: "",
       badgeElement: undefined,
+      statusElement: undefined,
       element,
       imgElement: img,
       rasterUrl: undefined,
@@ -7733,6 +8464,7 @@ export function createParchmentLayer({
       lastBadgeText: "",
       lastBadgeStatus: "",
       lastBadgeHidden: undefined,
+      lastStatusKey: "",
     };
     element.setAttribute("aria-label", `${roleBadgeText(state)}: ${label}`);
 
@@ -7744,6 +8476,7 @@ export function createParchmentLayer({
       retargetAllNpcRuntimes();
     } else if (state.role === "npc") {
       syncNpcInteriorState(state);
+      evaluateFitForNpc(state);
     }
     if (input.playInkReveal) {
       triggerInkRevealOnElement(element);
@@ -7845,7 +8578,6 @@ export function createParchmentLayer({
     getScale: () => activeScale,
     setScale,
     redrawItem,
-    upgradeItem,
     removeItem,
     setItemRole,
     scaleItem,

@@ -68,6 +68,8 @@ export interface NpcLoopStep {
   condition?: string;
   onInterrupt?: string;
   entersInterior?: boolean;
+  workFit?: boolean;
+  workFitReason?: string;
 }
 
 export interface NpcLoopReaction {
@@ -116,10 +118,20 @@ export type RegionCreationCategory =
   | "landmark"
   | "creative";
 
+export interface StructureConversionSpec {
+  input: EconomyResourceBundle;
+  output: EconomyResourceBundle;
+  trigger: "patron" | "worker" | "any";
+  description: string;
+}
+
 export interface StructureEconomySpec {
   cost: EconomyResourceBundle;
   housingSlots: number;
   visitYield: EconomyResourceBundle;
+  conversion?: StructureConversionSpec;
+  workRoles?: string[];
+  supportsRest?: boolean;
   sizeCategory: StructureSizeCategory;
   concealsInside: boolean;
   summary: string;
@@ -133,7 +145,7 @@ export interface EvaluateStructureRequest {
   subject?: string;
   referenceImage?: string;
   scale: "town" | "district" | "region" | "continent";
-  tier: number;
+  tier?: number;
   regionAreaRatio: number;
   widthPx?: number;
   heightPx?: number;
@@ -143,6 +155,32 @@ export interface EvaluateStructureRequest {
 
 export interface EvaluateStructureResult {
   evaluation: StructureEconomySpec;
+  model: string;
+  evaluatedAt: string;
+}
+
+export interface EvaluateStructureRedrawRequest {
+  previousSubject: string;
+  previousSummary?: string;
+  previousCost: EconomyResourceBundle;
+  previousHousingSlots: number;
+  previousVisitYield?: EconomyResourceBundle;
+  previousConversion?: StructureConversionSpec;
+  previousReferenceImage?: string;
+  editText?: string;
+  revisedReferenceImage?: string;
+  scale: "town" | "district" | "region" | "continent";
+  regionAreaRatio: number;
+  widthPx?: number;
+  heightPx?: number;
+  existingLandmarks?: string;
+  existingCategories?: string[];
+}
+
+export interface EvaluateStructureRedrawResult {
+  evaluation: StructureEconomySpec;
+  deltaCost: EconomyResourceBundle;
+  changeSummary: string;
   model: string;
   evaluatedAt: string;
 }
@@ -161,6 +199,7 @@ export interface DraftedNpcSpec {
   appearance: string;
   cost: EconomyResourceBundle;
   housingCost: number;
+  foodUpkeep: number;
   canWork: boolean;
   grantsWorkYield: boolean;
   catalogCategory?: string;
@@ -171,6 +210,51 @@ export interface DraftNpcResult {
   draft: DraftedNpcSpec;
   model: string;
   draftedAt: string;
+}
+
+export interface NpcFitStructureInput {
+  id: string;
+  label: string;
+  subject: string;
+  summary?: string;
+  housingSlots: number;
+  concealsInside: boolean;
+  supportsRest?: boolean;
+  hasWorkYield: boolean;
+  hasPatronConversion: boolean;
+  hasWorkerConversion: boolean;
+  workRoles?: string[];
+}
+
+export interface EvaluateNpcFitRequest {
+  npcName: string;
+  role: string;
+  canWork: boolean;
+  steps: ReadonlyArray<{
+    order: number;
+    action: NpcActionType;
+    target: string;
+    summary: string;
+  }>;
+  structures: ReadonlyArray<NpcFitStructureInput>;
+}
+
+export interface NpcStepFitVerdict {
+  order: number;
+  structureId?: string;
+  fitsWork: boolean;
+  reason?: string;
+}
+
+export interface EvaluateNpcFitResult {
+  workableStructureIds: string[];
+  canWorkNow: boolean;
+  workIssue?: string;
+  canRestNow: boolean;
+  restIssue?: string;
+  stepVerdicts: NpcStepFitVerdict[];
+  model: string;
+  evaluatedAt: string;
 }
 
 export interface CategorizeBlueprintRequest {

@@ -9,6 +9,10 @@ import type {
   DraftNpcResult,
   EspressoDrawRequest,
   EspressoDrawResult,
+  EvaluateNpcFitRequest,
+  EvaluateNpcFitResult,
+  EvaluateStructureRedrawRequest,
+  EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
   NormalizeNpcStepRequest,
@@ -32,6 +36,12 @@ export interface CartographerApiBridge {
   evaluateStructure(
     request: EvaluateStructureRequest,
   ): Promise<ApiResult<EvaluateStructureResult>>;
+  evaluateStructureRedraw(
+    request: EvaluateStructureRedrawRequest,
+  ): Promise<ApiResult<EvaluateStructureRedrawResult>>;
+  evaluateNpcFit(
+    request: EvaluateNpcFitRequest,
+  ): Promise<ApiResult<EvaluateNpcFitResult>>;
   draftNpc(request: DraftNpcRequest): Promise<ApiResult<DraftNpcResult>>;
   normalizeNpcStep(
     request: NormalizeNpcStepRequest,

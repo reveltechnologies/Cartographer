@@ -8,10 +8,14 @@ import type {
   CategorizeBlueprintRequest,
   CompileNpcLoopRequest,
   DraftNpcRequest,
+  EconomyResourceBundle,
   EspressoDrawRequest,
+  EvaluateNpcFitRequest,
+  EvaluateStructureRedrawRequest,
   EvaluateStructureRequest,
   NormalizeNpcStepRequest,
   NpcActionType,
+  NpcFitStructureInput,
   NpcLoopStep,
 } from "./api/types.js";
 
@@ -155,6 +159,162 @@ function registerIpcHandlers(service: CartographerApiService): void {
       }
     }
     return service.evaluateStructure(request);
+  });
+
+  ipcMain.handle("api:evaluate-structure-redraw", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const parseBundle = (v: unknown): EconomyResourceBundle => {
+      if (!isRecord(v)) return { ink: 0, coins: 0, supplies: 0 };
+      const num = (x: unknown): number =>
+        typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.round(x) : 0;
+      return { ink: num(v["ink"]), coins: num(v["coins"]), supplies: num(v["supplies"]) };
+    };
+    const rawScale = body["scale"];
+    const scale: EvaluateStructureRedrawRequest["scale"] =
+      rawScale === "district" || rawScale === "region" || rawScale === "continent"
+        ? rawScale
+        : "town";
+    const request: EvaluateStructureRedrawRequest = {
+      previousSubject:
+        typeof body["previousSubject"] === "string" ? body["previousSubject"] : "",
+      previousCost: parseBundle(body["previousCost"]),
+      previousHousingSlots:
+        typeof body["previousHousingSlots"] === "number" &&
+        Number.isFinite(body["previousHousingSlots"])
+          ? Math.max(0, Math.round(body["previousHousingSlots"]))
+          : 0,
+      scale,
+      regionAreaRatio:
+        typeof body["regionAreaRatio"] === "number" &&
+        Number.isFinite(body["regionAreaRatio"])
+          ? body["regionAreaRatio"]
+          : 0.06,
+    };
+    if (typeof body["previousSummary"] === "string") {
+      request.previousSummary = body["previousSummary"];
+    }
+    if (isRecord(body["previousVisitYield"])) {
+      request.previousVisitYield = parseBundle(body["previousVisitYield"]);
+    }
+    if (isRecord(body["previousConversion"])) {
+      const c = body["previousConversion"];
+      const t = c["trigger"];
+      request.previousConversion = {
+        input: parseBundle(c["input"]),
+        output: parseBundle(c["output"]),
+        trigger: t === "patron" || t === "worker" || t === "any" ? t : "worker",
+        description: typeof c["description"] === "string" ? c["description"] : "",
+      };
+    }
+    if (
+      typeof body["previousReferenceImage"] === "string" &&
+      body["previousReferenceImage"].trim()
+    ) {
+      request.previousReferenceImage = body["previousReferenceImage"];
+    }
+    if (typeof body["editText"] === "string") {
+      request.editText = body["editText"];
+    }
+    if (
+      typeof body["revisedReferenceImage"] === "string" &&
+      body["revisedReferenceImage"].trim()
+    ) {
+      request.revisedReferenceImage = body["revisedReferenceImage"];
+    }
+    if (typeof body["widthPx"] === "number" && Number.isFinite(body["widthPx"])) {
+      request.widthPx = body["widthPx"];
+    }
+    if (typeof body["heightPx"] === "number" && Number.isFinite(body["heightPx"])) {
+      request.heightPx = body["heightPx"];
+    }
+    if (typeof body["existingLandmarks"] === "string") {
+      request.existingLandmarks = body["existingLandmarks"];
+    }
+    if (Array.isArray(body["existingCategories"])) {
+      const cats = body["existingCategories"]
+        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+        .map((c) => c.trim())
+        .slice(0, 24);
+      if (cats.length > 0) {
+        request.existingCategories = cats;
+      }
+    }
+    return service.evaluateStructureRedraw(request);
+  });
+
+  ipcMain.handle("api:evaluate-npc-fit", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const validActions = new Set<NpcActionType>([
+      "move_to",
+      "patrol",
+      "gather",
+      "craft",
+      "trade",
+      "interact",
+      "guard",
+      "wait",
+      "rest",
+      "custom",
+    ]);
+    const rawSteps = Array.isArray(body["steps"]) ? body["steps"] : [];
+    const steps: EvaluateNpcFitRequest["steps"] = rawSteps
+      .filter(isRecord)
+      .slice(0, 12)
+      .map((s, idx) => {
+        const act = typeof s["action"] === "string" ? (s["action"] as NpcActionType) : "custom";
+        return {
+          order:
+            typeof s["order"] === "number" && Number.isFinite(s["order"])
+              ? Math.max(1, Math.round(s["order"]))
+              : idx + 1,
+          action: validActions.has(act) ? act : "custom",
+          target: typeof s["target"] === "string" ? s["target"] : "",
+          summary: typeof s["summary"] === "string" ? s["summary"] : "",
+        };
+      });
+    const rawStructures = Array.isArray(body["structures"]) ? body["structures"] : [];
+    const structures: NpcFitStructureInput[] = rawStructures
+      .filter(isRecord)
+      .slice(0, 40)
+      .map((s, idx) => {
+        const entry: NpcFitStructureInput = {
+          id: typeof s["id"] === "string" && s["id"] ? s["id"] : `struct_${idx + 1}`,
+          label: typeof s["label"] === "string" ? s["label"] : "Structure",
+          subject: typeof s["subject"] === "string" ? s["subject"] : "",
+          housingSlots:
+            typeof s["housingSlots"] === "number" && Number.isFinite(s["housingSlots"])
+              ? Math.max(0, Math.round(s["housingSlots"]))
+              : 0,
+          concealsInside: Boolean(s["concealsInside"]),
+          hasWorkYield: Boolean(s["hasWorkYield"]),
+          hasPatronConversion: Boolean(s["hasPatronConversion"]),
+          hasWorkerConversion: Boolean(s["hasWorkerConversion"]),
+        };
+        if (typeof s["summary"] === "string") {
+          entry.summary = s["summary"];
+        }
+        if (typeof s["supportsRest"] === "boolean") {
+          entry.supportsRest = s["supportsRest"];
+        }
+        if (Array.isArray(s["workRoles"])) {
+          const roles = s["workRoles"]
+            .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+            .map((r) => r.trim())
+            .slice(0, 8);
+          if (roles.length > 0) {
+            entry.workRoles = roles;
+          }
+        }
+        return entry;
+      });
+    const request: EvaluateNpcFitRequest = {
+      npcName: typeof body["npcName"] === "string" ? body["npcName"] : "Villager",
+      role: typeof body["role"] === "string" ? body["role"] : "townsfolk",
+      canWork: body["canWork"] === undefined ? true : Boolean(body["canWork"]),
+      steps,
+      structures,
+    };
+    return service.evaluateNpcFit(request);
   });
 
   ipcMain.handle("api:draft-npc", (_event, rawRequest: unknown) => {

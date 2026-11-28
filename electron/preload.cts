@@ -10,6 +10,10 @@ import type {
   DraftNpcResult,
   EspressoDrawRequest,
   EspressoDrawResult,
+  EvaluateNpcFitRequest,
+  EvaluateNpcFitResult,
+  EvaluateStructureRedrawRequest,
+  EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
   NormalizeNpcStepRequest,
@@ -59,6 +63,18 @@ contextBridge.exposeInMainWorld("cartographerApi", {
     request: EvaluateStructureRequest,
   ): Promise<ApiResult<EvaluateStructureResult>> {
     return ipcRenderer.invoke("api:evaluate-structure", request);
+  },
+
+  evaluateStructureRedraw(
+    request: EvaluateStructureRedrawRequest,
+  ): Promise<ApiResult<EvaluateStructureRedrawResult>> {
+    return ipcRenderer.invoke("api:evaluate-structure-redraw", request);
+  },
+
+  evaluateNpcFit(
+    request: EvaluateNpcFitRequest,
+  ): Promise<ApiResult<EvaluateNpcFitResult>> {
+    return ipcRenderer.invoke("api:evaluate-npc-fit", request);
   },
 
   draftNpc(request: DraftNpcRequest): Promise<ApiResult<DraftNpcResult>> {
