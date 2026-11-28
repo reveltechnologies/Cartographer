@@ -1,14 +1,36 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, ipcMain, Menu } from "electron";
+import { CartographerApiService } from "./api/apiService.js";
+import { loadServerConfig } from "./api/env.js";
+import { startApiHttpServer, type ApiHttpServerHandle } from "./api/httpServer.js";
+import type { CompileNpcLoopRequest, EspressoDrawRequest } from "./api/types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
 const RENDERER_INDEX_PATH = path.resolve(__dirname, "../../dist/index.html");
+const PROJECT_ROOT = path.resolve(__dirname, "../..");
 
 const FULLSCREEN_CHANGED_CHANNEL = "window:fullscreen-changed";
 
-function registerIpcHandlers(): void {
+let httpServerHandle: ApiHttpServerHandle | undefined;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function initializeApiLayer(): { service: CartographerApiService; port: number } {
+  const cwd = app.isPackaged ? path.dirname(app.getPath("exe")) : PROJECT_ROOT;
+  const cacheDir = app.isPackaged
+    ? path.join(app.getPath("userData"), "cache", "svg")
+    : path.join(PROJECT_ROOT, ".cache", "svg");
+
+  const config = loadServerConfig({ cwd, cacheDir });
+  const service = new CartographerApiService({ config });
+  return { service, port: config.port };
+}
+
+function registerIpcHandlers(service: CartographerApiService): void {
   ipcMain.handle("window:is-fullscreen", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win?.isFullScreen() ?? false;
@@ -22,6 +44,58 @@ function registerIpcHandlers(): void {
     const nextState = !win.isFullScreen();
     win.setFullScreen(nextState);
     return nextState;
+  });
+
+  ipcMain.handle("api:status", () => {
+    return { ok: true as const, data: service.getStatus() };
+  });
+
+  ipcMain.handle("api:generate-drawing", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const request: EspressoDrawRequest = {
+      prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
+    };
+    const kind = body["kind"];
+    if (
+      kind === "auto" ||
+      kind === "map" ||
+      kind === "npc" ||
+      kind === "drawing" ||
+      kind === "diagram" ||
+      kind === "chart"
+    ) {
+      request.kind = kind;
+    }
+    if (typeof body["labels"] === "boolean") {
+      request.labels = body["labels"];
+    }
+    if (typeof body["language"] === "string") {
+      request.language = body["language"];
+    }
+    if (typeof body["photo"] === "boolean") {
+      request.photo = body["photo"];
+    }
+    if (typeof body["bypassCache"] === "boolean") {
+      request.bypassCache = body["bypassCache"];
+    }
+    return service.generateDrawing(request);
+  });
+
+  ipcMain.handle("api:compile-npc-loop", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const request: CompileNpcLoopRequest = {
+      instruction: typeof body["instruction"] === "string" ? body["instruction"] : "",
+    };
+    if (typeof body["npcName"] === "string") {
+      request.npcName = body["npcName"];
+    }
+    if (typeof body["role"] === "string") {
+      request.role = body["role"];
+    }
+    if (typeof body["mapContext"] === "string") {
+      request.mapContext = body["mapContext"];
+    }
+    return service.compileNpcLoop(request);
   });
 }
 
@@ -72,9 +146,28 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
-  registerIpcHandlers();
+  const { service, port } = initializeApiLayer();
+  registerIpcHandlers(service);
+
+  if (process.env["CARTOGRAPHER_DISABLE_HTTP"] !== "1") {
+    try {
+      httpServerHandle = await startApiHttpServer(service, {
+        host: "127.0.0.1",
+        port,
+      });
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String((error as { code?: unknown }).code)
+          : "unknown";
+      console.warn(
+        `[Cartographer] Local HTTP API server did not bind to 127.0.0.1:${port} (${code}); Electron IPC remains active.`,
+      );
+    }
+  }
+
   createMainWindow();
 
   app.on("activate", () => {
@@ -82,6 +175,14 @@ void app.whenReady().then(() => {
       createMainWindow();
     }
   });
+});
+
+app.on("before-quit", () => {
+  const handle = httpServerHandle;
+  httpServerHandle = undefined;
+  if (handle) {
+    void handle.close();
+  }
 });
 
 app.on("window-all-closed", () => {

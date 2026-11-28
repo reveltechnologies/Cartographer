@@ -1,0 +1,138 @@
+import type {
+  ApiErrorPayload,
+  ApiResult,
+  ApiStatusResult,
+  CompileNpcLoopRequest,
+  CompileNpcLoopResult,
+  EspressoDrawRequest,
+  EspressoDrawResult,
+} from "./apiTypes";
+
+export type ApiTransport = "ipc" | "http";
+
+export function getApiTransport(): ApiTransport {
+  return window.cartographerApi ? "ipc" : "http";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function extractHttpError(status: number, body: unknown): ApiErrorPayload {
+  if (isRecord(body) && isRecord(body["error"])) {
+    const err = body["error"];
+    const payload: ApiErrorPayload = {
+      status: typeof err["status"] === "number" ? err["status"] : status,
+      code: typeof err["code"] === "string" ? err["code"] : `http_${status}`,
+      message:
+        typeof err["message"] === "string"
+          ? err["message"]
+          : `Request failed with HTTP ${status}.`,
+      provider:
+        err["provider"] === "espresso" || err["provider"] === "gemini"
+          ? err["provider"]
+          : "server",
+      retryable: Boolean(err["retryable"]),
+    };
+    if (typeof err["retryAfterSeconds"] === "number") {
+      payload.retryAfterSeconds = err["retryAfterSeconds"];
+    }
+    if (typeof err["param"] === "string") {
+      payload.param = err["param"];
+    }
+    return payload;
+  }
+
+  return {
+    status,
+    code: `http_${status}`,
+    provider: "server",
+    retryable: status >= 500 || status === 429,
+    message: `API request failed with HTTP ${status}.`,
+  };
+}
+
+async function fetchApiJson<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(path, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = text ? (JSON.parse(text) as unknown) : undefined;
+    } catch {
+      parsed = undefined;
+    }
+
+    if (!response.ok) {
+      return { ok: false, error: extractHttpError(response.status, parsed) };
+    }
+
+    if (isRecord(parsed) && parsed["ok"] === true && "data" in parsed) {
+      return { ok: true, data: parsed["data"] as T };
+    }
+
+    return {
+      ok: false,
+      error: {
+        status: 502,
+        code: "invalid_api_response",
+        provider: "server",
+        retryable: true,
+        message: "Local API server returned an unexpected response shape.",
+      },
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not reach local API server.";
+    return {
+      ok: false,
+      error: {
+        status: 503,
+        code: "server_unreachable",
+        provider: "server",
+        retryable: true,
+        message: `Local API server unreachable (${message}). Start the server or launch via Electron.`,
+      },
+    };
+  }
+}
+
+export function getApiStatus(): Promise<ApiResult<ApiStatusResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.getStatus();
+  }
+  return fetchApiJson<ApiStatusResult>("/api/health", { method: "GET" });
+}
+
+export function generateDrawing(
+  request: EspressoDrawRequest,
+): Promise<ApiResult<EspressoDrawResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.generateDrawing(request);
+  }
+  return fetchApiJson<EspressoDrawResult>("/api/espresso/draw", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function compileNpcLoop(
+  request: CompileNpcLoopRequest,
+): Promise<ApiResult<CompileNpcLoopResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.compileNpcLoop(request);
+  }
+  return fetchApiJson<CompileNpcLoopResult>("/api/gemini/compile-npc-loop", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}

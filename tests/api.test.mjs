@@ -1,0 +1,440 @@
+import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { CartographerApiService } from "../build/electron/api/apiService.js";
+import { loadServerConfig, parseDotEnv, redactSecrets } from "../build/electron/api/env.js";
+import {
+  ESPRESSO_MAX_RETRIES,
+  EspressoClient,
+} from "../build/electron/api/espressoClient.js";
+import { GeminiNpcCompiler } from "../build/electron/api/geminiClient.js";
+import { startApiHttpServer } from "../build/electron/api/httpServer.js";
+import { SlidingWindowRateLimiter } from "../build/electron/api/rateLimiter.js";
+import { SvgPromptCache } from "../build/electron/api/svgCache.js";
+import { ApiServiceError } from "../build/electron/api/types.js";
+
+async function withTempDir(fn) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "cartographer-api-test-"));
+  try {
+    return await fn(dir);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("env loader parses .env cleanly, ignores placeholders, and redacts secrets", async () => {
+  const parsed = parseDotEnv(`
+    # comment line
+    ESPRESSO_API_KEY="sk-esp-secret-12345"
+    export GEMINI_API_KEY='gem-secret-67890'
+    PORT=3456 # inline comment
+  `);
+  assert.equal(parsed.ESPRESSO_API_KEY, "sk-esp-secret-12345");
+  assert.equal(parsed.GEMINI_API_KEY, "gem-secret-67890");
+  assert.equal(parsed.PORT, "3456");
+
+  await withTempDir(async (dir) => {
+    const envPath = path.join(dir, ".env");
+    await fsp.writeFile(
+      envPath,
+      "ESPRESSO_API_KEY=your_f13_espresso_api_key_here\nGEMINI_API_KEY=real-gemini-secret-abc\nPORT=4123\n",
+      "utf8",
+    );
+    const targetEnv = {};
+    const cfg = loadServerConfig({ cwd: dir, envPath, env: targetEnv });
+    assert.equal(cfg.espressoApiKey, "");
+    assert.equal(cfg.geminiApiKey, "real-gemini-secret-abc");
+    assert.equal(cfg.port, 4123);
+
+    const redacted = redactSecrets(
+      "Upstream rejected real-gemini-secret-abc with Bearer sk-esp-secret-12345",
+      ["real-gemini-secret-abc", "sk-esp-secret-12345"],
+    );
+    assert.equal(redacted.includes("real-gemini-secret-abc"), false);
+    assert.equal(redacted.includes("sk-esp-secret-12345"), false);
+  });
+});
+
+test("sliding-window rate limiter enforces 2 requests/second and respects cooldown", async () => {
+  let now = 10_000;
+  const acquiredAt = [];
+  const limiter = new SlidingWindowRateLimiter({
+    maxRequests: 2,
+    windowMs: 1_000,
+    now: () => now,
+    sleep: async (ms) => {
+      // Yield a microtask so already-granted callers observe their grant timestamp first.
+      await Promise.resolve();
+      now += ms;
+    },
+  });
+
+  await Promise.all([
+    limiter.acquire().then(() => acquiredAt.push(now)),
+    limiter.acquire().then(() => acquiredAt.push(now)),
+    limiter.acquire().then(() => acquiredAt.push(now)),
+    limiter.acquire().then(() => acquiredAt.push(now)),
+    limiter.acquire().then(() => acquiredAt.push(now)),
+  ]);
+
+  assert.deepEqual(acquiredAt, [10_000, 10_000, 11_000, 11_000, 12_000]);
+
+  limiter.applyCooldown(2_500);
+  await limiter.acquire();
+  assert.equal(now, 14_500);
+});
+
+test("EspressoClient enforces max_retries: 0 and cleanly maps 422, 429, 502, 504 errors", async () => {
+  await withTempDir(async (dir) => {
+    const cache = new SvgPromptCache({ cacheDir: path.join(dir, "svg") });
+    const statuses = [
+      {
+        status: 422,
+        headers: { "content-type": "application/json" },
+        body: {
+          error: {
+            code: "unsupported_request",
+            message: "This request can't be drawn.",
+            param: "messages",
+          },
+        },
+        expectedCode: "unsupported_request",
+        expectedRetryable: false,
+      },
+      {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "3" },
+        body: {
+          error: {
+            code: "rate_limit_exceeded",
+            message: "Too many requests for key esp-secret-key-999",
+          },
+        },
+        expectedCode: "rate_limit_exceeded",
+        expectedRetryable: true,
+        expectedRetryAfter: 3,
+      },
+      {
+        status: 502,
+        headers: { "content-type": "application/json" },
+        body: {
+          error: {
+            code: "generation_failed",
+            message: "Picture could not be made.",
+          },
+        },
+        expectedCode: "generation_failed",
+        expectedRetryable: true,
+      },
+      {
+        status: 504,
+        headers: { "content-type": "application/json" },
+        body: {
+          error: {
+            code: "timeout",
+            message: "Picture took too long.",
+          },
+        },
+        expectedCode: "timeout",
+        expectedRetryable: true,
+      },
+    ];
+
+    for (const scenario of statuses) {
+      let callCount = 0;
+      const client = new EspressoClient({
+        apiKey: "esp-secret-key-999",
+        maxRetries: ESPRESSO_MAX_RETRIES,
+        cache,
+        rateLimiter: new SlidingWindowRateLimiter({
+          maxRequests: 2,
+          windowMs: 1_000,
+          sleep: async () => {},
+        }),
+        fetchImpl: async () => {
+          callCount += 1;
+          return new Response(JSON.stringify(scenario.body), {
+            status: scenario.status,
+            headers: scenario.headers,
+          });
+        },
+      });
+
+      assert.equal(client.maxRetries, 0);
+      await assert.rejects(
+        () => client.generateDrawing({ prompt: `test prompt ${scenario.status}` }),
+        (err) => {
+          assert.ok(err instanceof ApiServiceError);
+          assert.equal(err.status, scenario.status);
+          assert.equal(err.code, scenario.expectedCode);
+          assert.equal(err.retryable, scenario.expectedRetryable);
+          assert.equal(err.message.includes("esp-secret-key-999"), false);
+          if (scenario.expectedRetryAfter !== undefined) {
+            assert.equal(err.retryAfterSeconds, scenario.expectedRetryAfter);
+          }
+          return true;
+        },
+      );
+      // Verify zero automatic retries.
+      assert.equal(callCount, 1);
+    }
+  });
+});
+
+test("EspressoClient caches SVGs in memory and disk by normalized prompt key", async () => {
+  await withTempDir(async (dir) => {
+    const cacheDir = path.join(dir, "svg-cache");
+    let fetchCalls = 0;
+    const mockFetch = async (_url, init) => {
+      fetchCalls += 1;
+      const parsedBody = JSON.parse(String(init?.body ?? "{}"));
+      assert.equal(parsedBody.model, "espresso");
+      assert.equal(parsedBody.messages[0].content, "map of Iceland with Reykjavík marked");
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl-1",
+          model: "espresso",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content:
+                  '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><circle cx="60" cy="60" r="40"/></svg>',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const cache1 = new SvgPromptCache({ cacheDir });
+    const client1 = new EspressoClient({
+      apiKey: "esp-live-key",
+      cache: cache1,
+      fetchImpl: mockFetch,
+    });
+
+    // First call hits upstream.
+    const live = await client1.generateDrawing({
+      prompt: "Iceland   with Reykjavík marked",
+      kind: "map",
+    });
+    assert.equal(live.cached, false);
+    assert.equal(live.cacheLayer, "none");
+    assert.equal(fetchCalls, 1);
+
+    // Second call hits in-memory cache with normalized whitespace.
+    const memHit = await client1.generateDrawing({
+      prompt: "map of Iceland with Reykjavík marked",
+      kind: "map",
+    });
+    assert.equal(memHit.cached, true);
+    assert.equal(memHit.cacheLayer, "memory");
+    assert.equal(memHit.cacheKey, live.cacheKey);
+    assert.equal(fetchCalls, 1);
+
+    // Fresh cache instance loads from disk cache without calling fetch.
+    const cache2 = new SvgPromptCache({ cacheDir });
+    const client2 = new EspressoClient({
+      apiKey: "esp-live-key",
+      cache: cache2,
+      fetchImpl: mockFetch,
+    });
+    const diskHit = await client2.generateDrawing({
+      prompt: "Iceland with Reykjavík marked",
+      kind: "map",
+    });
+    assert.equal(diskHit.cached, true);
+    assert.equal(diskHit.cacheLayer, "disk");
+    assert.equal(diskHit.svg, live.svg);
+    assert.equal(fetchCalls, 1);
+  });
+});
+
+test("GeminiNpcCompiler compiles structured NPC behavior loop via x-goog-api-key header", async () => {
+  let capturedUrl = "";
+  let capturedApiKeyHeader = null;
+  const compiler = new GeminiNpcCompiler({
+    apiKey: "gem-secret-test-key",
+    model: "gemini-3.8-flash",
+    fetchImpl: async (url, init) => {
+      capturedUrl = String(url);
+      capturedApiKeyHeader = new Headers(init?.headers).get("x-goog-api-key");
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      npcName: "Alden",
+                      role: "ferryman",
+                      summary: "Runs dawn dock checks and river crossings.",
+                      loopMode: "repeat",
+                      tickScale: "game_minutes",
+                      steps: [
+                        {
+                          id: "dock_check",
+                          order: 1,
+                          action: "patrol",
+                          target: "North Dock",
+                          summary: "Inspect mooring lines",
+                          durationTicks: 10,
+                        },
+                        {
+                          id: "ferry_run",
+                          order: 2,
+                          action: "move_to",
+                          target: "South Bank",
+                          summary: "Ferry passengers across",
+                          durationTicks: 25,
+                        },
+                      ],
+                      reactions: [
+                        {
+                          trigger: "River storm",
+                          response: "Secure boat and shelter at tavern",
+                          priority: "high",
+                        },
+                      ],
+                      drawingPromptSuggestion:
+                        "a medieval harbor ferryman holding a brass lantern",
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const result = await compiler.compileNpcLoop({
+    npcName: "Alden",
+    role: "ferryman",
+    instruction: "Inspect North Dock then ferry travelers to South Bank.",
+  });
+
+  assert.equal(capturedUrl.includes("gem-secret-test-key"), false);
+  assert.equal(capturedApiKeyHeader, "gem-secret-test-key");
+  assert.equal(result.model, "gemini-3.8-flash");
+  assert.equal(result.loop.steps.length, 2);
+  assert.equal(result.loop.steps[0]?.action, "patrol");
+  assert.equal(result.loop.reactions[0]?.priority, "high");
+});
+
+test("HTTP server exposes health, F13 draw, and Gemini NPC endpoints without leaking keys", async () => {
+  await withTempDir(async (dir) => {
+    const service = new CartographerApiService({
+      config: {
+        espressoApiKey: "TOP-SECRET-ESPRESSO-KEY",
+        geminiApiKey: "TOP-SECRET-GEMINI-KEY",
+        espressoBaseUrl: "https://example.invalid/v1",
+        geminiBaseUrl: "https://example.invalid/v1beta",
+        geminiModel: "gemini-3.8-flash",
+        port: 0,
+        cacheDir: path.join(dir, "cache"),
+        envFilePath: undefined,
+      },
+      espressoFetch: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64"/></svg>',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      geminiFetch: async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        npcName: "Mira",
+                        role: "scout",
+                        summary: "Patrols ridge and reports to keep.",
+                        loopMode: "repeat",
+                        tickScale: "phases",
+                        steps: [
+                          {
+                            id: "s1",
+                            order: 1,
+                            action: "patrol",
+                            target: "East Ridge",
+                            summary: "Scan valley roads",
+                            durationTicks: 15,
+                          },
+                        ],
+                        reactions: [],
+                        drawingPromptSuggestion: "a hooded medieval scout with a spyglass",
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+
+    const handle = await startApiHttpServer(service, { host: "127.0.0.1", port: 0 });
+    try {
+      const healthRes = await fetch(`${handle.url}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthText = await healthRes.text();
+      assert.equal(healthText.includes("TOP-SECRET-ESPRESSO-KEY"), false);
+      assert.equal(healthText.includes("TOP-SECRET-GEMINI-KEY"), false);
+      const healthJson = JSON.parse(healthText);
+      assert.equal(healthJson.ok, true);
+      assert.equal(healthJson.data.espressoConfigured, true);
+      assert.equal(healthJson.data.geminiConfigured, true);
+      assert.equal(healthJson.data.espressoMaxRetries, 0);
+      assert.equal(healthJson.data.espressoRateLimitPerSecond, 2);
+
+      const drawRes = await fetch(`${handle.url}/api/espresso/draw`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "a wooden watchtower" }),
+      });
+      assert.equal(drawRes.status, 200);
+      const drawJson = await drawRes.json();
+      assert.equal(drawJson.ok, true);
+      assert.equal(drawJson.data.cached, false);
+      assert.ok(drawJson.data.svg.includes("<svg"));
+
+      const loopRes = await fetch(`${handle.url}/api/gemini/compile-npc-loop`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          npcName: "Mira",
+          role: "scout",
+          instruction: "Patrol East Ridge and report back.",
+        }),
+      });
+      assert.equal(loopRes.status, 200);
+      const loopJson = await loopRes.json();
+      assert.equal(loopJson.ok, true);
+      assert.equal(loopJson.data.loop.npcName, "Mira");
+    } finally {
+      await handle.close();
+    }
+  });
+});

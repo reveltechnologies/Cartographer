@@ -1,4 +1,5 @@
 import "./style.css";
+import { setupDevTestPanel } from "./devTestPanel";
 import { setupFullscreenControl } from "./fullscreen";
 import { renderParchment } from "./parchment";
 
@@ -44,6 +45,8 @@ function boot(): void {
     notice: fullscreenNotice,
     target: document.documentElement,
   });
+
+  setupDevTestPanel({ stage });
 }
 
 boot();
