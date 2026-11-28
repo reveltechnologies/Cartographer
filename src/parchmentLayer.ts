@@ -59,6 +59,7 @@ import {
   type ExistingPlacedBox,
   type RectBox,
 } from "./regionFit";
+import { renderHandInkedFrame } from "./handInkedFrame";
 import { prepareSvgForParchment, type SanitizedSvg } from "./svgSanitizer";
 import { createInkIconElement, setInkIconSanitizer } from "./uiIcons";
 
@@ -244,6 +245,25 @@ const ROLE_Z_RANK: Readonly<Record<ParchmentLayerRole, number>> = {
   structure: 1,
   npc: 2,
 };
+
+function setInkTooltip(
+  el: HTMLElement,
+  text: string,
+  pos: "top" | "bottom" | "bottom-left" | "bottom-right" = "top",
+): void {
+  el.dataset["tooltip"] = text;
+  el.dataset["tooltipPos"] = pos;
+  el.removeAttribute("title");
+}
+
+function hashSeedFromId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) || 17;
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -476,7 +496,11 @@ export function createParchmentLayer({
   rewardPopupsLayer.className = "parchment-reward-popups";
 
   setInkIconSanitizer((rawSvg) =>
-    prepareSvgForParchment(rawSvg, { monochromeInk: true, strokeScale: 1.9 }),
+    prepareSvgForParchment(rawSvg, {
+      monochromeInk: true,
+      strokeScale: 1.85,
+      iconMode: true,
+    }),
   );
 
   // --- Top-Left Icon-Based Resource Counters (minimal text, hand-inked icons + compact numbers) ---
@@ -492,7 +516,8 @@ export function createParchmentLayer({
     const item = document.createElement("div");
     item.className = "parchment-res-counter";
     item.dataset["resource"] = iconId;
-    const icon = createInkIconElement(iconId, { size: 22, className: "parchment-res-icon" });
+    item.tabIndex = 0;
+    const icon = createInkIconElement(iconId, { size: 26, className: "parchment-res-icon" });
     const valueEl = document.createElement("span");
     valueEl.className = "parchment-res-value";
     valueEl.textContent = "0";
@@ -508,7 +533,7 @@ export function createParchmentLayer({
   const ledgerSandboxEl = document.createElement("span");
   ledgerSandboxEl.className = "parchment-ledger-sandbox";
   ledgerSandboxEl.textContent = "Sandbox";
-  ledgerSandboxEl.title = "Dev Sandbox active: free builds & all scales unlocked";
+  setInkTooltip(ledgerSandboxEl, "Dev Sandbox active — free builds & all scales unlocked", "bottom-left");
   ledgerSandboxEl.hidden = true;
 
   resourceHud.append(
@@ -686,7 +711,7 @@ export function createParchmentLayer({
     mode: ParchmentToolMode,
     iconId: "tool-select" | "tool-draw" | "tool-erase",
     ariaLabel: string,
-    title: string,
+    tooltipText: string,
   ): HTMLButtonElement => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -695,8 +720,8 @@ export function createParchmentLayer({
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", "false");
     btn.setAttribute("aria-label", ariaLabel);
-    btn.title = title;
-    btn.appendChild(createInkIconElement(iconId, { size: 24, className: "parchment-dock-icon" }));
+    setInkTooltip(btn, tooltipText, "top");
+    btn.appendChild(createInkIconElement(iconId, { size: 30, className: "parchment-dock-icon" }));
     return btn;
   };
 
@@ -710,13 +735,13 @@ export function createParchmentLayer({
     "draw",
     "tool-draw",
     "Draw Region (2)",
-    "Draw Region (2) — drag on parchment to draw ink structures",
+    "Draw Region (2) — drag on parchment to sketch ink structures",
   );
   const eraseToolBtn = makeToolButton(
     "erase",
     "tool-erase",
     "Erase Ink (3)",
-    "Erase Ink (3) — click any placed structure or NPC to remove",
+    "Erase Ink (3) — click any placed structure or NPC to erase",
   );
 
   const toolButtons = new Map<ParchmentToolMode, HTMLButtonElement>([
@@ -741,9 +766,9 @@ export function createParchmentLayer({
   addNpcBtn.setAttribute("aria-label", "Place Ink NPC (4)");
   addNpcBtn.setAttribute("aria-expanded", "false");
   addNpcBtn.setAttribute("aria-controls", "parchment-npc-creator");
-  addNpcBtn.title = "Place Ink NPC (4)";
+  setInkTooltip(addNpcBtn, "Place Ink NPC (4) — draw villager & Gemini loop", "top");
   addNpcBtn.appendChild(
-    createInkIconElement("tool-npc", { size: 24, className: "parchment-dock-icon" }),
+    createInkIconElement("tool-npc", { size: 30, className: "parchment-dock-icon" }),
   );
 
   const scaleToggleBtn = document.createElement("button");
@@ -754,7 +779,7 @@ export function createParchmentLayer({
   scaleToggleBtn.setAttribute("aria-expanded", "false");
   scaleToggleBtn.setAttribute("aria-controls", "parchment-scale-popover");
   scaleToggleBtn.appendChild(
-    createInkIconElement("tool-scale", { size: 22, className: "parchment-dock-icon" }),
+    createInkIconElement("tool-scale", { size: 28, className: "parchment-dock-icon" }),
   );
   const scaleBadgeEl = document.createElement("span");
   scaleBadgeEl.className = "parchment-dock-scale-pip";
@@ -774,14 +799,14 @@ export function createParchmentLayer({
   globalPlayBtn.className = "parchment-dock-btn parchment-dock-glyph-btn";
   globalPlayBtn.textContent = "‖";
   globalPlayBtn.setAttribute("aria-label", "Pause NPC loops");
-  globalPlayBtn.title = "Pause / Play all NPC behavior loops";
+  setInkTooltip(globalPlayBtn, "Pause / Play all NPC behavior loops", "top");
 
   const globalStepBtn = document.createElement("button");
   globalStepBtn.type = "button";
   globalStepBtn.className = "parchment-dock-btn parchment-dock-glyph-btn";
   globalStepBtn.textContent = "→";
   globalStepBtn.setAttribute("aria-label", "Step NPC loops");
-  globalStepBtn.title = "Advance all NPC behavior loops one step";
+  setInkTooltip(globalStepBtn, "Step all NPC loops forward once", "top");
 
   globalLoopGroup.append(loopDivider, globalPlayBtn, globalStepBtn);
 
@@ -795,9 +820,13 @@ export function createParchmentLayer({
   regionMarquee.className = "parchment-region-marquee";
   regionMarquee.hidden = true;
 
+  const marqueeFrameSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  marqueeFrameSvg.setAttribute("class", "ink-frame-svg");
+  marqueeFrameSvg.setAttribute("aria-hidden", "true");
+
   const regionTag = document.createElement("div");
   regionTag.className = "parchment-region-tag";
-  regionMarquee.appendChild(regionTag);
+  regionMarquee.append(marqueeFrameSvg, regionTag);
 
   const regionWarning = document.createElement("div");
   regionWarning.className = "parchment-region-warning";
@@ -864,10 +893,14 @@ export function createParchmentLayer({
   selectionBox.className = "parchment-selection-box";
   selectionBox.hidden = true;
 
+  const selectionFrameSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  selectionFrameSvg.setAttribute("class", "ink-frame-svg");
+  selectionFrameSvg.setAttribute("aria-hidden", "true");
+
   const busyBadge = document.createElement("div");
   busyBadge.className = "parchment-busy-badge";
   busyBadge.hidden = true;
-  selectionBox.appendChild(busyBadge);
+  selectionBox.append(selectionFrameSvg, busyBadge);
 
   const toolbar = document.createElement("div");
   toolbar.className = "parchment-item-toolbar";
@@ -878,7 +911,7 @@ export function createParchmentLayer({
   const roleBtn = document.createElement("button");
   roleBtn.type = "button";
   roleBtn.className = "parchment-tool-btn parchment-tool-role";
-  roleBtn.title = "Switch layer role (Structure / Map / NPC)";
+  setInkTooltip(roleBtn, "Switch layer role (Structure / Map / NPC)", "top");
 
   const labelEl = document.createElement("span");
   labelEl.className = "parchment-tool-label";
@@ -887,19 +920,19 @@ export function createParchmentLayer({
   redrawBtn.type = "button";
   redrawBtn.className = "parchment-tool-btn parchment-tool-primary";
   redrawBtn.textContent = "Redraw";
-  redrawBtn.title = "Regenerate monochrome ink drawing in this footprint";
+  setInkTooltip(redrawBtn, "Regenerate ink drawing in this footprint", "top");
 
   const upgradeBtn = document.createElement("button");
   upgradeBtn.type = "button";
   upgradeBtn.className = "parchment-tool-btn parchment-tool-primary";
   upgradeBtn.textContent = "Upgrade";
-  upgradeBtn.title = "Upgrade structure tier and redraw";
+  setInkTooltip(upgradeBtn, "Upgrade structure tier & redraw", "top");
 
   const removeBtn = document.createElement("button");
   removeBtn.type = "button";
   removeBtn.className = "parchment-tool-btn parchment-tool-danger";
   removeBtn.textContent = "Remove";
-  removeBtn.title = "Remove from parchment (Delete)";
+  setInkTooltip(removeBtn, "Remove from parchment (Delete)", "top");
 
   toolbarMainRow.append(roleBtn, labelEl, redrawBtn, upgradeBtn, removeBtn);
 
@@ -910,7 +943,7 @@ export function createParchmentLayer({
   zoomOutBtn.type = "button";
   zoomOutBtn.className = "parchment-tool-btn";
   zoomOutBtn.textContent = "−";
-  zoomOutBtn.title = "Scale down (-)";
+  setInkTooltip(zoomOutBtn, "Scale down (−)", "top");
   zoomOutBtn.setAttribute("aria-label", "Scale down");
 
   const scaleReadout = document.createElement("span");
@@ -920,21 +953,21 @@ export function createParchmentLayer({
   zoomInBtn.type = "button";
   zoomInBtn.className = "parchment-tool-btn";
   zoomInBtn.textContent = "+";
-  zoomInBtn.title = "Scale up (+)";
+  setInkTooltip(zoomInBtn, "Scale up (+)", "top");
   zoomInBtn.setAttribute("aria-label", "Scale up");
 
   const backBtn = document.createElement("button");
   backBtn.type = "button";
   backBtn.className = "parchment-tool-btn";
   backBtn.textContent = "↓";
-  backBtn.title = "Send backward within layer";
+  setInkTooltip(backBtn, "Send backward within layer", "top");
   backBtn.setAttribute("aria-label", "Send backward");
 
   const frontBtn = document.createElement("button");
   frontBtn.type = "button";
   frontBtn.className = "parchment-tool-btn";
   frontBtn.textContent = "↑";
-  frontBtn.title = "Bring forward within layer";
+  setInkTooltip(frontBtn, "Bring forward within layer", "top");
   frontBtn.setAttribute("aria-label", "Bring forward");
 
   toolbarSubRow.append(zoomOutBtn, scaleReadout, zoomInBtn, backBtn, frontBtn);
@@ -959,16 +992,19 @@ export function createParchmentLayer({
   npcPlayPauseBtn.type = "button";
   npcPlayPauseBtn.className = "parchment-tool-btn parchment-tool-primary";
   npcPlayPauseBtn.textContent = "▸ Play";
+  setInkTooltip(npcPlayPauseBtn, "Play or pause this NPC's behavior loop", "top");
 
   const npcStepBtn = document.createElement("button");
   npcStepBtn.type = "button";
   npcStepBtn.className = "parchment-tool-btn";
   npcStepBtn.textContent = "Step →";
+  setInkTooltip(npcStepBtn, "Advance this NPC to its next behavior step", "top");
 
   const npcEditLoopToggleBtn = document.createElement("button");
   npcEditLoopToggleBtn.type = "button";
   npcEditLoopToggleBtn.className = "parchment-tool-btn";
   npcEditLoopToggleBtn.textContent = "Edit Loop";
+  setInkTooltip(npcEditLoopToggleBtn, "Write or recompile a Gemini behavior loop", "top");
 
   npcControlsRow.append(npcPlayPauseBtn, npcStepBtn, npcEditLoopToggleBtn);
 
@@ -1152,15 +1188,27 @@ export function createParchmentLayer({
     const snapshot = getProgression();
     inkCounter.valueEl.textContent = String(snapshot.resources.ink);
     inkCounter.root.setAttribute("aria-label", `Ink: ${snapshot.resources.ink}`);
-    inkCounter.root.title = `Ink (${snapshot.resources.ink}) — spent on drawing structures, maps, NPCs, and redraws`;
+    setInkTooltip(
+      inkCounter.root,
+      `Ink (${snapshot.resources.ink}) — spent on drawing structures, maps, NPCs & redraws`,
+      "bottom-left",
+    );
 
     coinsCounter.valueEl.textContent = String(snapshot.resources.coins);
     coinsCounter.root.setAttribute("aria-label", `Coins: ${snapshot.resources.coins}`);
-    coinsCounter.root.title = `Coins (${snapshot.resources.coins}) — earned from NPC loops, spent on construction & upgrades`;
+    setInkTooltip(
+      coinsCounter.root,
+      `Coins (${snapshot.resources.coins}) — earned from NPC loops, spent on construction & upgrades`,
+      "bottom",
+    );
 
     suppliesCounter.valueEl.textContent = String(snapshot.resources.supplies);
     suppliesCounter.root.setAttribute("aria-label", `Supplies: ${snapshot.resources.supplies}`);
-    suppliesCounter.root.title = `Supplies (${snapshot.resources.supplies}) — earned from gathering/crafting & placements, spent on upgrades & charters`;
+    setInkTooltip(
+      suppliesCounter.root,
+      `Supplies (${snapshot.resources.supplies}) — earned from placements & gathering, spent on upgrades & charters`,
+      "bottom",
+    );
 
     ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · ${snapshot.counts.npcs}/${snapshot.maxNpcs} NPC · T≤${snapshot.maxTier}`;
     ledgerCapEl.title = `Settlement renown: ${snapshot.renown} · Completed NPC steps: ${snapshot.stepsCompleted}`;
@@ -1173,12 +1221,16 @@ export function createParchmentLayer({
     );
     scaleBadgeEl.textContent = anyUnlockable ? `${scaleInitial}✦` : scaleInitial;
     scaleToggleBtn.dataset["unlockable"] = anyUnlockable ? "true" : "false";
-    scaleToggleBtn.title = `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · ${counts.npcs}/${snapshot.maxNpcs} NPC · T≤${snapshot.maxTier}${anyUnlockable ? " · New scale ready!" : ""}`;
+    setInkTooltip(
+      scaleToggleBtn,
+      `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · ${counts.npcs}/${snapshot.maxNpcs} NPC · T≤${snapshot.maxTier}${anyUnlockable ? " · New scale ready!" : ""}`,
+      "top",
+    );
 
     const npcCostLabel = progression.sandboxMode
       ? "Free"
       : formatCostShort(NPC_SPAWN_COST);
-    addNpcBtn.title = `Place Ink NPC (4) · ${npcCostLabel}`;
+    setInkTooltip(addNpcBtn, `Place Ink NPC (4) · ${npcCostLabel}`, "top");
     if (!npcCreatorBusy) {
       creatorSubmitRunBtn.textContent = progression.sandboxMode
         ? "Place & Run"
@@ -1319,9 +1371,13 @@ export function createParchmentLayer({
       "aria-label",
       isPlaying ? "Pause NPC loops" : "Play NPC loops",
     );
-    globalPlayBtn.title = isPlaying
-      ? "Pause all NPC behavior loops"
-      : "Play all NPC behavior loops";
+    setInkTooltip(
+      globalPlayBtn,
+      isPlaying
+        ? "Pause all NPC behavior loops"
+        : "Play all NPC behavior loops",
+      "top",
+    );
   };
 
   const ensureNpcBadge = (item: ParchmentItemState): HTMLDivElement | undefined => {
@@ -1570,13 +1626,21 @@ export function createParchmentLayer({
         const drawCost = progression.sandboxMode
           ? "Free"
           : formatCostShort(rule.drawCost);
-        btn.title = `${MAP_SCALES.find((m) => m.id === scaleId)?.hint ?? rule.label} · Draw cost: ${drawCost}`;
+        setInkTooltip(
+          btn,
+          `${MAP_SCALES.find((m) => m.id === scaleId)?.hint ?? rule.label} · Cost: ${drawCost}`,
+          "top",
+        );
       } else if (evaluation.canUnlockNow) {
         btn.textContent = `✦ ${rule.label}`;
-        btn.title = `Ready to expand! Click to unlock ${rule.label} scale (${formatCostShort(rule.unlockCost)}) — raises cap to T${rule.maxTier}, ${rule.maxStructures} structures, ${rule.maxNpcs} NPCs`;
+        setInkTooltip(
+          btn,
+          `Click to unlock ${rule.label} (${formatCostShort(rule.unlockCost)}) — T${rule.maxTier}, ${rule.maxStructures} bldg, ${rule.maxNpcs} NPC`,
+          "top",
+        );
       } else {
         btn.textContent = `${rule.label} ·`;
-        btn.title = evaluation.missingReason ?? `${rule.label} scale locked`;
+        setInkTooltip(btn, evaluation.missingReason ?? `${rule.label} scale locked`, "top");
       }
     }
 
@@ -1753,6 +1817,10 @@ export function createParchmentLayer({
     selectionBox.dataset["role"] = selected.role;
     selectionBox.dataset["toolbarPosition"] =
       box.top < toolbarClearance ? "bottom" : "top";
+    renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
+      variant: "selection",
+      seed: hashSeedFromId(selected.id),
+    });
 
     roleBtn.textContent = roleBadgeText(selected);
     labelEl.textContent = selected.label;
@@ -1788,14 +1856,22 @@ export function createParchmentLayer({
       const limits = getActiveLimits(progression);
       if (nextTier > limits.maxTier) {
         upgradeBtn.textContent = `T${nextTier} (locked)`;
-        upgradeBtn.title = upgradeCheck.allowed
-          ? `Upgrade to Tier ${nextTier}`
-          : upgradeCheck.message;
+        setInkTooltip(
+          upgradeBtn,
+          upgradeCheck.allowed
+            ? `Upgrade to Tier ${nextTier}`
+            : upgradeCheck.message,
+          "top",
+        );
       } else {
         upgradeBtn.textContent = `Upgrade → T${nextTier} (${formatCostShort(upgradeCheck.cost)})`;
-        upgradeBtn.title = upgradeCheck.allowed
-          ? `Upgrade structure to Tier ${nextTier}`
-          : upgradeCheck.message;
+        setInkTooltip(
+          upgradeBtn,
+          upgradeCheck.allowed
+            ? `Upgrade structure to Tier ${nextTier}`
+            : upgradeCheck.message,
+          "top",
+        );
       }
     }
 
@@ -2539,6 +2615,10 @@ export function createParchmentLayer({
     regionMarquee.style.height = `${rect.height}px`;
     regionMarquee.dataset["state"] = visualState;
     regionTag.textContent = tagText;
+    renderHandInkedFrame(marqueeFrameSvg, rect.width, rect.height, {
+      variant: visualState === "valid" ? "marquee" : visualState,
+      seed: 31,
+    });
   };
 
   const showFitWarningAtRegion = (rect: RectBox, message: string): void => {

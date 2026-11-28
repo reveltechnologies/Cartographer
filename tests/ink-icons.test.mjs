@@ -8,7 +8,7 @@ import { ensureInkIconsOnDisk } from "../build/electron/api/inkIconGenerator.js"
 import { sanitizeSvgMarkup } from "../src/svgSanitizer.ts";
 import { getInkIconDefinition, INK_UI_ICONS } from "../src/uiIcons.ts";
 
-test("INK_UI_ICONS defines resource and bottom dock tool icons with local paths and calligraphic fallbacks", () => {
+test("INK_UI_ICONS defines resource, fullscreen, and bottom dock tool icons with local paths and calligraphic fallbacks", () => {
   const requiredIds = [
     "res-ink",
     "res-coins",
@@ -18,6 +18,8 @@ test("INK_UI_ICONS defines resource and bottom dock tool icons with local paths 
     "tool-erase",
     "tool-npc",
     "tool-scale",
+    "tool-fullscreen-enter",
+    "tool-fullscreen-exit",
   ];
   for (const id of requiredIds) {
     const def = getInkIconDefinition(id);

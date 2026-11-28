@@ -195,7 +195,8 @@ export function setupDevTestPanel({
   triggerBtn.className = "dev-trigger-btn";
   triggerBtn.setAttribute("aria-expanded", "false");
   triggerBtn.setAttribute("aria-controls", "dev-api-panel");
-  triggerBtn.title = "Open API & parchment placement test panel";
+  triggerBtn.dataset["tooltip"] = "Open API, sandbox & cache dev panel";
+  triggerBtn.dataset["tooltipPos"] = "top-right";
   triggerBtn.textContent = "API Test";
 
   const panel = document.createElement("aside");

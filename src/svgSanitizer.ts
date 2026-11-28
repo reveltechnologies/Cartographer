@@ -20,9 +20,15 @@ export interface SanitizeSvgOptions {
   strokeScale?: number;
   /**
    * When true, computes a tight centered square `viewBox` around vector
-   * coordinates (used when saving small UI icons so they fill 20-28px slots).
+   * coordinates (used when saving small UI icons so they fill 20-32px slots).
    */
   tightSquareCrop?: boolean;
+  /**
+   * When true, calibrates stroke weights and hatching specifically for small
+   * 24-32px hand-inked UI icons so strokes stay bold and legible at a glance
+   * instead of turning into faint sub-pixel hairlines.
+   */
+  iconMode?: boolean;
 }
 
 const DEFAULT_SVG_SIZE = 1024;
@@ -240,31 +246,32 @@ export function toMonochromeInkColor(raw: string): string {
   return `#${byteToHex(inkR)}${byteToHex(inkG)}${byteToHex(inkB)}`;
 }
 
-function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1): string {
+function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1, iconMode = false): string {
   const unit = Math.max(0.25, maxDim / 1000);
-  const s = Math.max(0.5, Math.min(3, strokeScale));
-  const lightW = unit * 14;
-  const medW = unit * 9.5;
-  const crossW = unit * 8.8;
-  const stippleW = unit * 15;
-  const hatchStroke = (unit * 1.15 * s).toFixed(2);
-  const fineHatchStroke = (unit * 0.9 * s).toFixed(2);
-  const crossStroke = (unit * 1.3 * s).toFixed(2);
-  const dotRadius = (unit * 0.85 * Math.min(s, 1.35)).toFixed(2);
-  const displaceScale = Math.max(0.14, Math.min(2.1, unit * 1.85)).toFixed(2);
+  const s = Math.max(0.5, Math.min(12, strokeScale));
+  const spacingBoost = iconMode ? 3.2 : 1;
+  const lightW = unit * 14 * spacingBoost;
+  const medW = unit * 9.5 * spacingBoost;
+  const crossW = unit * 8.8 * spacingBoost;
+  const stippleW = unit * 15 * spacingBoost;
+  const hatchStroke = (unit * (iconMode ? 4.2 : 1.15) * (iconMode ? 1 : s)).toFixed(2);
+  const fineHatchStroke = (unit * (iconMode ? 3.2 : 0.9) * (iconMode ? 1 : s)).toFixed(2);
+  const crossStroke = (unit * (iconMode ? 4.8 : 1.3) * (iconMode ? 1 : s)).toFixed(2);
+  const dotRadius = (unit * (iconMode ? 3.4 : 0.85) * (iconMode ? 1 : Math.min(s, 1.35))).toFixed(2);
+  const displaceScale = Math.max(0.14, Math.min(iconMode ? 5.5 : 2.1, unit * (iconMode ? 4.2 : 1.85))).toFixed(2);
   const baseFreq = (0.042 / Math.max(0.35, Math.sqrt(unit))).toFixed(4);
 
   const lS = lightW.toFixed(2);
   const lMid = (lightW * 0.5).toFixed(2);
-  const lArc = (unit * 1.15).toFixed(2);
+  const lArc = (unit * 1.15 * spacingBoost).toFixed(2);
 
   const mS = medW.toFixed(2);
   const mMid = (medW * 0.5).toFixed(2);
-  const mArc = (unit * 0.95).toFixed(2);
+  const mArc = (unit * 0.95 * spacingBoost).toFixed(2);
 
   const cS = crossW.toFixed(2);
   const cMid = (crossW * 0.5).toFixed(2);
-  const cArc = (unit * 0.85).toFixed(2);
+  const cArc = (unit * 0.85 * spacingBoost).toFixed(2);
 
   const stS = stippleW.toFixed(2);
 
@@ -275,18 +282,18 @@ function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1): string {
     `<feDisplacementMap in="SourceGraphic" in2="nibNoise" scale="${displaceScale}" xChannelSelector="R" yChannelSelector="G" />`,
     `</filter>`,
     `<pattern id="ink-hatch-light" width="${lS}" height="${lS}" patternUnits="userSpaceOnUse" patternTransform="rotate(37)">`,
-    `<path d="M 0 0 Q ${lArc} ${lMid} 0 ${lS}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="0.56" />`,
+    `<path d="M 0 0 Q ${lArc} ${lMid} 0 ${lS}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.78" : "0.56"}" />`,
     `</pattern>`,
     `<pattern id="ink-hatch-medium" width="${mS}" height="${mS}" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)">`,
-    `<path d="M 0 0 Q -${mArc} ${mMid} 0 ${mS}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="0.72" />`,
+    `<path d="M 0 0 Q -${mArc} ${mMid} 0 ${mS}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.86" : "0.72"}" />`,
     `</pattern>`,
     `<pattern id="ink-crosshatch" width="${cS}" height="${cS}" patternUnits="userSpaceOnUse" patternTransform="rotate(33)">`,
-    `<path d="M 0 0 Q ${cArc} ${cMid} 0 ${cS}" fill="none" stroke="${DEEP_IRON_GALL_INK}" stroke-width="${crossStroke}" stroke-linecap="round" stroke-opacity="0.78" />`,
-    `<path d="M 0 ${cMid} Q ${cMid} ${(crossW * 0.5 - unit * 0.7).toFixed(2)} ${cS} ${cMid}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.52" />`,
+    `<path d="M 0 0 Q ${cArc} ${cMid} 0 ${cS}" fill="none" stroke="${DEEP_IRON_GALL_INK}" stroke-width="${crossStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.9" : "0.78"}" />`,
+    `<path d="M 0 ${cMid} Q ${cMid} ${(crossW * 0.5 - unit * 0.7 * spacingBoost).toFixed(2)} ${cS} ${cMid}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.72" : "0.52"}" />`,
     `</pattern>`,
     `<pattern id="ink-stipple" width="${stS}" height="${stS}" patternUnits="userSpaceOnUse">`,
-    `<circle cx="${(unit * 3.5).toFixed(2)}" cy="${(unit * 4.2).toFixed(2)}" r="${dotRadius}" fill="${WARM_SEPIA_INK}" fill-opacity="0.46" />`,
-    `<path d="M ${(unit * 9.8).toFixed(2)} ${(unit * 10.6).toFixed(2)} Q ${(unit * 10.7).toFixed(2)} ${(unit * 11.2).toFixed(2)} ${(unit * 11.4).toFixed(2)} ${(unit * 12.1).toFixed(2)}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.44" />`,
+    `<circle cx="${(unit * 3.5 * spacingBoost).toFixed(2)}" cy="${(unit * 4.2 * spacingBoost).toFixed(2)}" r="${dotRadius}" fill="${WARM_SEPIA_INK}" fill-opacity="0.58" />`,
+    `<path d="M ${(unit * 9.8 * spacingBoost).toFixed(2)} ${(unit * 10.6 * spacingBoost).toFixed(2)} Q ${(unit * 10.7 * spacingBoost).toFixed(2)} ${(unit * 11.2 * spacingBoost).toFixed(2)} ${(unit * 11.4 * spacingBoost).toFixed(2)} ${(unit * 12.1 * spacingBoost).toFixed(2)}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.55" />`,
     `</pattern>`,
     `</defs>`,
   ].join("");
@@ -298,7 +305,21 @@ function nibVariationMultiplier(index: number): number {
   return table[index % table.length] ?? 1.0;
 }
 
-function dipPenFillForTone(tone: DipPenTone): string {
+function dipPenFillForTone(tone: DipPenTone, iconMode = false): string {
+  if (iconMode) {
+    switch (tone) {
+      case "paper":
+      case "open":
+        return "none";
+      case "hatch_light":
+        return "url(#ink-hatch-light)";
+      case "hatch_medium":
+        return "url(#ink-hatch-medium)";
+      case "crosshatch":
+      case "solid_ink":
+        return DEEP_IRON_GALL_INK;
+    }
+  }
   switch (tone) {
     case "paper":
     case "open":
@@ -319,10 +340,29 @@ function dipPenStrokeForTone(
   maxDim: number,
   index: number,
   strokeScale = 1,
+  iconMode = false,
 ): { color: string; width: string } {
   const unit = Math.max(0.22, maxDim / 1000);
-  const s = Math.max(0.5, Math.min(3, strokeScale));
+  const s = Math.max(0.5, Math.min(12, strokeScale));
   const vary = nibVariationMultiplier(index);
+  if (iconMode) {
+    // Bold, chunky dip-pen outlines calibrated so 24-32px icons read cleanly at a glance.
+    const iconUnit = unit * s;
+    switch (tone) {
+      case "paper":
+        return { color: IRON_GALL_INK, width: (iconUnit * 11.5 * vary).toFixed(2) };
+      case "open":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 15.5 * vary).toFixed(2) };
+      case "hatch_light":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 17.5 * vary).toFixed(2) };
+      case "hatch_medium":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 19.0 * vary).toFixed(2) };
+      case "crosshatch":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 18.0 * vary).toFixed(2) };
+      case "solid_ink":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 14.0 * vary).toFixed(2) };
+    }
+  }
   switch (tone) {
     case "paper":
       return { color: WARM_SEPIA_INK, width: (unit * 1.45 * vary * s).toFixed(2) };
@@ -546,6 +586,7 @@ function sanitizeSvgMarkupStringFallback(
   monochromeInk: boolean,
   strokeScale = 1,
   tightSquareCrop = false,
+  iconMode = false,
 ): {
   svg: string;
   intrinsicWidth: number;
@@ -668,7 +709,7 @@ function sanitizeSvgMarkupStringFallback(
         }
 
         if (tone) {
-          const dipFill = dipPenFillForTone(tone);
+          const dipFill = dipPenFillForTone(tone, iconMode);
           nextAttrs = nextAttrs.replace(
             /\bfill\s*=\s*(?:"[^"]*"|'[^']*')/i,
             `fill="${dipFill}"`,
@@ -676,7 +717,7 @@ function sanitizeSvgMarkupStringFallback(
           const hasVisibleStroke =
             rawStroke.trim().length > 0 && rawStroke.trim().toLowerCase() !== "none";
           if (!hasVisibleStroke) {
-            const strokeSpec = dipPenStrokeForTone(tone, maxDim, shapeIdx++, strokeScale);
+            const strokeSpec = dipPenStrokeForTone(tone, maxDim, shapeIdx++, strokeScale, iconMode);
             nextAttrs = nextAttrs.replace(/\s*\bstroke\s*=\s*(?:"[^"]*"|'[^']*')/gi, "");
             nextAttrs = nextAttrs.replace(
               /\s*\bstroke-width\s*=\s*(?:"[^"]*"|'[^']*')/gi,
@@ -704,10 +745,10 @@ function sanitizeSvgMarkupStringFallback(
           const rw = parsePositiveDimension(/\bwidth\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1] ?? null);
           const rh = parsePositiveDimension(/\bheight\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1] ?? null);
           if (rw !== undefined && rh !== undefined && rw >= maxDim * 0.018 && rh >= maxDim * 0.018) {
-            const dipFill = dipPenFillForTone(tone);
+            const dipFill = dipPenFillForTone(tone, iconMode);
             const strokePaths = buildOvershootRectStrokePaths(rx, ry, rw, rh, maxDim)
               .map((d, edgeIdx) => {
-                const edgeStroke = dipPenStrokeForTone(tone, maxDim, shapeIdx + edgeIdx, strokeScale);
+                const edgeStroke = dipPenStrokeForTone(tone, maxDim, shapeIdx + edgeIdx, strokeScale, iconMode);
                 return `<path d="${d}" fill="none" stroke="${edgeStroke.color}" stroke-width="${edgeStroke.width}" stroke-linecap="round" stroke-linejoin="round" />`;
               })
               .join("");
@@ -751,7 +792,7 @@ function sanitizeSvgMarkupStringFallback(
   }
 
   if (monochromeInk && !alreadyInked) {
-    const defsMarkup = buildDipPenDefsMarkup(maxDim, strokeScale);
+    const defsMarkup = buildDipPenDefsMarkup(maxDim, strokeScale, iconMode);
     cleaned = cleaned.replace(
       /^<svg\b[^>]*>/i,
       (openTag) => `${openTag}${defsMarkup}<g filter="url(#cartographer-dip-pen)">`,
@@ -818,6 +859,7 @@ function sanitizeAndInkElementTree(
   intrinsicWidth: number,
   intrinsicHeight: number,
   strokeScale = 1,
+  iconMode = false,
 ): void {
   const maxDim = Math.max(intrinsicWidth, intrinsicHeight, 1);
   const alreadyInked = Boolean(root.querySelector('defs[data-cartographer-ink-defs="true"]'));
@@ -961,8 +1003,8 @@ function sanitizeAndInkElementTree(
           } else if (tone) {
             // Convert solid computer-painted filled shapes into open-core or pen-hatched
             // calligraphic dip-pen outlines with organic nib pressure variation.
-            const strokeSpec = dipPenStrokeForTone(tone, maxDim, shapeIndex++, strokeScale);
-            el.setAttribute("fill", dipPenFillForTone(tone));
+            const strokeSpec = dipPenStrokeForTone(tone, maxDim, shapeIndex++, strokeScale, iconMode);
+            el.setAttribute("fill", dipPenFillForTone(tone, iconMode));
             el.setAttribute("stroke", strokeSpec.color);
             el.setAttribute("stroke-width", strokeSpec.width);
             el.setAttribute("stroke-linecap", "round");
@@ -988,7 +1030,7 @@ function sanitizeAndInkElementTree(
               }
             }
           } else if (rawFillIsGradient) {
-            const strokeSpec = dipPenStrokeForTone("open", maxDim, shapeIndex++, strokeScale);
+            const strokeSpec = dipPenStrokeForTone("open", maxDim, shapeIndex++, strokeScale, iconMode);
             el.setAttribute("fill", "none");
             el.setAttribute("stroke", strokeSpec.color);
             el.setAttribute("stroke-width", strokeSpec.width);
@@ -1029,7 +1071,7 @@ function sanitizeAndInkElementTree(
       if (transform) {
         group.setAttribute("transform", transform);
       }
-      const dipFill = dipPenFillForTone(item.tone);
+      const dipFill = dipPenFillForTone(item.tone, iconMode);
       if (dipFill !== "none") {
         const fillRect = doc.createElementNS(svgNs, "rect");
         fillRect.setAttribute("x", String(item.x));
@@ -1047,6 +1089,7 @@ function sanitizeAndInkElementTree(
           maxDim,
           item.baseIndex + edgeIdx,
           strokeScale,
+          iconMode,
         );
         const pathEl = doc.createElementNS(svgNs, "path");
         pathEl.setAttribute("d", d);
@@ -1063,7 +1106,7 @@ function sanitizeAndInkElementTree(
     // Inject dip-pen patterns & subtle organic line-imperfection filter at top of <svg>.
     const parser = new DOMParser();
     const defsDoc = parser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg">${buildDipPenDefsMarkup(maxDim, strokeScale)}</svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg">${buildDipPenDefsMarkup(maxDim, strokeScale, iconMode)}</svg>`,
       "image/svg+xml",
     );
     const defsNode = defsDoc.documentElement.firstElementChild;
@@ -1110,6 +1153,7 @@ export function sanitizeSvgMarkup(
   const monochromeInk = options.monochromeInk ?? true;
   const strokeScale = options.strokeScale ?? 1;
   const tightSquareCrop = options.tightSquareCrop ?? false;
+  const iconMode = options.iconMode ?? false;
 
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
     return sanitizeSvgMarkupStringFallback(
@@ -1117,6 +1161,7 @@ export function sanitizeSvgMarkup(
       monochromeInk,
       strokeScale,
       tightSquareCrop,
+      iconMode,
     );
   }
 
@@ -1141,6 +1186,7 @@ export function sanitizeSvgMarkup(
       monochromeInk,
       strokeScale,
       tightSquareCrop,
+      iconMode,
     );
   }
 
@@ -1158,6 +1204,7 @@ export function sanitizeSvgMarkup(
     intrinsicWidth,
     intrinsicHeight,
     strokeScale,
+    iconMode,
   );
 
   root.setAttribute("xmlns", "http://www.w3.org/2000/svg");

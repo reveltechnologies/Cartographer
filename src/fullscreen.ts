@@ -1,3 +1,5 @@
+import { createInkIconElement } from "./uiIcons";
+
 interface WebkitDocument extends Document {
   webkitFullscreenElement?: Element | null;
   webkitFullscreenEnabled?: boolean;
@@ -76,6 +78,20 @@ export function setupFullscreenControl({
   let noticeTimer: number | undefined;
   let hideTimer: number | undefined;
 
+  // Mount hand-inked fullscreen icon assets (F13-generated local SVGs with bold fallback).
+  if (button.childElementCount === 0) {
+    button.append(
+      createInkIconElement("tool-fullscreen-enter", {
+        size: 26,
+        className: "icon icon-enter",
+      }),
+      createInkIconElement("tool-fullscreen-exit", {
+        size: 26,
+        className: "icon icon-exit",
+      }),
+    );
+  }
+
   const showNotice = (message: string): void => {
     window.clearTimeout(noticeTimer);
     window.clearTimeout(hideTimer);
@@ -95,13 +111,13 @@ export function setupFullscreenControl({
   };
 
   const applyButtonState = (active: boolean): void => {
+    const label = active ? "Exit fullscreen (F)" : "Enter fullscreen (F)";
     button.dataset["fullscreen"] = active ? "true" : "false";
     button.setAttribute("aria-pressed", String(active));
-    button.setAttribute(
-      "aria-label",
-      active ? "Exit fullscreen (F)" : "Enter fullscreen (F)",
-    );
-    button.title = active ? "Exit fullscreen (F)" : "Enter fullscreen (F)";
+    button.setAttribute("aria-label", label);
+    button.dataset["tooltip"] = label;
+    button.dataset["tooltipPos"] = "bottom-right";
+    button.removeAttribute("title");
   };
 
   const syncDomButtonState = (): void => {

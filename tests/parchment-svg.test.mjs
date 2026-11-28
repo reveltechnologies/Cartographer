@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildHandInkedFramePaths,
+} from "../src/handInkedFrame.ts";
+import {
   buildInkPrompt,
   formatStructureLabel,
   getTierDescriptor,
@@ -203,4 +206,33 @@ test("fitAspectInsideRect preserves intrinsic aspect ratio centered inside targe
   assert.equal(fitted.height, 100);
   assert.equal(fitted.left, 100);
   assert.equal(fitted.top, 150);
+});
+
+test("buildHandInkedFramePaths generates irregular curved dashes with corner overshoots and exact frame bounds", () => {
+  const frameA = buildHandInkedFramePaths(260, 180, { variant: "marquee", seed: 31 });
+  const frameB = buildHandInkedFramePaths(260, 180, { variant: "marquee", seed: 31 });
+  assert.deepEqual(frameA, frameB);
+  assert.equal(frameA.width, 260);
+  assert.equal(frameA.height, 180);
+  assert.ok(frameA.strokes.length >= 16);
+  // Every stroke uses a curved quadratic Bezier with varied nib stroke-width
+  assert.ok(frameA.strokes.every((s) => s.d.includes(" Q ") && s.strokeWidth >= 1.4));
+  // At least one corner dash overshoots past x < 0 or y < 0
+  assert.ok(frameA.strokes.some((s) => /M -[0-9]/.test(s.d) || / -[0-9]/.test(s.d)));
+
+  const invalid = buildHandInkedFramePaths(180, 120, { variant: "invalid", seed: 31 });
+  assert.equal(invalid.color, "#7c2210");
+  assert.ok(invalid.strokes.length > 10);
+
+  // iconMode produces bold strokes calibrated for small UI icons
+  const raw =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><path d="M120 120 L900 900" fill="#fbd78f" stroke="none"/></svg>';
+  const iconSvg = sanitizeSvgMarkup(raw, {
+    monochromeInk: true,
+    strokeScale: 1.85,
+    iconMode: true,
+  });
+  const bodyWithoutDefs = iconSvg.svg.replace(/<defs\b[\s\S]*?<\/defs>/i, "");
+  const swMatch = /stroke-width="([0-9.]+)"/.exec(bodyWithoutDefs);
+  assert.ok(swMatch?.[1] && Number.parseFloat(swMatch[1]) >= 20);
 });
