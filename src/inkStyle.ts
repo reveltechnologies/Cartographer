@@ -43,6 +43,49 @@ export const TOWN_PROMPT_SUGGESTIONS: ReadonlyArray<string> = [
   "cobblestone lane",
 ];
 
+export interface TownNpcPreset {
+  id: string;
+  name: string;
+  role: string;
+  appearance: string;
+  defaultRoutine: string;
+}
+
+export const TOWN_NPC_PRESETS: ReadonlyArray<TownNpcPreset> = [
+  {
+    id: "tavern-keeper",
+    name: "Bram",
+    role: "tavern keeper",
+    appearance: "medieval tavern keeper wiping a wooden mug",
+    defaultRoutine:
+      "Sweep the tavern porch, fetch water at the stone well, tend the tavern bar, then rest by the hearth.",
+  },
+  {
+    id: "baker",
+    name: "Maren",
+    role: "baker",
+    appearance: "medieval town baker carrying a basket of bread",
+    defaultRoutine:
+      "Bake loaves at the bakery, deliver bread to the market stall, chat by the stone well, and return to rest.",
+  },
+  {
+    id: "guard",
+    name: "Garrick",
+    role: "town guard",
+    appearance: "medieval town guard holding a halberd and lantern",
+    defaultRoutine:
+      "Stand watch at the town gate, patrol along the cobblestone lane past the blacksmith and tavern, then report back to the gate.",
+  },
+  {
+    id: "traveler",
+    name: "Sera",
+    role: "traveler",
+    appearance: "cloaked medieval traveler with a walking staff and pack",
+    defaultRoutine:
+      "Arrive at the town gate, trade trinkets at the market stall, inspect horseshoes at the blacksmith, and rest at the tavern.",
+  },
+];
+
 export const MIN_STRUCTURE_TIER = 1;
 export const MAX_STRUCTURE_TIER = 5;
 

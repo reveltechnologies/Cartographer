@@ -1,5 +1,5 @@
 import "./style.css";
-import { generateDrawing } from "./apiClient";
+import { compileNpcLoop, generateDrawing } from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
 import { setupFullscreenControl } from "./fullscreen";
 import { buildInkPrompt } from "./inkStyle";
@@ -37,6 +37,7 @@ function boot(): void {
         ...(bypassCache !== undefined ? { bypassCache } : {}),
       });
     },
+    compileLoop: (request) => compileNpcLoop(request),
   });
 
   let resizeFrame: number | undefined;

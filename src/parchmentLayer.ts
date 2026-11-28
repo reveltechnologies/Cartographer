@@ -1,13 +1,34 @@
-import type { ApiErrorPayload, ApiResult, EspressoDrawResult } from "./apiTypes";
+import type {
+  ApiErrorPayload,
+  ApiResult,
+  CompiledNpcLoop,
+  CompileNpcLoopRequest,
+  CompileNpcLoopResult,
+  EspressoDrawResult,
+} from "./apiTypes";
 import {
   formatStructureLabel,
   getTierDescriptor,
   MAP_SCALES,
   MAX_STRUCTURE_TIER,
   MIN_STRUCTURE_TIER,
+  TOWN_NPC_PRESETS,
   TOWN_PROMPT_SUGGESTIONS,
   type MapScale,
 } from "./inkStyle";
+import {
+  advanceNpcRuntime,
+  buildMapContextFromLandmarks,
+  createNpcRuntime,
+  getCurrentNpcStep,
+  restartNpcRuntime,
+  retargetNpcRuntime,
+  stepNpcToNext,
+  triggerNpcReaction,
+  type NpcLoopStatus,
+  type NpcRuntimeState,
+  type ParchmentLandmark,
+} from "./npcLoopEngine";
 import {
   fitAspectInsideRect,
   validateRegionFit,
@@ -22,18 +43,25 @@ export interface PlaceSvgInput {
   svg: string;
   label: string;
   subject?: string;
+  npcRole?: string;
   role: ParchmentLayerRole;
   scaleLevel?: MapScale;
   tier?: number;
   cacheKey?: string;
   monochromeInk?: boolean;
   regionRect?: RectBox;
+  centerX?: number;
+  centerY?: number;
+  loop?: CompiledNpcLoop;
+  loopInstruction?: string;
+  autoPlayLoop?: boolean;
 }
 
 export interface ParchmentItemSnapshot {
   id: string;
   subject: string;
   label: string;
+  npcRole?: string;
   role: ParchmentLayerRole;
   scaleLevel: MapScale;
   tier: number;
@@ -43,7 +71,10 @@ export interface ParchmentItemSnapshot {
   scale: number;
   intrinsicWidth: number;
   intrinsicHeight: number;
-  busyAction?: "redraw" | "upgrade";
+  busyAction?: "redraw" | "upgrade" | "compile";
+  hasLoop?: boolean;
+  loopStatus?: NpcLoopStatus;
+  loopStepText?: string;
 }
 
 export interface GenerateParchmentItemRequest {
@@ -58,10 +89,24 @@ export type ParchmentItemGenerator = (
   request: GenerateParchmentItemRequest,
 ) => Promise<ApiResult<EspressoDrawResult>>;
 
+export type ParchmentNpcLoopCompiler = (
+  request: CompileNpcLoopRequest,
+) => Promise<ApiResult<CompileNpcLoopResult>>;
+
+export interface SpawnNpcInput {
+  name: string;
+  npcRole: string;
+  appearance?: string;
+  instruction?: string;
+  compiledLoop?: CompiledNpcLoop;
+  autoPlayLoop?: boolean;
+}
+
 interface ParchmentItemState {
   id: string;
   subject: string;
   label: string;
+  npcRole: string | undefined;
   role: ParchmentLayerRole;
   scaleLevel: MapScale;
   tier: number;
@@ -77,7 +122,9 @@ interface ParchmentItemState {
   regionBounds: { widthRatio: number; heightRatio: number } | undefined;
   /** Monotonic ordering within the same role (map < structure < npc). */
   order: number;
-  busyAction: "redraw" | "upgrade" | undefined;
+  busyAction: "redraw" | "upgrade" | "compile" | undefined;
+  npcRuntime: NpcRuntimeState | undefined;
+  badgeElement: HTMLDivElement | undefined;
   element: HTMLDivElement;
   imgElement: HTMLImageElement;
 }
@@ -90,12 +137,31 @@ export type ParchmentChangeListener = (
 export interface ParchmentLayerOptions {
   stage: HTMLElement;
   generateItem?: ParchmentItemGenerator;
+  compileLoop?: ParchmentNpcLoopCompiler;
   initialScale?: MapScale;
   onChange?: ParchmentChangeListener;
 }
 
 export interface ParchmentLayerController {
   placeSvg(input: PlaceSvgInput): ParchmentItemSnapshot;
+  spawnNpc(input: SpawnNpcInput): Promise<ParchmentItemSnapshot | undefined>;
+  attachNpcLoop(
+    id: string,
+    loop: CompiledNpcLoop,
+    instruction?: string,
+    autoPlay?: boolean,
+  ): boolean;
+  compileLoopForNpc(
+    id: string,
+    instruction: string,
+    npcName?: string,
+    npcRole?: string,
+  ): Promise<boolean>;
+  toggleNpcLoopPlayback(id: string): void;
+  stepNpcLoop(id: string): void;
+  triggerReactionForNpc(id: string, reactionIndex: number): void;
+  setAllLoopsPlaying(playing: boolean): void;
+  getMapContext(): string | undefined;
   selectItem(id: string | null): void;
   getSelectedId(): string | null;
   getItems(): ReadonlyArray<ParchmentItemSnapshot>;
@@ -120,7 +186,7 @@ const MIN_SCALE = 0.25;
 const MAX_SCALE = 3.2;
 const MAP_BASE_STAGE_FRACTION = 0.68;
 const STRUCTURE_BASE_STAGE_FRACTION = 0.28;
-const NPC_BASE_STAGE_FRACTION = 0.22;
+const NPC_BASE_STAGE_FRACTION = 0.16;
 const DRAG_SELECT_THRESHOLD_PX = 8;
 
 const ROLE_Z_RANK: Readonly<Record<ParchmentLayerRole, number>> = {
@@ -283,6 +349,15 @@ function defaultPlacementCenter(
   };
 }
 
+function formatNpcStepSummary(runtime: NpcRuntimeState): string {
+  if (runtime.activeReaction) {
+    return `! ${runtime.activeReaction.trigger}: ${runtime.activeReaction.response}`;
+  }
+  const step = getCurrentNpcStep(runtime);
+  const verb = runtime.phase === "moving" ? "→" : "@";
+  return `${step.action} ${verb} ${runtime.resolvedTargetLabel}`;
+}
+
 function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   const snapshot: ParchmentItemSnapshot = {
     id: item.id,
@@ -297,11 +372,19 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
     intrinsicWidth: item.sanitized.intrinsicWidth,
     intrinsicHeight: item.sanitized.intrinsicHeight,
   };
+  if (item.npcRole !== undefined) {
+    snapshot.npcRole = item.npcRole;
+  }
   if (item.cacheKey !== undefined) {
     snapshot.cacheKey = item.cacheKey;
   }
   if (item.busyAction !== undefined) {
     snapshot.busyAction = item.busyAction;
+  }
+  if (item.npcRuntime !== undefined) {
+    snapshot.hasLoop = true;
+    snapshot.loopStatus = item.npcRuntime.status;
+    snapshot.loopStepText = formatNpcStepSummary(item.npcRuntime);
   }
   return snapshot;
 }
@@ -309,6 +392,7 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
 export function createParchmentLayer({
   stage,
   generateItem,
+  compileLoop,
   initialScale = "town",
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
@@ -319,14 +403,31 @@ export function createParchmentLayer({
   artLayer.className = "parchment-art-layer";
   artLayer.setAttribute("aria-label", "Placed parchment maps, structures, and NPC illustrations");
 
-  // Normal-blend overlay layer for crisp selection outline, handles, region marquee, and action menus.
+  // Normal-blend overlay layer for crisp selection outline, handles, NPC trails/badges, region marquee, and action menus.
   const selectionLayer = document.createElement("div");
   selectionLayer.id = "parchment-selection-layer";
   selectionLayer.className = "parchment-selection-layer";
 
-  // --- Top-left Scale & Fit Status HUD (leaves top-right fullscreen untouched) ---
+  const npcTrailSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  npcTrailSvg.setAttribute("class", "parchment-npc-trail-svg");
+  npcTrailSvg.setAttribute("aria-hidden", "true");
+  const npcTrailLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  npcTrailLine.setAttribute("class", "parchment-npc-trail-line");
+  const npcTrailTarget = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  npcTrailTarget.setAttribute("class", "parchment-npc-trail-target");
+  npcTrailTarget.setAttribute("r", "5");
+  npcTrailSvg.append(npcTrailLine, npcTrailTarget);
+  npcTrailSvg.style.display = "none";
+
+  const npcBadgesLayer = document.createElement("div");
+  npcBadgesLayer.className = "parchment-npc-badges";
+
+  // --- Top-left Scale, NPC Spawn & Loop Control HUD (leaves top-right fullscreen untouched) ---
   const scaleHud = document.createElement("div");
   scaleHud.className = "parchment-scale-hud";
+
+  const hudControlsRow = document.createElement("div");
+  hudControlsRow.className = "parchment-hud-row";
 
   const scaleGroup = document.createElement("div");
   scaleGroup.className = "parchment-scale-group";
@@ -345,13 +446,140 @@ export function createParchmentLayer({
     scaleGroup.appendChild(btn);
   }
 
+  const addNpcBtn = document.createElement("button");
+  addNpcBtn.type = "button";
+  addNpcBtn.id = "parchment-add-npc-btn";
+  addNpcBtn.className = "parchment-hud-btn";
+  addNpcBtn.textContent = "+ Ink NPC";
+  addNpcBtn.title = "Place a monochrome hand-drawn ink NPC with an optional Gemini behavior loop";
+  addNpcBtn.setAttribute("aria-expanded", "false");
+  addNpcBtn.setAttribute("aria-controls", "parchment-npc-creator");
+
+  const globalLoopGroup = document.createElement("div");
+  globalLoopGroup.className = "parchment-scale-group parchment-loop-hud-group";
+  globalLoopGroup.hidden = true;
+
+  const globalPlayBtn = document.createElement("button");
+  globalPlayBtn.type = "button";
+  globalPlayBtn.className = "parchment-scale-btn";
+  globalPlayBtn.textContent = "⏸ Pause Loops";
+  globalPlayBtn.title = "Play or pause all NPC behavior loops";
+
+  const globalStepBtn = document.createElement("button");
+  globalStepBtn.type = "button";
+  globalStepBtn.className = "parchment-scale-btn";
+  globalStepBtn.textContent = "Step →";
+  globalStepBtn.title = "Advance all NPC behavior loops one step";
+
+  globalLoopGroup.append(globalPlayBtn, globalStepBtn);
+  hudControlsRow.append(scaleGroup, addNpcBtn, globalLoopGroup);
+
+  // --- Floating + Ink NPC Creator Popover ---
+  const npcCreatorForm = document.createElement("form");
+  npcCreatorForm.id = "parchment-npc-creator";
+  npcCreatorForm.className = "parchment-npc-creator";
+  npcCreatorForm.hidden = true;
+  npcCreatorForm.setAttribute("aria-label", "Place monochrome ink NPC");
+
+  const creatorHead = document.createElement("div");
+  creatorHead.className = "parchment-prompt-header";
+  const creatorTitle = document.createElement("span");
+  creatorTitle.className = "parchment-prompt-title";
+  creatorTitle.textContent = "Place Monochrome Ink NPC";
+  const creatorCloseBtn = document.createElement("button");
+  creatorCloseBtn.type = "button";
+  creatorCloseBtn.className = "parchment-prompt-cancel";
+  creatorCloseBtn.textContent = "×";
+  creatorCloseBtn.setAttribute("aria-label", "Close NPC creator");
+  creatorHead.append(creatorTitle, creatorCloseBtn);
+
+  const npcPresetChips = document.createElement("div");
+  npcPresetChips.className = "parchment-prompt-chips";
+
+  const creatorNameRow = document.createElement("div");
+  creatorNameRow.className = "parchment-prompt-row";
+  const creatorNameInput = document.createElement("input");
+  creatorNameInput.type = "text";
+  creatorNameInput.className = "parchment-prompt-input";
+  creatorNameInput.placeholder = "Name (e.g. Bram)";
+  creatorNameInput.value = TOWN_NPC_PRESETS[0]!.name;
+  creatorNameInput.setAttribute("aria-label", "NPC name");
+
+  const creatorRoleInput = document.createElement("input");
+  creatorRoleInput.type = "text";
+  creatorRoleInput.className = "parchment-prompt-input";
+  creatorRoleInput.placeholder = "Role (e.g. tavern keeper)";
+  creatorRoleInput.value = TOWN_NPC_PRESETS[0]!.role;
+  creatorRoleInput.setAttribute("aria-label", "NPC role");
+  creatorNameRow.append(creatorNameInput, creatorRoleInput);
+
+  const creatorAppearanceInput = document.createElement("input");
+  creatorAppearanceInput.type = "text";
+  creatorAppearanceInput.className = "parchment-prompt-input";
+  creatorAppearanceInput.placeholder = "Ink portrait subject (e.g. tavern keeper wiping a mug)";
+  creatorAppearanceInput.value = TOWN_NPC_PRESETS[0]!.appearance;
+  creatorAppearanceInput.setAttribute("aria-label", "NPC drawing subject");
+
+  const creatorRoutineInput = document.createElement("textarea");
+  creatorRoutineInput.className = "parchment-npc-textarea";
+  creatorRoutineInput.rows = 2;
+  creatorRoutineInput.placeholder =
+    "Optional Gemini behavior loop (e.g. Sweep the tavern, fetch water at the well, tend bar)...";
+  creatorRoutineInput.value = TOWN_NPC_PRESETS[0]!.defaultRoutine;
+  creatorRoutineInput.setAttribute("aria-label", "NPC behavior routine");
+
+  for (const preset of TOWN_NPC_PRESETS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "parchment-prompt-chip";
+    chip.textContent = preset.role;
+    chip.addEventListener("click", () => {
+      creatorNameInput.value = preset.name;
+      creatorRoleInput.value = preset.role;
+      creatorAppearanceInput.value = preset.appearance;
+      creatorRoutineInput.value = preset.defaultRoutine;
+      creatorErrorEl.hidden = true;
+    });
+    npcPresetChips.appendChild(chip);
+  }
+
+  const creatorActions = document.createElement("div");
+  creatorActions.className = "parchment-prompt-row";
+
+  const creatorSubmitRunBtn = document.createElement("button");
+  creatorSubmitRunBtn.type = "submit";
+  creatorSubmitRunBtn.className = "parchment-prompt-submit";
+  creatorSubmitRunBtn.textContent = "Place & Run Loop";
+
+  const creatorPlaceOnlyBtn = document.createElement("button");
+  creatorPlaceOnlyBtn.type = "button";
+  creatorPlaceOnlyBtn.className = "parchment-tool-btn";
+  creatorPlaceOnlyBtn.textContent = "Place Ink Only";
+
+  creatorActions.append(creatorSubmitRunBtn, creatorPlaceOnlyBtn);
+
+  const creatorErrorEl = document.createElement("div");
+  creatorErrorEl.className = "parchment-prompt-error";
+  creatorErrorEl.hidden = true;
+
+  npcCreatorForm.append(
+    creatorHead,
+    npcPresetChips,
+    creatorNameRow,
+    creatorAppearanceInput,
+    creatorRoutineInput,
+    creatorActions,
+    creatorErrorEl,
+  );
+
   const statusBanner = document.createElement("div");
   statusBanner.className = "parchment-status-banner";
   statusBanner.setAttribute("role", "status");
   statusBanner.setAttribute("aria-live", "polite");
-  statusBanner.textContent = "Drag on parchment to draw · Click object for actions";
+  statusBanner.textContent =
+    "Drag on parchment to draw · Click + Ink NPC or any placed object";
 
-  scaleHud.append(scaleGroup, statusBanner);
+  scaleHud.append(hudControlsRow, npcCreatorForm, statusBanner);
 
   // --- Region Selection Marquee & Floating Prompt Popover ---
   const regionMarquee = document.createElement("div");
@@ -502,7 +730,78 @@ export function createParchmentLayer({
 
   toolbarSubRow.append(zoomOutBtn, scaleReadout, zoomInBtn, backBtn, frontBtn);
 
-  toolbar.append(toolbarMainRow, toolbarSubRow);
+  // --- Compact NPC Behavior Loop Inspector (shown inside toolbar when an NPC is selected) ---
+  const npcInspector = document.createElement("div");
+  npcInspector.className = "parchment-npc-inspector";
+  npcInspector.hidden = true;
+
+  const npcStatusRow = document.createElement("div");
+  npcStatusRow.className = "parchment-npc-status-row";
+  const npcStepReadout = document.createElement("div");
+  npcStepReadout.className = "parchment-npc-step-text";
+  const npcStepDetail = document.createElement("div");
+  npcStepDetail.className = "parchment-npc-step-detail";
+  npcStatusRow.append(npcStepReadout, npcStepDetail);
+
+  const npcControlsRow = document.createElement("div");
+  npcControlsRow.className = "parchment-toolbar-row";
+
+  const npcPlayPauseBtn = document.createElement("button");
+  npcPlayPauseBtn.type = "button";
+  npcPlayPauseBtn.className = "parchment-tool-btn parchment-tool-primary";
+  npcPlayPauseBtn.textContent = "▶ Play";
+
+  const npcStepBtn = document.createElement("button");
+  npcStepBtn.type = "button";
+  npcStepBtn.className = "parchment-tool-btn";
+  npcStepBtn.textContent = "Step →";
+
+  const npcEditLoopToggleBtn = document.createElement("button");
+  npcEditLoopToggleBtn.type = "button";
+  npcEditLoopToggleBtn.className = "parchment-tool-btn";
+  npcEditLoopToggleBtn.textContent = "Edit Loop";
+
+  npcControlsRow.append(npcPlayPauseBtn, npcStepBtn, npcEditLoopToggleBtn);
+
+  const npcReactionsRow = document.createElement("div");
+  npcReactionsRow.className = "parchment-prompt-chips parchment-npc-reactions";
+  npcReactionsRow.hidden = true;
+
+  const npcCompileForm = document.createElement("form");
+  npcCompileForm.className = "parchment-npc-compile-form";
+  npcCompileForm.hidden = true;
+
+  const npcCompileInput = document.createElement("textarea");
+  npcCompileInput.className = "parchment-npc-textarea";
+  npcCompileInput.rows = 2;
+  npcCompileInput.placeholder =
+    "Describe this NPC's town loop (e.g. Patrol between Town Gate, Blacksmith, and Tavern)...";
+  npcCompileInput.setAttribute("aria-label", "Selected NPC behavior instruction");
+
+  const npcCompileBtnRow = document.createElement("div");
+  npcCompileBtnRow.className = "parchment-prompt-row";
+
+  const npcCompileSubmitBtn = document.createElement("button");
+  npcCompileSubmitBtn.type = "submit";
+  npcCompileSubmitBtn.className = "parchment-prompt-submit";
+  npcCompileSubmitBtn.textContent = "Compile & Run";
+
+  const npcCompileCancelBtn = document.createElement("button");
+  npcCompileCancelBtn.type = "button";
+  npcCompileCancelBtn.className = "parchment-tool-btn";
+  npcCompileCancelBtn.textContent = "Hide";
+
+  npcCompileBtnRow.append(npcCompileSubmitBtn, npcCompileCancelBtn);
+  npcCompileForm.append(npcCompileInput, npcCompileBtnRow);
+
+  npcInspector.append(
+    npcStatusRow,
+    npcControlsRow,
+    npcReactionsRow,
+    npcCompileForm,
+  );
+
+  toolbar.append(toolbarMainRow, toolbarSubRow, npcInspector);
   selectionBox.appendChild(toolbar);
 
   const handles: Record<HandleCorner, HTMLButtonElement> = {
@@ -521,7 +820,14 @@ export function createParchmentLayer({
     selectionBox.appendChild(handle);
   }
 
-  selectionLayer.append(regionMarquee, regionWarning, regionPromptBox, selectionBox);
+  selectionLayer.append(
+    npcTrailSvg,
+    npcBadgesLayer,
+    regionMarquee,
+    regionWarning,
+    regionPromptBox,
+    selectionBox,
+  );
 
   // Insert directly after #parchment-canvas so DOM order is:
   // canvas -> artLayer (multiply) -> selectionLayer (normal) -> scaleHud -> fullscreen HUD -> dev panel.
@@ -546,6 +852,11 @@ export function createParchmentLayer({
   let nextOrderCounter = 1;
   let statusResetTimer: number | undefined;
   let invalidMarqueeTimer: number | undefined;
+  let npcCreatorOpen = false;
+  let npcCreatorBusy = false;
+  let npcEditFormItemId: string | null = null;
+  let animationFrameId: number | undefined;
+  let lastFrameTimestamp: number | undefined;
 
   let pendingRegion:
     | {
@@ -560,6 +871,218 @@ export function createParchmentLayer({
       width: rect.width || window.innerWidth,
       height: rect.height || window.innerHeight,
     };
+  };
+
+  const getLandmarks = (): ParchmentLandmark[] => {
+    const landmarks: ParchmentLandmark[] = [];
+    for (const item of items.values()) {
+      if (item.role === "structure" || item.role === "map") {
+        landmarks.push({
+          id: item.id,
+          subject: item.subject,
+          label: item.label,
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY,
+        });
+      }
+    }
+    return landmarks;
+  };
+
+  const getMapContext = (): string | undefined =>
+    buildMapContextFromLandmarks(getLandmarks());
+
+  const retargetAllNpcRuntimes = (): void => {
+    const landmarks = getLandmarks();
+    for (const item of items.values()) {
+      if (item.npcRuntime) {
+        retargetNpcRuntime(item.npcRuntime, item.centerX, item.centerY, landmarks);
+      }
+    }
+  };
+
+  const setNpcCreatorOpen = (open: boolean): void => {
+    if (npcCreatorBusy && !open) {
+      return;
+    }
+    npcCreatorOpen = open;
+    npcCreatorForm.hidden = !open;
+    addNpcBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      dismissPendingRegion();
+      creatorErrorEl.hidden = true;
+      creatorNameInput.focus();
+    }
+  };
+
+  const syncGlobalLoopHud = (): void => {
+    let loopingCount = 0;
+    let playingCount = 0;
+    for (const item of items.values()) {
+      if (item.npcRuntime) {
+        loopingCount += 1;
+        if (item.npcRuntime.status === "playing") {
+          playingCount += 1;
+        }
+      }
+    }
+    globalLoopGroup.hidden = loopingCount === 0;
+    globalPlayBtn.textContent = playingCount > 0 ? "⏸ Pause Loops" : "▶ Play Loops";
+  };
+
+  const ensureNpcBadge = (item: ParchmentItemState): HTMLDivElement | undefined => {
+    if (!item.npcRuntime) {
+      if (item.badgeElement) {
+        item.badgeElement.remove();
+        item.badgeElement = undefined;
+      }
+      return undefined;
+    }
+    if (!item.badgeElement) {
+      const badge = document.createElement("div");
+      badge.className = "parchment-npc-badge";
+      npcBadgesLayer.appendChild(badge);
+      item.badgeElement = badge;
+    }
+    return item.badgeElement;
+  };
+
+  const updateNpcBadge = (
+    item: ParchmentItemState,
+    box: RectBox,
+  ): void => {
+    const badge = ensureNpcBadge(item);
+    if (!badge || !item.npcRuntime) {
+      return;
+    }
+    const rt = item.npcRuntime;
+    const prefix = rt.activeReaction
+      ? "!"
+      : rt.status === "playing"
+        ? "▶"
+        : rt.status === "completed"
+          ? "✓"
+          : "⏸";
+    badge.textContent = `${prefix} ${formatNpcStepSummary(rt)}`;
+    badge.dataset["status"] = rt.activeReaction ? "reaction" : rt.status;
+    badge.style.left = `${box.left + box.width * 0.5}px`;
+    badge.style.top = `${box.top + box.height + 4}px`;
+  };
+
+  const updateSelectedNpcTrail = (
+    selected: ParchmentItemState | undefined,
+    stageW: number,
+    stageH: number,
+  ): void => {
+    if (!selected?.npcRuntime) {
+      npcTrailSvg.style.display = "none";
+      return;
+    }
+    const x1 = selected.centerX * stageW;
+    const y1 = selected.centerY * stageH;
+    const x2 = selected.npcRuntime.targetX * stageW;
+    const y2 = selected.npcRuntime.targetY * stageH;
+
+    npcTrailSvg.style.display = "block";
+    npcTrailSvg.setAttribute("viewBox", `0 0 ${Math.max(1, stageW)} ${Math.max(1, stageH)}`);
+    npcTrailLine.setAttribute("x1", String(x1));
+    npcTrailLine.setAttribute("y1", String(y1));
+    npcTrailLine.setAttribute("x2", String(x2));
+    npcTrailLine.setAttribute("y2", String(y2));
+    npcTrailTarget.setAttribute("cx", String(x2));
+    npcTrailTarget.setAttribute("cy", String(y2));
+  };
+
+  const stopAnimationLoopIfIdle = (): void => {
+    let anyPlaying = false;
+    for (const item of items.values()) {
+      if (item.npcRuntime?.status === "playing") {
+        anyPlaying = true;
+        break;
+      }
+    }
+    if (!anyPlaying && animationFrameId !== undefined) {
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = undefined;
+      lastFrameTimestamp = undefined;
+    }
+  };
+
+  const runAnimationFrame = (timestamp: number): void => {
+    animationFrameId = undefined;
+    const dtMs =
+      lastFrameTimestamp !== undefined ? Math.max(0, timestamp - lastFrameTimestamp) : 16;
+    lastFrameTimestamp = timestamp;
+
+    const { width: stageW, height: stageH } = getStageSize();
+    const landmarks = getLandmarks();
+    let anyPlaying = false;
+    let shouldEmit = false;
+
+    for (const item of items.values()) {
+      const rt = item.npcRuntime;
+      if (!rt || rt.status !== "playing") {
+        continue;
+      }
+      if (dragState?.itemId === item.id) {
+        anyPlaying = true;
+        continue;
+      }
+
+      const advanced = advanceNpcRuntime(
+        rt,
+        dtMs,
+        item.centerX,
+        item.centerY,
+        landmarks,
+      );
+      item.centerX = advanced.x;
+      item.centerY = advanced.y;
+      layoutItem(item, stageW, stageH);
+
+      if (advanced.stepChanged || advanced.statusChanged || advanced.reactionChanged) {
+        shouldEmit = true;
+      }
+      if (rt.status === "playing") {
+        anyPlaying = true;
+      }
+    }
+
+    if (selectedId) {
+      const selected = items.get(selectedId);
+      if (selected?.npcRuntime) {
+        updateSelectionOverlay();
+      }
+    }
+
+    if (shouldEmit) {
+      syncGlobalLoopHud();
+      emitChange();
+    }
+
+    if (anyPlaying) {
+      animationFrameId = window.requestAnimationFrame(runAnimationFrame);
+    } else {
+      lastFrameTimestamp = undefined;
+    }
+  };
+
+  const ensureAnimationLoopRunning = (): void => {
+    if (animationFrameId !== undefined) {
+      return;
+    }
+    let anyPlaying = false;
+    for (const item of items.values()) {
+      if (item.npcRuntime?.status === "playing") {
+        anyPlaying = true;
+        break;
+      }
+    }
+    if (anyPlaying) {
+      lastFrameTimestamp = undefined;
+      animationFrameId = window.requestAnimationFrame(runAnimationFrame);
+    }
   };
 
   const getExistingBoxes = (excludeId?: string): ExistingPlacedBox[] => {
@@ -695,6 +1218,8 @@ export function createParchmentLayer({
     const selected = selectedId ? items.get(selectedId) : undefined;
     if (!selected) {
       selectionBox.hidden = true;
+      npcInspector.hidden = true;
+      npcTrailSvg.style.display = "none";
       return;
     }
 
@@ -712,17 +1237,23 @@ export function createParchmentLayer({
       stageH,
     );
 
+    const isNpc = selected.role === "npc";
+    const toolbarClearance = isNpc ? 210 : 78;
+
     selectionBox.hidden = false;
     selectionBox.style.left = `${box.left}px`;
     selectionBox.style.top = `${box.top}px`;
     selectionBox.style.width = `${box.width}px`;
     selectionBox.style.height = `${box.height}px`;
     selectionBox.dataset["role"] = selected.role;
-    selectionBox.dataset["toolbarPosition"] = box.top < 78 ? "bottom" : "top";
+    selectionBox.dataset["toolbarPosition"] =
+      box.top < toolbarClearance ? "bottom" : "top";
 
     roleBtn.textContent = roleBadgeText(selected);
     labelEl.textContent = selected.label;
-    labelEl.title = `${selected.label} (${selected.scaleLevel} scale, tier ${selected.tier})`;
+    labelEl.title = isNpc
+      ? `${selected.label} (${selected.npcRole ?? "town NPC"})`
+      : `${selected.label} (${selected.scaleLevel} scale, tier ${selected.tier})`;
     scaleReadout.textContent = `${Math.round(selected.scale * 100)}%`;
 
     const isBusy = selected.busyAction !== undefined;
@@ -733,7 +1264,8 @@ export function createParchmentLayer({
     redrawBtn.disabled = isBusy;
     redrawBtn.textContent = selected.busyAction === "redraw" ? "Redrawing…" : "Redraw";
 
-    upgradeBtn.hidden = !canGenerate;
+    // Upgrade applies to town structures & maps; NPCs use the behavior loop inspector instead.
+    upgradeBtn.hidden = !canGenerate || isNpc;
     upgradeBtn.disabled = isBusy || atMaxTier;
     upgradeBtn.textContent =
       selected.busyAction === "upgrade"
@@ -749,10 +1281,91 @@ export function createParchmentLayer({
       busyBadge.textContent =
         selected.busyAction === "upgrade"
           ? `Inking Tier ${selected.tier + 1} upgrade…`
-          : "Re-inking drawing…";
+          : selected.busyAction === "compile"
+            ? "Compiling Gemini loop…"
+            : "Re-inking drawing…";
     } else {
       busyBadge.hidden = true;
     }
+
+    if (isNpc) {
+      npcInspector.hidden = false;
+      const rt = selected.npcRuntime;
+      if (rt) {
+        const currentStep = getCurrentNpcStep(rt);
+        const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
+        if (rt.activeReaction) {
+          npcStepReadout.textContent = `⚡ Reaction [${rt.activeReaction.priority}]: ${rt.activeReaction.trigger}`;
+          npcStepDetail.textContent = rt.activeReaction.response;
+        } else {
+          const stateWord =
+            rt.status === "completed"
+              ? "completed"
+              : rt.status === "paused"
+                ? "paused"
+                : rt.phase;
+          npcStepReadout.textContent = `Step ${stepPos} (${stateWord}) · ${currentStep.action} @ ${rt.resolvedTargetLabel}`;
+          npcStepDetail.textContent = `${currentStep.summary} (${rt.loop.loopMode})`;
+        }
+
+        npcPlayPauseBtn.hidden = false;
+        npcPlayPauseBtn.disabled = isBusy;
+        npcPlayPauseBtn.textContent =
+          rt.status === "playing"
+            ? "⏸ Pause"
+            : rt.status === "completed"
+              ? "↻ Replay"
+              : "▶ Play";
+
+        npcStepBtn.hidden = false;
+        npcStepBtn.disabled = isBusy;
+
+        npcReactionsRow.replaceChildren();
+        if (rt.loop.reactions.length > 0) {
+          npcReactionsRow.hidden = false;
+          rt.loop.reactions.forEach((reaction, idx) => {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "parchment-prompt-chip";
+            chip.textContent = `⚡ ${reaction.trigger}`;
+            chip.title = reaction.response;
+            chip.disabled = isBusy;
+            chip.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              triggerReactionForNpc(selected.id, idx);
+            });
+            npcReactionsRow.appendChild(chip);
+          });
+        } else {
+          npcReactionsRow.hidden = true;
+        }
+      } else {
+        npcStepReadout.textContent = "No behavior loop compiled yet";
+        npcStepDetail.textContent =
+          "Click Edit Loop to script a Gemini routine for this NPC.";
+        npcPlayPauseBtn.hidden = true;
+        npcStepBtn.hidden = true;
+        npcReactionsRow.hidden = true;
+      }
+
+      const canCompile = compileLoop !== undefined;
+      npcEditLoopToggleBtn.hidden = !canCompile;
+      npcEditLoopToggleBtn.disabled = isBusy;
+      const showCompileForm = canCompile && npcEditFormItemId === selected.id;
+      npcCompileForm.hidden = !showCompileForm;
+      npcEditLoopToggleBtn.textContent = showCompileForm
+        ? "Close Editor"
+        : rt
+          ? "Edit Loop"
+          : "Compile Loop";
+      npcCompileSubmitBtn.disabled = isBusy;
+      npcCompileInput.disabled = isBusy;
+    } else {
+      npcInspector.hidden = true;
+      npcCompileForm.hidden = true;
+    }
+
+    updateSelectedNpcTrail(selected, stageW, stageH);
   };
 
   const layoutItem = (item: ParchmentItemState, stageW: number, stageH: number): void => {
@@ -775,6 +1388,11 @@ export function createParchmentLayer({
     item.element.dataset["selected"] = item.id === selectedId ? "true" : "false";
     item.element.dataset["role"] = item.role;
     item.element.dataset["busy"] = item.busyAction ? "true" : "false";
+    item.element.dataset["moving"] =
+      item.npcRuntime?.status === "playing" && item.npcRuntime.phase === "moving"
+        ? "true"
+        : "false";
+    updateNpcBadge(item, box);
   };
 
   const layout = (): void => {
@@ -783,12 +1401,16 @@ export function createParchmentLayer({
       layoutItem(item, stageW, stageH);
     }
     updateSelectionOverlay();
+    syncGlobalLoopHud();
   };
 
   const selectItem = (id: string | null): void => {
     const next = id && items.has(id) ? id : null;
     if (next !== null && !pendingRegion?.generating) {
       dismissPendingRegion();
+    }
+    if (next !== selectedId) {
+      npcEditFormItemId = null;
     }
     if (selectedId === next) {
       updateSelectionOverlay();
@@ -855,11 +1477,16 @@ export function createParchmentLayer({
       return false;
     }
     item.element.remove();
+    item.badgeElement?.remove();
     items.delete(id);
     if (selectedId === id) {
       selectedId = null;
+      npcEditFormItemId = null;
     }
+    retargetAllNpcRuntimes();
+    stopAnimationLoopIfIdle();
     updateSelectionOverlay();
+    syncGlobalLoopHud();
     emitChange();
     return true;
   };
@@ -867,12 +1494,270 @@ export function createParchmentLayer({
   const clear = (): void => {
     for (const item of items.values()) {
       item.element.remove();
+      item.badgeElement?.remove();
     }
     items.clear();
     selectedId = null;
+    npcEditFormItemId = null;
     dismissPendingRegion();
+    stopAnimationLoopIfIdle();
     updateSelectionOverlay();
+    syncGlobalLoopHud();
     emitChange();
+  };
+
+  const attachNpcLoop = (
+    id: string,
+    loop: CompiledNpcLoop,
+    instruction?: string,
+    autoPlay = true,
+  ): boolean => {
+    const item = items.get(id);
+    if (!item) {
+      return false;
+    }
+    if (item.role !== "npc") {
+      item.role = "npc";
+      item.order = nextOrderCounter++;
+      syncDomOrder();
+    }
+    item.npcRole = loop.role || item.npcRole;
+    if (loop.npcName.trim()) {
+      item.label = loop.npcName.trim();
+      item.imgElement.alt = item.label;
+      item.element.setAttribute("aria-label", `${roleBadgeText(item)}: ${item.label}`);
+    }
+    item.npcRuntime = createNpcRuntime(
+      loop,
+      instruction?.trim() || loop.summary,
+      item.centerX,
+      item.centerY,
+      getLandmarks(),
+      autoPlay,
+    );
+    layout();
+    if (autoPlay) {
+      ensureAnimationLoopRunning();
+    } else {
+      stopAnimationLoopIfIdle();
+    }
+    emitChange();
+    showStatusMessage(
+      `${item.label} loop ready (${loop.steps.length} steps · ${autoPlay ? "playing" : "paused"}).`,
+      "info",
+      3400,
+    );
+    return true;
+  };
+
+  const toggleNpcLoopPlayback = (id: string): void => {
+    const item = items.get(id);
+    if (!item?.npcRuntime) {
+      return;
+    }
+    const rt = item.npcRuntime;
+    if (rt.status === "playing") {
+      rt.status = "paused";
+      stopAnimationLoopIfIdle();
+      showStatusMessage(`Paused ${item.label}'s behavior loop.`, "info", 2400);
+    } else if (rt.status === "completed") {
+      restartNpcRuntime(rt, item.centerX, item.centerY, getLandmarks());
+      ensureAnimationLoopRunning();
+      showStatusMessage(`Replaying ${item.label}'s behavior loop.`, "info", 2400);
+    } else {
+      rt.status = "playing";
+      ensureAnimationLoopRunning();
+      showStatusMessage(`Resumed ${item.label}'s behavior loop.`, "info", 2400);
+    }
+    layout();
+    emitChange();
+  };
+
+  const stepNpcLoop = (id: string): void => {
+    const item = items.get(id);
+    if (!item?.npcRuntime) {
+      return;
+    }
+    const rt = item.npcRuntime;
+    const landmarks = getLandmarks();
+    const { completed } = stepNpcToNext(rt, item.centerX, item.centerY, landmarks);
+    if (!completed) {
+      // Snap smoothly when paused, or animate when playing.
+      if (rt.status !== "playing") {
+        item.centerX = rt.targetX;
+        item.centerY = rt.targetY;
+        rt.phase = "acting";
+        rt.moveElapsedMs = rt.moveDurationMs;
+      }
+      const step = getCurrentNpcStep(rt);
+      showStatusMessage(
+        `${item.label}: Step ${rt.stepIndex + 1}/${rt.loop.steps.length} · ${step.action} @ ${rt.resolvedTargetLabel}`,
+        "info",
+        2800,
+      );
+    } else {
+      stopAnimationLoopIfIdle();
+      showStatusMessage(`${item.label} finished its one-time loop.`, "info", 2800);
+    }
+    layout();
+    emitChange();
+  };
+
+  const triggerReactionForNpc = (id: string, reactionIndex: number): void => {
+    const item = items.get(id);
+    if (!item?.npcRuntime) {
+      return;
+    }
+    const reaction = triggerNpcReaction(item.npcRuntime, reactionIndex, 3400);
+    if (!reaction) {
+      return;
+    }
+    showStatusMessage(
+      `${item.label} reacts to "${reaction.trigger}": ${reaction.response}`,
+      "info",
+      3600,
+    );
+    layout();
+    emitChange();
+  };
+
+  const setAllLoopsPlaying = (playing: boolean): void => {
+    const landmarks = getLandmarks();
+    for (const item of items.values()) {
+      if (!item.npcRuntime) {
+        continue;
+      }
+      if (playing) {
+        if (item.npcRuntime.status === "completed") {
+          restartNpcRuntime(item.npcRuntime, item.centerX, item.centerY, landmarks);
+        } else {
+          item.npcRuntime.status = "playing";
+        }
+      } else if (item.npcRuntime.status === "playing") {
+        item.npcRuntime.status = "paused";
+      }
+    }
+    if (playing) {
+      ensureAnimationLoopRunning();
+    } else {
+      stopAnimationLoopIfIdle();
+    }
+    layout();
+    emitChange();
+  };
+
+  const compileLoopForNpc = async (
+    id: string,
+    instruction: string,
+    npcName?: string,
+    npcRole?: string,
+  ): Promise<boolean> => {
+    if (!compileLoop) {
+      showStatusMessage("Gemini NPC loop compiler is not connected.", "warning", 4000);
+      return false;
+    }
+    const item = items.get(id);
+    if (!item || item.busyAction) {
+      return false;
+    }
+    const trimmed = instruction.trim();
+    if (!trimmed) {
+      showStatusMessage("Enter a behavior routine for Gemini to compile.", "warning", 3600);
+      return false;
+    }
+
+    item.busyAction = "compile";
+    layout();
+    emitChange();
+    showStatusMessage(`Compiling Gemini behavior loop for "${item.label}"…`, "info");
+
+    try {
+      const mapContext = getMapContext();
+      const result = await compileLoop({
+        instruction: trimmed,
+        npcName: npcName?.trim() || item.label,
+        role: npcRole?.trim() || item.npcRole || item.subject,
+        ...(mapContext !== undefined ? { mapContext } : {}),
+      });
+
+      const current = items.get(id);
+      if (!current) {
+        return false;
+      }
+
+      if (!result.ok) {
+        showStatusMessage(formatApiError(result.error), "warning", 5200);
+        return false;
+      }
+
+      current.busyAction = undefined;
+      npcEditFormItemId = null;
+      attachNpcLoop(current.id, result.data.loop, trimmed, true);
+      return true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Failed to compile NPC loop.";
+      showStatusMessage(msg, "warning", 5200);
+      return false;
+    } finally {
+      const current = items.get(id);
+      if (current && current.busyAction === "compile") {
+        current.busyAction = undefined;
+        layout();
+        emitChange();
+      }
+    }
+  };
+
+  const spawnNpc = async (
+    input: SpawnNpcInput,
+  ): Promise<ParchmentItemSnapshot | undefined> => {
+    if (!generateItem) {
+      showStatusMessage("Drawing API is not connected.", "warning", 4000);
+      return undefined;
+    }
+    const name = input.name.trim() || "Townsfolk";
+    const npcRole = input.npcRole.trim() || "town villager";
+    const appearance = input.appearance?.trim() || npcRole;
+    const routine = input.instruction?.trim() || "";
+
+    showStatusMessage(`Inking monochrome NPC "${name}" (${npcRole})…`, "info");
+
+    const drawRes = await generateItem({
+      subject: appearance,
+      scale: "town",
+      tier: MIN_STRUCTURE_TIER,
+      role: "npc",
+      bypassCache: false,
+    });
+
+    if (!drawRes.ok) {
+      showStatusMessage(formatApiError(drawRes.error), "warning", 5200);
+      return undefined;
+    }
+
+    const placed = placeSvg({
+      svg: drawRes.data.svg,
+      subject: appearance,
+      label: name,
+      npcRole,
+      role: "npc",
+      scaleLevel: "town",
+      tier: MIN_STRUCTURE_TIER,
+      cacheKey: drawRes.data.cacheKey,
+      monochromeInk: true,
+      ...(input.compiledLoop !== undefined ? { loop: input.compiledLoop } : {}),
+      ...(routine ? { loopInstruction: routine } : {}),
+      ...(input.autoPlayLoop !== undefined ? { autoPlayLoop: input.autoPlayLoop } : {}),
+    });
+
+    if (!input.compiledLoop && routine && compileLoop) {
+      await compileLoopForNpc(placed.id, routine, name, npcRole);
+      const updated = items.get(placed.id);
+      return updated ? toSnapshot(updated) : placed;
+    }
+
+    showStatusMessage(`Placed ink NPC "${name}" onto parchment.`, "info", 3200);
+    return placed;
   };
 
   const redrawItem = async (id: string): Promise<void> => {
@@ -1260,6 +2145,21 @@ export function createParchmentLayer({
       if (element.hasPointerCapture(event.pointerId)) {
         element.releasePointerCapture(event.pointerId);
       }
+      const item = items.get(itemId);
+      if (item) {
+        if (item.role === "npc" && item.npcRuntime) {
+          // Rebase home & origin so manually placed NPCs continue cleanly without snapping back.
+          item.npcRuntime.homeX = item.centerX;
+          item.npcRuntime.homeY = item.centerY;
+          item.npcRuntime.fromX = item.centerX;
+          item.npcRuntime.fromY = item.centerY;
+          item.npcRuntime.moveElapsedMs = 0;
+          retargetNpcRuntime(item.npcRuntime, item.centerX, item.centerY, getLandmarks());
+          updateSelectionOverlay();
+        } else if (item.role === "structure" || item.role === "map") {
+          retargetAllNpcRuntimes();
+        }
+      }
       emitChange();
     };
 
@@ -1423,6 +2323,146 @@ export function createParchmentLayer({
     }
   });
 
+  // --- NPC Inspector & Top-Left Creator Event Handlers ---
+  npcPlayPauseBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (selectedId) {
+      toggleNpcLoopPlayback(selectedId);
+    }
+  });
+
+  npcStepBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (selectedId) {
+      stepNpcLoop(selectedId);
+    }
+  });
+
+  npcEditLoopToggleBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    const item = items.get(selectedId);
+    if (!item) {
+      return;
+    }
+    if (npcEditFormItemId === selectedId) {
+      npcEditFormItemId = null;
+    } else {
+      npcEditFormItemId = selectedId;
+      npcCompileInput.value =
+        item.npcRuntime?.instruction ||
+        TOWN_NPC_PRESETS[0]!.defaultRoutine;
+    }
+    updateSelectionOverlay();
+    if (npcEditFormItemId === selectedId) {
+      npcCompileInput.focus();
+    }
+  });
+
+  npcCompileCancelBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    npcEditFormItemId = null;
+    updateSelectionOverlay();
+  });
+
+  npcCompileForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    void compileLoopForNpc(selectedId, npcCompileInput.value);
+  });
+
+  npcInspector.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+  });
+
+  addNpcBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setNpcCreatorOpen(!npcCreatorOpen);
+  });
+
+  creatorCloseBtn.addEventListener("click", () => {
+    setNpcCreatorOpen(false);
+  });
+
+  const submitNpcCreator = async (includeLoop: boolean): Promise<void> => {
+    if (npcCreatorBusy) {
+      return;
+    }
+    const name = creatorNameInput.value.trim();
+    const npcRole = creatorRoleInput.value.trim();
+    const appearance = creatorAppearanceInput.value.trim() || npcRole;
+    if (!appearance) {
+      creatorErrorEl.textContent = "Enter an NPC role or portrait description.";
+      creatorErrorEl.hidden = false;
+      creatorRoleInput.focus();
+      return;
+    }
+
+    npcCreatorBusy = true;
+    creatorErrorEl.hidden = true;
+    creatorSubmitRunBtn.disabled = true;
+    creatorPlaceOnlyBtn.disabled = true;
+    creatorSubmitRunBtn.textContent = includeLoop ? "Inking & Compiling…" : "Inking…";
+
+    try {
+      const placed = await spawnNpc({
+        name: name || formatStructureLabel(npcRole || appearance, 1),
+        npcRole: npcRole || appearance,
+        appearance,
+        ...(includeLoop ? { instruction: creatorRoutineInput.value.trim() } : {}),
+        autoPlayLoop: includeLoop,
+      });
+      if (placed) {
+        npcCreatorBusy = false;
+        setNpcCreatorOpen(false);
+      } else {
+        creatorErrorEl.textContent =
+          "Could not place NPC. Check the status bar for details.";
+        creatorErrorEl.hidden = false;
+      }
+    } finally {
+      npcCreatorBusy = false;
+      creatorSubmitRunBtn.disabled = false;
+      creatorPlaceOnlyBtn.disabled = false;
+      creatorSubmitRunBtn.textContent = "Place & Run Loop";
+    }
+  };
+
+  npcCreatorForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitNpcCreator(true);
+  });
+
+  creatorPlaceOnlyBtn.addEventListener("click", () => {
+    void submitNpcCreator(false);
+  });
+
+  globalPlayBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    let anyPlaying = false;
+    for (const item of items.values()) {
+      if (item.npcRuntime?.status === "playing") {
+        anyPlaying = true;
+        break;
+      }
+    }
+    setAllLoopsPlaying(!anyPlaying);
+  });
+
+  globalStepBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    for (const item of items.values()) {
+      if (item.npcRuntime) {
+        stepNpcLoop(item.id);
+      }
+    }
+  });
+
   // --- Empty parchment pointer handlers: click to deselect, drag to select region ---
   const onArtLayerPointerDown = (event: PointerEvent): void => {
     if (event.target !== artLayer || event.button !== 0) {
@@ -1505,6 +2545,9 @@ export function createParchmentLayer({
     if (!finished.moved) {
       selectItem(null);
       dismissPendingRegion();
+      if (npcCreatorOpen && !npcCreatorBusy) {
+        setNpcCreatorOpen(false);
+      }
       return;
     }
 
@@ -1534,6 +2577,11 @@ export function createParchmentLayer({
     if (event.key === "Escape") {
       const devPanel = document.getElementById("dev-api-panel");
       if (devPanel && devPanel.hidden !== true) {
+        return;
+      }
+      if (npcCreatorOpen && !npcCreatorBusy) {
+        event.preventDefault();
+        setNpcCreatorOpen(false);
         return;
       }
       if (pendingRegion && !pendingRegion.generating) {
@@ -1635,6 +2683,9 @@ export function createParchmentLayer({
         widthRatio: Math.max(36, input.regionRect.width) / Math.max(stageW, 1),
         heightRatio: Math.max(36, input.regionRect.height) / Math.max(stageH, 1),
       };
+    } else if (input.centerX !== undefined && input.centerY !== undefined) {
+      centerX = clamp(input.centerX, 0.06, 0.94);
+      centerY = clamp(input.centerY, 0.1, 0.9);
     } else {
       const sameRoleCount = Array.from(items.values()).filter(
         (existing) => existing.role === input.role,
@@ -1657,10 +2708,23 @@ export function createParchmentLayer({
     img.draggable = false;
     element.appendChild(img);
 
+    const npcRuntime =
+      input.loop !== undefined
+        ? createNpcRuntime(
+            input.loop,
+            input.loopInstruction?.trim() || input.loop.summary,
+            centerX,
+            centerY,
+            getLandmarks(),
+            input.autoPlayLoop ?? true,
+          )
+        : undefined;
+
     const state: ParchmentItemState = {
       id,
       subject,
       label,
+      npcRole: input.npcRole,
       role: input.role,
       scaleLevel,
       tier,
@@ -1673,6 +2737,8 @@ export function createParchmentLayer({
       regionBounds,
       order: nextOrderCounter++,
       busyAction: undefined,
+      npcRuntime,
+      badgeElement: undefined,
       element,
       imgElement: img,
     };
@@ -1681,8 +2747,14 @@ export function createParchmentLayer({
     items.set(id, state);
     attachItemPointerHandlers(element, id);
     syncDomOrder();
+    if (state.role === "structure" || state.role === "map") {
+      retargetAllNpcRuntimes();
+    }
     selectedId = id;
     layout();
+    if (npcRuntime?.status === "playing") {
+      ensureAnimationLoopRunning();
+    }
     emitChange();
 
     return toSnapshot(state);
@@ -1700,6 +2772,10 @@ export function createParchmentLayer({
   };
 
   const destroy = (): void => {
+    if (animationFrameId !== undefined) {
+      window.cancelAnimationFrame(animationFrameId);
+      animationFrameId = undefined;
+    }
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
     listeners.clear();
@@ -1715,6 +2791,14 @@ export function createParchmentLayer({
 
   return {
     placeSvg,
+    spawnNpc,
+    attachNpcLoop,
+    compileLoopForNpc,
+    toggleNpcLoopPlayback,
+    stepNpcLoop,
+    triggerReactionForNpc,
+    setAllLoopsPlaying,
+    getMapContext,
     selectItem,
     getSelectedId: () => selectedId,
     getItems,

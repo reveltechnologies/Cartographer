@@ -81,7 +81,11 @@ function renderCompiledLoop(
   loop: CompiledNpcLoop,
   model: string,
   elapsedMs: number,
-  onUseSuggestion: (prompt: string) => void,
+  actions: {
+    onUseSuggestion: (prompt: string) => void;
+    onSpawnWithLoop: (loop: CompiledNpcLoop) => Promise<void>;
+    onAttachToSelectedNpc?: (loop: CompiledNpcLoop) => void;
+  },
 ): void {
   container.replaceChildren();
 
@@ -129,14 +133,45 @@ function renderCompiledLoop(
   suggestionText.textContent = `F13 suggestion: "${loop.drawingPromptSuggestion}"`;
   suggestionRow.appendChild(suggestionText);
 
+  const btnGroup = document.createElement("div");
+  btnGroup.className = "dev-quick-row";
+
   const useBtn = document.createElement("button");
   useBtn.type = "button";
   useBtn.className = "dev-mini-btn";
   useBtn.textContent = "Use in F13";
   useBtn.addEventListener("click", () => {
-    onUseSuggestion(loop.drawingPromptSuggestion);
+    actions.onUseSuggestion(loop.drawingPromptSuggestion);
   });
-  suggestionRow.appendChild(useBtn);
+
+  const spawnBtn = document.createElement("button");
+  spawnBtn.type = "button";
+  spawnBtn.className = "dev-mini-btn";
+  spawnBtn.textContent = "Spawn Ink NPC & Run";
+  spawnBtn.addEventListener("click", () => {
+    spawnBtn.disabled = true;
+    spawnBtn.textContent = "Spawning…";
+    void actions.onSpawnWithLoop(loop).finally(() => {
+      spawnBtn.disabled = false;
+      spawnBtn.textContent = "Spawn Ink NPC & Run";
+    });
+  });
+
+  btnGroup.append(useBtn, spawnBtn);
+
+  if (actions.onAttachToSelectedNpc) {
+    const attachHandler = actions.onAttachToSelectedNpc;
+    const attachBtn = document.createElement("button");
+    attachBtn.type = "button";
+    attachBtn.className = "dev-mini-btn";
+    attachBtn.textContent = "Attach to NPC";
+    attachBtn.addEventListener("click", () => {
+      attachHandler(loop);
+    });
+    btnGroup.appendChild(attachBtn);
+  }
+
+  suggestionRow.appendChild(btnGroup);
   container.appendChild(suggestionRow);
 
   const details = document.createElement("details");
@@ -420,7 +455,11 @@ export function setupDevTestPanel({
       selectBtn.type = "button";
       selectBtn.className = "dev-placed-select";
       const tierTag = item.role === "structure" ? ` T${item.tier}` : "";
-      selectBtn.textContent = `[${item.role.toUpperCase()}${tierTag}] ${item.label} (${Math.round(item.scale * 100)}%)`;
+      const loopTag =
+        item.hasLoop && item.loopStatus
+          ? ` ${item.loopStatus === "playing" ? "▶" : item.loopStatus === "completed" ? "✓" : "⏸"}`
+          : "";
+      selectBtn.textContent = `[${item.role.toUpperCase()}${tierTag}${loopTag}] ${item.label} (${Math.round(item.scale * 100)}%)`;
       selectBtn.addEventListener("click", () => {
         parchmentLayer.selectItem(item.id);
       });
@@ -605,23 +644,62 @@ export function setupDevTestPanel({
     geminiOutput.className = "dev-output";
     geminiOutput.textContent = "Compiling structured NPC behavior loop via Gemini...";
     const started = performance.now();
+    const mapContext = parchmentLayer.getMapContext();
     try {
       const result = await compileNpcLoop({
         npcName: npcNameInput.value,
         role: npcRoleInput.value,
         instruction: npcInstructionInput.value,
+        ...(mapContext !== undefined ? { mapContext } : {}),
       });
       const elapsedMs = Math.round(performance.now() - started);
       if (result.ok) {
+        const selectedNpcId = parchmentLayer.getSelectedId();
+        const selectedItem = parchmentLayer
+          .getItems()
+          .find((item) => item.id === selectedNpcId && item.role === "npc");
+        const fallbackNpc =
+          selectedItem ??
+          parchmentLayer
+            .getItems()
+            .filter((item) => item.role === "npc")
+            .at(-1);
+
         renderCompiledLoop(
           geminiOutput,
           result.data.loop,
           result.data.model,
           elapsedMs,
-          (suggestedPrompt) => {
-            kindSelect.value = "npc";
-            promptInput.value = suggestedPrompt;
-            promptInput.focus();
+          {
+            onUseSuggestion: (suggestedPrompt) => {
+              kindSelect.value = "npc";
+              promptInput.value = suggestedPrompt;
+              promptInput.focus();
+            },
+            onSpawnWithLoop: async (compiled) => {
+              await parchmentLayer.spawnNpc({
+                name: compiled.npcName,
+                npcRole: compiled.role,
+                appearance: compiled.drawingPromptSuggestion || compiled.role,
+                instruction: npcInstructionInput.value,
+                compiledLoop: compiled,
+                autoPlayLoop: true,
+              });
+              void refreshStatus();
+            },
+            ...(fallbackNpc
+              ? {
+                  onAttachToSelectedNpc: (compiled: CompiledNpcLoop) => {
+                    parchmentLayer.attachNpcLoop(
+                      fallbackNpc.id,
+                      compiled,
+                      npcInstructionInput.value,
+                      true,
+                    );
+                    parchmentLayer.selectItem(fallbackNpc.id);
+                  },
+                }
+              : {}),
           },
         );
       } else {
