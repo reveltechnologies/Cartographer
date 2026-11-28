@@ -224,15 +224,25 @@ test("buildHandInkedFramePaths generates irregular curved dashes with corner ove
   assert.equal(invalid.color, "#7c2210");
   assert.ok(invalid.strokes.length > 10);
 
-  // iconMode produces bold strokes calibrated for small UI icons
+  // iconMode produces open-core (no solid black blobs) legible strokes calibrated for 36-44px UI icons
   const raw =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><path d="M120 120 L900 900" fill="#fbd78f" stroke="none"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><path d="M120 120 L900 900" fill="#111111" stroke="none"/></svg>';
   const iconSvg = sanitizeSvgMarkup(raw, {
     monochromeInk: true,
-    strokeScale: 1.85,
+    strokeScale: 1.25,
     iconMode: true,
   });
   const bodyWithoutDefs = iconSvg.svg.replace(/<defs\b[\s\S]*?<\/defs>/i, "");
+  assert.ok(bodyWithoutDefs.includes('fill="none"'));
+  assert.equal(bodyWithoutDefs.includes('fill="#170d06"'), false);
   const swMatch = /stroke-width="([0-9.]+)"/.exec(bodyWithoutDefs);
-  assert.ok(swMatch?.[1] && Number.parseFloat(swMatch[1]) >= 20);
+  assert.ok(swMatch?.[1]);
+  const swVal = Number.parseFloat(swMatch[1]);
+  assert.ok(swVal >= 11 && swVal <= 28);
+
+  // Normal map/structure mode also avoids solid black paint blobs, using airy crosshatching instead
+  const mapObjSvg = sanitizeSvgMarkup(raw, { monochromeInk: true });
+  const mapBody = mapObjSvg.svg.replace(/<defs\b[\s\S]*?<\/defs>/i, "");
+  assert.ok(mapBody.includes('fill="url(#ink-crosshatch)"'));
+  assert.equal(mapBody.includes('fill="#170d06"'), false);
 });

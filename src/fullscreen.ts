@@ -82,11 +82,11 @@ export function setupFullscreenControl({
   if (button.childElementCount === 0) {
     button.append(
       createInkIconElement("tool-fullscreen-enter", {
-        size: 26,
+        size: 40,
         className: "icon icon-enter",
       }),
       createInkIconElement("tool-fullscreen-exit", {
-        size: 26,
+        size: 40,
         className: "icon icon-exit",
       }),
     );

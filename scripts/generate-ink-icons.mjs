@@ -53,7 +53,7 @@ async function main() {
     sanitizeSvg: (rawSvg) =>
       sanitizeSvgMarkup(rawSvg, {
         monochromeInk: true,
-        strokeScale: 1.85,
+        strokeScale: 1.25,
         tightSquareCrop: true,
         iconMode: true,
       }).svg,

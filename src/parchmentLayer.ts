@@ -498,7 +498,7 @@ export function createParchmentLayer({
   setInkIconSanitizer((rawSvg) =>
     prepareSvgForParchment(rawSvg, {
       monochromeInk: true,
-      strokeScale: 1.85,
+      strokeScale: 1.25,
       iconMode: true,
     }),
   );
@@ -517,7 +517,7 @@ export function createParchmentLayer({
     item.className = "parchment-res-counter";
     item.dataset["resource"] = iconId;
     item.tabIndex = 0;
-    const icon = createInkIconElement(iconId, { size: 26, className: "parchment-res-icon" });
+    const icon = createInkIconElement(iconId, { size: 38, className: "parchment-res-icon" });
     const valueEl = document.createElement("span");
     valueEl.className = "parchment-res-value";
     valueEl.textContent = "0";
@@ -721,7 +721,7 @@ export function createParchmentLayer({
     btn.setAttribute("aria-checked", "false");
     btn.setAttribute("aria-label", ariaLabel);
     setInkTooltip(btn, tooltipText, "top");
-    btn.appendChild(createInkIconElement(iconId, { size: 30, className: "parchment-dock-icon" }));
+    btn.appendChild(createInkIconElement(iconId, { size: 44, className: "parchment-dock-icon" }));
     return btn;
   };
 
@@ -768,7 +768,7 @@ export function createParchmentLayer({
   addNpcBtn.setAttribute("aria-controls", "parchment-npc-creator");
   setInkTooltip(addNpcBtn, "Place Ink NPC (4) — draw villager & Gemini loop", "top");
   addNpcBtn.appendChild(
-    createInkIconElement("tool-npc", { size: 30, className: "parchment-dock-icon" }),
+    createInkIconElement("tool-npc", { size: 44, className: "parchment-dock-icon" }),
   );
 
   const scaleToggleBtn = document.createElement("button");
@@ -779,7 +779,7 @@ export function createParchmentLayer({
   scaleToggleBtn.setAttribute("aria-expanded", "false");
   scaleToggleBtn.setAttribute("aria-controls", "parchment-scale-popover");
   scaleToggleBtn.appendChild(
-    createInkIconElement("tool-scale", { size: 28, className: "parchment-dock-icon" }),
+    createInkIconElement("tool-scale", { size: 40, className: "parchment-dock-icon" }),
   );
   const scaleBadgeEl = document.createElement("span");
   scaleBadgeEl.className = "parchment-dock-scale-pip";

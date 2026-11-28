@@ -249,29 +249,32 @@ export function toMonochromeInkColor(raw: string): string {
 function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1, iconMode = false): string {
   const unit = Math.max(0.25, maxDim / 1000);
   const s = Math.max(0.5, Math.min(12, strokeScale));
-  const spacingBoost = iconMode ? 3.2 : 1;
-  const lightW = unit * 14 * spacingBoost;
-  const medW = unit * 9.5 * spacingBoost;
-  const crossW = unit * 8.8 * spacingBoost;
-  const stippleW = unit * 15 * spacingBoost;
-  const hatchStroke = (unit * (iconMode ? 4.2 : 1.15) * (iconMode ? 1 : s)).toFixed(2);
-  const fineHatchStroke = (unit * (iconMode ? 3.2 : 0.9) * (iconMode ? 1 : s)).toFixed(2);
-  const crossStroke = (unit * (iconMode ? 4.8 : 1.3) * (iconMode ? 1 : s)).toFixed(2);
-  const dotRadius = (unit * (iconMode ? 3.4 : 0.85) * (iconMode ? 1 : Math.min(s, 1.35))).toFixed(2);
-  const displaceScale = Math.max(0.14, Math.min(iconMode ? 5.5 : 2.1, unit * (iconMode ? 4.2 : 1.85))).toFixed(2);
-  const baseFreq = (0.042 / Math.max(0.35, Math.sqrt(unit))).toFixed(4);
+  // Generous, airy spacing between curved pen strokes so hatching reads as distinct hand-drawn lines
+  // with clear parchment breathing room instead of turning into a muddy grey wash.
+  const spacingBoost = iconMode ? 2.6 : 1.55;
+  const lightW = unit * 15 * spacingBoost;
+  const medW = unit * 12 * spacingBoost;
+  const crossW = unit * 11.5 * spacingBoost;
+  const stippleW = unit * 17 * spacingBoost;
+  const hatchStroke = (unit * (iconMode ? 3.2 : 1.45) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
+  const fineHatchStroke = (unit * (iconMode ? 2.4 : 1.15) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
+  const crossStroke = (unit * (iconMode ? 3.6 : 1.65) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
+  const dotRadius = (unit * (iconMode ? 2.4 : 1.05) * (iconMode ? 1 : Math.min(s, 1.35))).toFixed(2);
+  // Lower-frequency, gentle displacement creates organic human wrist curves rather than fuzzy static.
+  const displaceScale = Math.max(0.18, Math.min(iconMode ? 4.2 : 2.8, unit * (iconMode ? 3.4 : 2.55))).toFixed(2);
+  const baseFreq = (0.023 / Math.max(0.35, Math.sqrt(unit))).toFixed(4);
 
   const lS = lightW.toFixed(2);
   const lMid = (lightW * 0.5).toFixed(2);
-  const lArc = (unit * 1.15 * spacingBoost).toFixed(2);
+  const lArc = (unit * 1.35 * spacingBoost).toFixed(2);
 
   const mS = medW.toFixed(2);
   const mMid = (medW * 0.5).toFixed(2);
-  const mArc = (unit * 0.95 * spacingBoost).toFixed(2);
+  const mArc = (unit * 1.15 * spacingBoost).toFixed(2);
 
   const cS = crossW.toFixed(2);
   const cMid = (crossW * 0.5).toFixed(2);
-  const cArc = (unit * 0.85 * spacingBoost).toFixed(2);
+  const cArc = (unit * 1.05 * spacingBoost).toFixed(2);
 
   const stS = stippleW.toFixed(2);
 
@@ -282,56 +285,48 @@ function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1, iconMode = false
     `<feDisplacementMap in="SourceGraphic" in2="nibNoise" scale="${displaceScale}" xChannelSelector="R" yChannelSelector="G" />`,
     `</filter>`,
     `<pattern id="ink-hatch-light" width="${lS}" height="${lS}" patternUnits="userSpaceOnUse" patternTransform="rotate(37)">`,
-    `<path d="M 0 0 Q ${lArc} ${lMid} 0 ${lS}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.78" : "0.56"}" />`,
+    `<path d="M 0 0 Q ${lArc} ${lMid} 0 ${lS}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="0.58" />`,
     `</pattern>`,
     `<pattern id="ink-hatch-medium" width="${mS}" height="${mS}" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)">`,
-    `<path d="M 0 0 Q -${mArc} ${mMid} 0 ${mS}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.86" : "0.72"}" />`,
+    `<path d="M 0 0 Q -${mArc} ${mMid} 0 ${mS}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="0.72" />`,
     `</pattern>`,
     `<pattern id="ink-crosshatch" width="${cS}" height="${cS}" patternUnits="userSpaceOnUse" patternTransform="rotate(33)">`,
-    `<path d="M 0 0 Q ${cArc} ${cMid} 0 ${cS}" fill="none" stroke="${DEEP_IRON_GALL_INK}" stroke-width="${crossStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.9" : "0.78"}" />`,
-    `<path d="M 0 ${cMid} Q ${cMid} ${(crossW * 0.5 - unit * 0.7 * spacingBoost).toFixed(2)} ${cS} ${cMid}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="${iconMode ? "0.72" : "0.52"}" />`,
+    `<path d="M 0 0 Q ${cArc} ${cMid} 0 ${cS}" fill="none" stroke="${DEEP_IRON_GALL_INK}" stroke-width="${crossStroke}" stroke-linecap="round" stroke-opacity="0.76" />`,
+    `<path d="M 0 ${cMid} Q ${cMid} ${(crossW * 0.5 - unit * 0.8 * spacingBoost).toFixed(2)} ${cS} ${cMid}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.48" />`,
     `</pattern>`,
     `<pattern id="ink-stipple" width="${stS}" height="${stS}" patternUnits="userSpaceOnUse">`,
-    `<circle cx="${(unit * 3.5 * spacingBoost).toFixed(2)}" cy="${(unit * 4.2 * spacingBoost).toFixed(2)}" r="${dotRadius}" fill="${WARM_SEPIA_INK}" fill-opacity="0.58" />`,
-    `<path d="M ${(unit * 9.8 * spacingBoost).toFixed(2)} ${(unit * 10.6 * spacingBoost).toFixed(2)} Q ${(unit * 10.7 * spacingBoost).toFixed(2)} ${(unit * 11.2 * spacingBoost).toFixed(2)} ${(unit * 11.4 * spacingBoost).toFixed(2)} ${(unit * 12.1 * spacingBoost).toFixed(2)}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.55" />`,
+    `<circle cx="${(unit * 3.5 * spacingBoost).toFixed(2)}" cy="${(unit * 4.2 * spacingBoost).toFixed(2)}" r="${dotRadius}" fill="${WARM_SEPIA_INK}" fill-opacity="0.48" />`,
+    `<path d="M ${(unit * 9.8 * spacingBoost).toFixed(2)} ${(unit * 10.6 * spacingBoost).toFixed(2)} Q ${(unit * 10.7 * spacingBoost).toFixed(2)} ${(unit * 11.2 * spacingBoost).toFixed(2)} ${(unit * 11.4 * spacingBoost).toFixed(2)} ${(unit * 12.1 * spacingBoost).toFixed(2)}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.44" />`,
     `</pattern>`,
     `</defs>`,
   ].join("");
 }
 
 function nibVariationMultiplier(index: number): number {
-  // Expressive deterministic calligraphic nib pressure curve (0.80x..1.30x).
-  const table = [1.04, 1.24, 0.84, 1.14, 0.8, 1.3, 0.92, 1.18] as const;
+  // Expressive deterministic calligraphic nib pressure curve (0.74x..1.36x).
+  const table = [1.06, 1.32, 0.78, 1.18, 0.74, 1.36, 0.9, 1.22] as const;
   return table[index % table.length] ?? 1.0;
 }
 
 function dipPenFillForTone(tone: DipPenTone, iconMode = false): string {
   if (iconMode) {
-    switch (tone) {
-      case "paper":
-      case "open":
-        return "none";
-      case "hatch_light":
-        return "url(#ink-hatch-light)";
-      case "hatch_medium":
-        return "url(#ink-hatch-medium)";
-      case "crosshatch":
-      case "solid_ink":
-        return DEEP_IRON_GALL_INK;
-    }
+    // Keep UI icons completely open-core (no solid black blobs or crowded micro-hatching)
+    // so every stroke has crisp parchment gaps and reads instantaneously at 36-44px.
+    return "none";
   }
   switch (tone) {
     case "paper":
     case "open":
-      return "none";
     case "hatch_light":
-      return "url(#ink-hatch-light)";
+      // Keep light and mid-light interiors open unshaded parchment for authentic hand-inked breathing room.
+      return "none";
     case "hatch_medium":
-      return "url(#ink-hatch-medium)";
+      return "url(#ink-hatch-light)";
     case "crosshatch":
-      return "url(#ink-crosshatch)";
+      return "url(#ink-hatch-medium)";
     case "solid_ink":
-      return DEEP_IRON_GALL_INK;
+      // Replace solid computer-black shapes with airy open crosshatching instead of opaque fill blobs.
+      return "url(#ink-crosshatch)";
   }
 }
 
@@ -346,36 +341,38 @@ function dipPenStrokeForTone(
   const s = Math.max(0.5, Math.min(12, strokeScale));
   const vary = nibVariationMultiplier(index);
   if (iconMode) {
-    // Bold, chunky dip-pen outlines calibrated so 24-32px icons read cleanly at a glance.
+    // Crisp, medium-bold open-core dip-pen strokes (~1.2%-2.0% of viewBox) so 36-44px icons
+    // stay bold and immediately readable while keeping clean gaps between adjacent lines.
     const iconUnit = unit * s;
     switch (tone) {
       case "paper":
-        return { color: IRON_GALL_INK, width: (iconUnit * 11.5 * vary).toFixed(2) };
+        return { color: IRON_GALL_INK, width: (iconUnit * 9.5 * vary).toFixed(2) };
       case "open":
-        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 15.5 * vary).toFixed(2) };
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 12.0 * vary).toFixed(2) };
       case "hatch_light":
-        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 17.5 * vary).toFixed(2) };
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 13.0 * vary).toFixed(2) };
       case "hatch_medium":
-        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 19.0 * vary).toFixed(2) };
-      case "crosshatch":
-        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 18.0 * vary).toFixed(2) };
-      case "solid_ink":
         return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 14.0 * vary).toFixed(2) };
+      case "crosshatch":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 14.5 * vary).toFixed(2) };
+      case "solid_ink":
+        return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 13.5 * vary).toFixed(2) };
     }
   }
+  // Expressive varied-weight hand-drawn ink outlines for map structures, landmarks, and NPCs.
   switch (tone) {
     case "paper":
-      return { color: WARM_SEPIA_INK, width: (unit * 1.45 * vary * s).toFixed(2) };
+      return { color: WARM_SEPIA_INK, width: (unit * 2.1 * vary * s).toFixed(2) };
     case "open":
-      return { color: IRON_GALL_INK, width: (unit * 2.4 * vary * s).toFixed(2) };
+      return { color: IRON_GALL_INK, width: (unit * 3.4 * vary * s).toFixed(2) };
     case "hatch_light":
-      return { color: IRON_GALL_INK, width: (unit * 2.75 * vary * s).toFixed(2) };
+      return { color: IRON_GALL_INK, width: (unit * 3.9 * vary * s).toFixed(2) };
     case "hatch_medium":
-      return { color: DEEP_IRON_GALL_INK, width: (unit * 3.0 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (unit * 4.35 * vary * s).toFixed(2) };
     case "crosshatch":
-      return { color: DEEP_IRON_GALL_INK, width: (unit * 3.25 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (unit * 4.8 * vary * s).toFixed(2) };
     case "solid_ink":
-      return { color: DEEP_IRON_GALL_INK, width: (unit * 1.75 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (unit * 4.5 * vary * s).toFixed(2) };
   }
 }
 

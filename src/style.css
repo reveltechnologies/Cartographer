@@ -323,12 +323,12 @@ body {
 /* Top-Left Icon-Based Resource Counters (floating ink icons + compact numbers, no box/bubble) */
 .parchment-resource-hud {
   position: fixed;
-  top: 12px;
+  top: 10px;
   left: 16px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
   padding: 2px 0;
   border: none;
   background: transparent;
@@ -341,7 +341,7 @@ body {
 .parchment-res-counter {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 2px 1px;
   cursor: help;
 }
@@ -352,7 +352,7 @@ body {
 }
 
 .parchment-res-value {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 700;
   letter-spacing: 0.01em;
   line-height: 1;
@@ -419,8 +419,8 @@ body {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 2px 4px;
+  gap: 12px;
+  padding: 2px 6px;
   border: none;
   outline: none;
   border-radius: 0;
@@ -431,7 +431,7 @@ body {
 .parchment-dock-group {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
 
 .parchment-dock-loop-group[hidden] {
@@ -441,7 +441,7 @@ body {
 .parchment-dock-divider {
   display: inline-block;
   width: 1px;
-  height: 22px;
+  height: 28px;
   margin: 0 4px;
   background: rgba(36, 22, 11, 0.34);
   transform: rotate(4deg);
@@ -452,17 +452,17 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-width: 36px;
-  height: 38px;
-  padding: 3px 4px 7px;
+  gap: 4px;
+  min-width: 46px;
+  height: 52px;
+  padding: 2px 4px 8px;
   border: none;
   border-radius: 0;
   background: transparent;
   color: #1c1007;
   font-family: inherit;
   cursor: pointer;
-  opacity: 0.72;
+  opacity: 0.78;
   transition:
     opacity 130ms ease,
     transform 120ms ease;

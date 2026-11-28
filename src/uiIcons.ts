@@ -34,7 +34,7 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     filename: "res-ink.svg",
     assetPath: "./assets/ink-icons/res-ink.svg",
     prompt: `small glass inkwell bottle with single ink drop, ${ICON_STYLE_SUFFIX}`,
-    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9.6 4.2 Q14 3.4 18.4 4.4" stroke-width="2.4"/><path d="M10.8 4.4 L10.3 8.8 Q5.8 10.7 5.7 16.7 Q5.6 23.1 14 23.4 Q22.4 23.1 22.3 16.7 Q22.2 10.7 17.7 8.8 L17.2 4.4" stroke-width="2.35"/><path d="M8.1 16.1 Q14 14.5 20.1 15.9" stroke-width="1.8"/><path d="M9.2 18.7 L12.3 21.4 M13.1 17.4 L16.8 21.4 M17.1 17.3 L19.4 19.9" stroke-width="1.45"/><path d="M22.4 5.5 Q25.0 9.1 23.7 11.2 Q22.3 12.1 21.1 11.0 Q20.1 9.1 22.4 5.5 Z" fill="currentColor" stroke-width="1.4"/></svg>`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9.6 4.2 Q14 3.4 18.4 4.4" stroke-width="2.2"/><path d="M10.8 4.4 L10.3 8.8 Q5.8 10.7 5.7 16.7 Q5.6 23.1 14 23.4 Q22.4 23.1 22.3 16.7 Q22.2 10.7 17.7 8.8 L17.2 4.4" stroke-width="2.1"/><path d="M8.1 16.1 Q14 14.5 20.1 15.9" stroke-width="1.6"/><path d="M10.0 19.0 L12.4 21.1 M14.2 17.8 L17.0 20.8" stroke-width="1.3"/><path d="M22.4 5.5 Q25.0 9.1 23.7 11.2 Q22.3 12.1 21.1 11.0 Q20.1 9.1 22.4 5.5 Z" stroke-width="1.8"/></svg>`,
   },
   {
     id: "res-coins",
@@ -66,7 +66,7 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     filename: "tool-draw.svg",
     assetPath: "./assets/ink-icons/tool-draw.svg",
     prompt: `calligraphy dip pen nib drawing a curved ink line, ${ICON_STYLE_SUFFIX}`,
-    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 23.2 Q10.2 19.8 16.0 17.3 L23.8 9.3 Q22.5 5.8 18.7 4.3 L10.7 12.1 Q8.2 17.7 4.6 23.2 Z" stroke-width="2.35"/><path d="M4.6 23.2 L12.4 15.4" stroke-width="1.7"/><circle cx="13.5" cy="14.4" r="1.6" fill="currentColor" stroke-width="1.2"/><path d="M16.0 6.9 L21.0 11.9" stroke-width="1.9"/><path d="M3.8 24.7 Q11.8 25.3 22.8 23.4" stroke-width="1.65"/></svg>`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 23.2 Q10.2 19.8 16.0 17.3 L23.8 9.3 Q22.5 5.8 18.7 4.3 L10.7 12.1 Q8.2 17.7 4.6 23.2 Z" stroke-width="2.15"/><path d="M4.6 23.2 L12.0 15.8" stroke-width="1.55"/><circle cx="13.5" cy="14.4" r="1.7" stroke-width="1.65"/><path d="M16.0 6.9 L21.0 11.9" stroke-width="1.75"/><path d="M3.8 24.7 Q11.8 25.3 22.8 23.4" stroke-width="1.55"/></svg>`,
   },
   {
     id: "tool-erase",
@@ -90,7 +90,7 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     filename: "tool-scale.svg",
     assetPath: "./assets/ink-icons/tool-scale.svg",
     prompt: `simple four-point cartographer compass rose, ${ICON_STYLE_SUFFIX}`,
-    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.8 L16.8 11.2 L25.2 14 L16.8 16.8 L14 25.2 L11.2 16.8 L2.8 14 L11.2 11.2 Z" stroke-width="2.3"/><circle cx="14" cy="14" r="2.2" fill="currentColor" stroke-width="1.2"/><path d="M8.4 8.4 L11.2 11.2 M19.6 8.4 L16.8 11.2 M19.6 19.6 L16.8 16.8 M8.4 19.6 L11.2 16.8" stroke-width="1.55"/></svg>`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.8 L16.8 11.2 L25.2 14 L16.8 16.8 L14 25.2 L11.2 16.8 L2.8 14 L11.2 11.2 Z" stroke-width="2.1"/><circle cx="14" cy="14" r="2.2" stroke-width="1.7"/><path d="M8.4 8.4 L11.2 11.2 M19.6 8.4 L16.8 11.2 M19.6 19.6 L16.8 16.8 M8.4 19.6 L11.2 16.8" stroke-width="1.45"/></svg>`,
   },
   {
     id: "tool-fullscreen-enter",

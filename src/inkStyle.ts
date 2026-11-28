@@ -125,9 +125,9 @@ const TIER_DESCRIPTORS: ReadonlyArray<TierDescriptor> = [
 
 // Concise calligraphic dip-pen ink phrasing that F13 Espresso draws cleanly without tripping 422;
 // svgSanitizer.ts additionally converts painted fills into open parchment cores,
-// varied-weight calligraphic outlines, subtle corner overshoots, organic nib texture, and curved pen hatching.
+// varied-weight calligraphic outlines, subtle corner overshoots, organic nib texture, and airy pen hatching.
 const INK_STYLE_SUFFIX =
-  "calligraphic dip pen black ink line art drawing with expressive curves, fine pen hatching, open white interior, no grey shading";
+  "hand drawn dip pen black ink line art sketch, open white interior, clear gaps between lines, sparse pen hatching, no solid black fills, no grey shading";
 
 export function getTierDescriptor(tier: number): TierDescriptor {
   const clamped = Math.max(
