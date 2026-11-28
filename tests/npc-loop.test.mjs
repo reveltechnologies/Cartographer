@@ -9,6 +9,7 @@ import {
   buildMapContextFromLandmarks,
   createNpcRuntime,
   detectOverlappingFrontItems,
+  formatCompactStepSummary,
   getCurrentNpcStep,
   removeNpcLoopStep,
   resolveStepTargetPosition,
@@ -361,4 +362,24 @@ test("detectOverlappingFrontItems identifies frontmost overlapping object and sk
   assert.ok(hits.some((h) => h.backId === "tavern" && h.frontId === "bakery"));
   // Structure vs NPC -> NPC is in front of tavern.
   assert.ok(hits.some((h) => h.backId === "tavern" && h.frontId === "npc-outside"));
+
+  // Compact step summary trims verbose multi-clause prose into concise game-like cues.
+  const compact = formatCompactStepSummary(
+    {
+      action: "interact",
+      target: "Tavern",
+      summary:
+        "Struts along the tavern porch ringing bells and juggling turnip stubs to gather an audience.",
+    },
+    32,
+  );
+  assert.ok(compact.length <= 32);
+  assert.ok(compact.endsWith("…"));
+  assert.equal(
+    formatCompactStepSummary(
+      { action: "wait", target: "Garden", summary: "Stay in garden." },
+      32,
+    ),
+    "Stay in garden",
+  );
 });

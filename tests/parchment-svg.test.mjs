@@ -86,6 +86,36 @@ test("sanitizeSvgMarkup transforms painted colors into calligraphic dip-pen open
   assert.equal(toMonochromeInkColor("url(#grad1)"), "url(#grad1)");
 });
 
+test("sanitizeSvgMarkup silhouetteCutout emits a white silhouette+halo cutout before ink artwork and drops full-canvas background rects", () => {
+  const sample =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="688" viewBox="0 0 1024 688"><rect width="1024" height="688" fill="#ffffff"/><path d="M200 150 L400 150 L400 450 L200 450 Z" fill="#855f40" stroke="none"/><line x1="120" y1="200" x2="180" y2="260" stroke="#222" stroke-width="4"/></svg>';
+
+  const withCutout = sanitizeSvgMarkup(sample, {
+    monochromeInk: true,
+    silhouetteCutout: true,
+  });
+  const cutoutIdx = withCutout.svg.indexOf('data-cartographer-cutout="true"');
+  const inkGroupIdx = withCutout.svg.indexOf('filter="url(#cartographer-dip-pen)"');
+  assert.ok(cutoutIdx > 0);
+  assert.ok(inkGroupIdx > cutoutIdx);
+  // Full-canvas background rect must become fill="none" so it does not mask a giant rectangle.
+  assert.ok(/<rect[^>]*width="1024"[^>]*fill="none"/i.test(withCutout.svg));
+  // Cutout layer fills closed shapes with #ffffff and strokes an expanded #ffffff halo.
+  const cutoutSlice = withCutout.svg.slice(cutoutIdx, inkGroupIdx);
+  assert.ok(cutoutSlice.includes('fill="#ffffff"'));
+  assert.ok(cutoutSlice.includes('stroke="#ffffff"'));
+  // Open <line> gets fill="none" stroke="#ffffff" in cutout.
+  assert.ok(/<line[^>]*fill="none"[^>]*stroke="#ffffff"/i.test(cutoutSlice));
+
+  // Icon mode never emits a silhouette cutout layer.
+  const iconRes = sanitizeSvgMarkup(sample, {
+    monochromeInk: true,
+    iconMode: true,
+    silhouetteCutout: true,
+  });
+  assert.equal(iconRes.svg.includes('data-cartographer-cutout="true"'), false);
+});
+
 test("prepareSvgForParchment extracts intrinsic dimensions and aspect ratio from F13 viewBox", () => {
   const f13Svg =
     '<svg xmlns="http://www.w3.org/2000/svg" version="1.0" width="1024" height="672" viewBox="0 0 1024 672" preserveAspectRatio="xMidYMid meet"><path d="M0 0 L100 100" fill="#222"/></svg>';

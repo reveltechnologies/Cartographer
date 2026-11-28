@@ -817,6 +817,26 @@ function inferTargetFromEditText(editText: string, fallbackTarget: string): stri
 /**
  * Deterministic fallback single-step normalizer used when Gemini is offline or unavailable.
  */
+export function formatCompactStepSummary(
+  step: Pick<NpcLoopStep, "action" | "target" | "summary">,
+  maxChars = 34,
+): string {
+  const cleaned = step.summary
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.!]+$/, "");
+  if (!cleaned) {
+    return `${step.action.replace("_", " ")} @ ${step.target}`;
+  }
+  if (cleaned.length <= maxChars) {
+    return cleaned;
+  }
+  const sliced = cleaned.slice(0, Math.max(12, maxChars - 1));
+  const lastSpace = sliced.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(maxChars * 0.55) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.trimEnd()}…`;
+}
+
 export function buildFallbackNormalizedStep(
   request: NormalizeNpcStepRequest,
 ): NpcLoopStep {

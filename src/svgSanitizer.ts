@@ -29,6 +29,14 @@ export interface SanitizeSvgOptions {
    * instead of turning into faint sub-pixel hairlines.
    */
   iconMode?: boolean;
+  /**
+   * When true (used for placed parchment structures & NPCs, not background maps or UI icons),
+   * emits a pure `#ffffff` silhouette + expanded halo cutout layer beneath the ink artwork
+   * and strips any full-canvas white background rect. Inside an isolated `mix-blend-mode: multiply`
+   * art layer, this cleanly masks/erases overlapping behind-drawings beneath the front silhouette
+   * while letting the weathered parchment show through seamlessly.
+   */
+  silhouetteCutout?: boolean;
 }
 
 const DEFAULT_SVG_SIZE = 1024;
@@ -845,12 +853,26 @@ function computeTightSquareViewBox(
   };
 }
 
+function buildCutoutShapeMarkupFromString(
+  tag: string,
+  attrs: string,
+  haloWidth: string,
+  isOpenStroke: boolean,
+): string {
+  const cleanedAttrs = attrs
+    .replace(/\s*\b(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-opacity|fill-opacity|opacity|style|filter)\s*=\s*(?:"[^"]*"|'[^']*')/gi, "")
+    .trim();
+  const fillVal = isOpenStroke ? "none" : "#ffffff";
+  return `<${tag}${cleanedAttrs ? ` ${cleanedAttrs}` : ""} fill="${fillVal}" stroke="#ffffff" stroke-width="${haloWidth}" stroke-linecap="round" stroke-linejoin="round" />`;
+}
+
 function sanitizeSvgMarkupStringFallback(
   rawSvg: string,
   monochromeInk: boolean,
   strokeScale = 1,
   tightSquareCrop = false,
   iconMode = false,
+  silhouetteCutout = false,
 ): {
   svg: string;
   intrinsicWidth: number;
@@ -908,7 +930,10 @@ function sanitizeSvgMarkupStringFallback(
   const alreadyInked = /data-cartographer-ink-defs\s*=\s*["']true["']/i.test(cleaned);
 
   const cornerFlicks: CornerOvershootFlick[] = [];
+  const cutoutShapes: string[] = [];
   const MAX_TOTAL_CORNER_FLICKS = 16;
+  const applyCutout = silhouetteCutout && monochromeInk && !iconMode;
+  const cutoutHaloWidth = (maxDim * 0.03 * Math.max(0.85, Math.min(1.35, strokeScale))).toFixed(2);
 
   if (monochromeInk && !alreadyInked) {
     let shapeIdx = 0;
@@ -921,7 +946,8 @@ function sanitizeSvgMarkupStringFallback(
         const strokeMatch = /\bstroke\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
         const rawStroke = strokeMatch ? (strokeMatch[1] ?? strokeMatch[2] ?? "") : "";
 
-        // Keep full-canvas white background rects pure #ffffff so they vanish under multiply.
+        // Keep full-canvas white background rects pure #ffffff (or transparent when silhouetteCutout is enabled
+        // so a bounding rectangle never masks behind-drawings outside the true silhouette).
         if (lowerTag === "rect") {
           const rw = parsePositiveDimension(
             /\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)?.[1] ?? null,
@@ -935,11 +961,30 @@ function sanitizeSvgMarkupStringFallback(
             rw >= intrinsicWidth * 0.94 &&
             rh >= intrinsicHeight * 0.94
           ) {
+            const bgFill = applyCutout ? "none" : "#ffffff";
             const bgAttrs = attrs
-              .replace(/\bfill\s*=\s*(?:"[^"]*"|'[^']*')/gi, 'fill="#ffffff"')
+              .replace(/\bfill\s*=\s*(?:"[^"]*"|'[^']*')/gi, `fill="${bgFill}"`)
               .replace(/\bstroke\s*=\s*(?:"[^"]*"|'[^']*')/gi, 'stroke="none"');
             return `<${tag}${bgAttrs}${selfClose}>`;
           }
+        }
+
+        if (applyCutout) {
+          const dVal =
+            lowerTag === "path"
+              ? (/\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)?.[1] ??
+                /\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)?.[2] ??
+                "")
+              : "";
+          const isOpenStroke =
+            lowerTag === "line" ||
+            lowerTag === "polyline" ||
+            (lowerTag === "path" &&
+              rawFill.trim().toLowerCase() === "none" &&
+              !/[zZ]\b/.test(dVal));
+          cutoutShapes.push(
+            buildCutoutShapeMarkupFromString(lowerTag, attrs, cutoutHaloWidth, isOpenStroke),
+          );
         }
 
         const tone = rawFill && !/url\s*\(/i.test(rawFill) ? classifyDipPenTone(rawFill) : undefined;
@@ -1101,6 +1146,10 @@ function sanitizeSvgMarkupStringFallback(
 
   if (monochromeInk && !alreadyInked) {
     const defsMarkup = buildDipPenDefsMarkup(maxDim, strokeScale, iconMode);
+    const cutoutMarkup =
+      applyCutout && cutoutShapes.length > 0
+        ? `<g data-cartographer-cutout="true">${cutoutShapes.join("")}</g>`
+        : "";
     const flicksMarkup =
       cornerFlicks.length > 0
         ? `<g data-cartographer-corner-flicks="true">${cornerFlicks
@@ -1112,7 +1161,8 @@ function sanitizeSvgMarkupStringFallback(
         : "";
     cleaned = cleaned.replace(
       /^<svg\b[^>]*>/i,
-      (openTag) => `${openTag}${defsMarkup}<g filter="url(#cartographer-dip-pen)">`,
+      (openTag) =>
+        `${openTag}${defsMarkup}${cutoutMarkup}<g filter="url(#cartographer-dip-pen)">`,
     );
     cleaned = cleaned.replace(/<\/svg>\s*$/i, `${flicksMarkup}</g></svg>`);
   }
@@ -1169,6 +1219,113 @@ function hasExplicitVisibleStroke(el: Element, inheritedStroke: string): boolean
   return true;
 }
 
+function cloneTreeAsWhiteSilhouette(
+  doc: Document,
+  source: Element,
+  intrinsicWidth: number,
+  intrinsicHeight: number,
+  haloWidth: string,
+): Element | null {
+  const tag = source.localName.toLowerCase();
+  if (
+    tag === "defs" ||
+    tag === "style" ||
+    tag === "title" ||
+    tag === "desc" ||
+    tag === "text" ||
+    tag === "tspan" ||
+    tag === "pattern" ||
+    tag === "clippath" ||
+    tag === "mask" ||
+    source.getAttribute("data-cartographer-corner-flicks") === "true" ||
+    source.getAttribute("data-cartographer-cutout") === "true"
+  ) {
+    return null;
+  }
+  if (isFullCanvasBackgroundRect(source, intrinsicWidth, intrinsicHeight)) {
+    return null;
+  }
+
+  const svgNs = "http://www.w3.org/2000/svg";
+  const cutoutRectAttr = source.getAttribute("data-cutout-rect");
+  if (cutoutRectAttr) {
+    const parts = cutoutRectAttr.split(",");
+    if (parts.length === 4) {
+      const rectEl = doc.createElementNS(svgNs, "rect");
+      rectEl.setAttribute("x", parts[0]!);
+      rectEl.setAttribute("y", parts[1]!);
+      rectEl.setAttribute("width", parts[2]!);
+      rectEl.setAttribute("height", parts[3]!);
+      rectEl.setAttribute("fill", "#ffffff");
+      rectEl.setAttribute("stroke", "#ffffff");
+      rectEl.setAttribute("stroke-width", haloWidth);
+      rectEl.setAttribute("stroke-linejoin", "round");
+      const transform = source.getAttribute("transform");
+      if (transform) {
+        rectEl.setAttribute("transform", transform);
+      }
+      return rectEl;
+    }
+  }
+  if (SHAPE_ELEMENTS.has(tag)) {
+    const clone = doc.createElementNS(svgNs, tag);
+    for (const attr of Array.from(source.attributes)) {
+      const lower = attr.name.toLowerCase();
+      if (
+        lower === "fill" ||
+        lower === "stroke" ||
+        lower === "stroke-width" ||
+        lower === "stroke-linecap" ||
+        lower === "stroke-linejoin" ||
+        lower === "stroke-opacity" ||
+        lower === "fill-opacity" ||
+        lower === "opacity" ||
+        lower === "style" ||
+        lower === "filter" ||
+        lower === "id"
+      ) {
+        continue;
+      }
+      clone.setAttribute(attr.name, attr.value);
+    }
+    const dVal = tag === "path" ? (source.getAttribute("d") ?? "") : "";
+    const isOpenStroke =
+      tag === "line" ||
+      tag === "polyline" ||
+      (tag === "path" &&
+        source.getAttribute("fill") === "none" &&
+        !/[zZ]\s*$/.test(dVal.trim()) &&
+        !/[zZ]/.test(dVal));
+    clone.setAttribute("fill", isOpenStroke ? "none" : "#ffffff");
+    clone.setAttribute("stroke", "#ffffff");
+    clone.setAttribute("stroke-width", haloWidth);
+    clone.setAttribute("stroke-linecap", "round");
+    clone.setAttribute("stroke-linejoin", "round");
+    return clone;
+  }
+
+  const groupClone = doc.createElementNS(svgNs, "g");
+  const transform = source.getAttribute("transform");
+  if (transform) {
+    groupClone.setAttribute("transform", transform);
+  }
+  let added = 0;
+  for (const child of Array.from(source.children)) {
+    const clonedChild = cloneTreeAsWhiteSilhouette(
+      doc,
+      child,
+      intrinsicWidth,
+      intrinsicHeight,
+      haloWidth,
+    );
+    if (clonedChild) {
+      groupClone.appendChild(clonedChild);
+      added += 1;
+    }
+  }
+  return added > 0 ? groupClone : null;
+}
+
 function sanitizeAndInkElementTree(
   doc: Document,
   root: Element,
@@ -1177,10 +1334,13 @@ function sanitizeAndInkElementTree(
   intrinsicHeight: number,
   strokeScale = 1,
   iconMode = false,
+  silhouetteCutout = false,
 ): void {
   const maxDim = Math.max(intrinsicWidth, intrinsicHeight, 1);
   const alreadyInked = Boolean(root.querySelector('defs[data-cartographer-ink-defs="true"]'));
   const applyInkPass = monochromeInk && !alreadyInked;
+  const applyCutout = silhouetteCutout && applyInkPass && !iconMode;
+  const cutoutHaloWidth = (maxDim * 0.03 * Math.max(0.85, Math.min(1.35, strokeScale))).toFixed(2);
   let shapeIndex = 0;
 
   interface WalkFrame {
@@ -1269,7 +1429,7 @@ function sanitizeAndInkElementTree(
         el.setAttribute("font-family", 'Georgia, "Times New Roman", serif');
       } else if (SHAPE_ELEMENTS.has(tag)) {
         if (isFullCanvasBackgroundRect(el, intrinsicWidth, intrinsicHeight)) {
-          el.setAttribute("fill", "#ffffff");
+          el.setAttribute("fill", applyCutout ? "none" : "#ffffff");
           el.setAttribute("stroke", "none");
         } else {
           // Slightly extend explicit <line> endpoints past corners for calligraphic overshoot.
@@ -1423,6 +1583,7 @@ function sanitizeAndInkElementTree(
       }
       const group = doc.createElementNS(svgNs, "g");
       group.setAttribute("data-cartographer-rect-ink", "true");
+      group.setAttribute("data-cutout-rect", `${item.x},${item.y},${item.w},${item.h}`);
       const transform = item.rect.getAttribute("transform");
       if (transform) {
         group.setAttribute("transform", transform);
@@ -1511,6 +1672,27 @@ function sanitizeAndInkElementTree(
       movedAny = true;
     }
     if (movedAny) {
+      if (applyCutout) {
+        const cutoutGroup = doc.createElementNS(svgNs, "g");
+        cutoutGroup.setAttribute("data-cartographer-cutout", "true");
+        let cutoutCount = 0;
+        for (const child of Array.from(inkGroup.children)) {
+          const cloned = cloneTreeAsWhiteSilhouette(
+            doc,
+            child,
+            intrinsicWidth,
+            intrinsicHeight,
+            cutoutHaloWidth,
+          );
+          if (cloned) {
+            cutoutGroup.appendChild(cloned);
+            cutoutCount += 1;
+          }
+        }
+        if (cutoutCount > 0) {
+          root.appendChild(cutoutGroup);
+        }
+      }
       root.appendChild(inkGroup);
     }
   }
@@ -1528,6 +1710,7 @@ export function sanitizeSvgMarkup(
   const strokeScale = options.strokeScale ?? 1;
   const tightSquareCrop = options.tightSquareCrop ?? false;
   const iconMode = options.iconMode ?? false;
+  const silhouetteCutout = options.silhouetteCutout ?? false;
 
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
     return sanitizeSvgMarkupStringFallback(
@@ -1536,6 +1719,7 @@ export function sanitizeSvgMarkup(
       strokeScale,
       tightSquareCrop,
       iconMode,
+      silhouetteCutout,
     );
   }
 
@@ -1561,6 +1745,7 @@ export function sanitizeSvgMarkup(
       strokeScale,
       tightSquareCrop,
       iconMode,
+      silhouetteCutout,
     );
   }
 
@@ -1579,6 +1764,7 @@ export function sanitizeSvgMarkup(
     intrinsicHeight,
     strokeScale,
     iconMode,
+    silhouetteCutout,
   );
 
   root.setAttribute("xmlns", "http://www.w3.org/2000/svg");

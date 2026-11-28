@@ -119,11 +119,16 @@ body {
   transform: translateY(0);
 }
 
-/* Mode-based custom hand-inked cursors (32x32 SVG data URLs with safe keyword fallbacks) */
+/* Mode-based custom hand-inked cursors (32x32 SVG data URLs with safe keyword fallbacks).
+ * Isolated multiply compositing group: front items paint a pure #ffffff silhouette cutout
+ * + subtle halo over behind-drawings using normal source-over, then the entire ink layer
+ * multiplies onto #parchment-canvas so cutouts vanish into the weathered vellum grain. */
 .parchment-art-layer {
   position: absolute;
   inset: 0;
   overflow: hidden;
+  mix-blend-mode: multiply;
+  isolation: isolate;
   pointer-events: auto;
   cursor: crosshair;
 }
@@ -151,7 +156,7 @@ body {
 
 .parchment-item {
   position: absolute;
-  mix-blend-mode: multiply;
+  mix-blend-mode: normal;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -352,35 +357,6 @@ body {
 
 .parchment-npc-badge[hidden] {
   display: none;
-}
-
-/* Brief fading ink outline on the frontmost overlapping object/NPC for immediate depth clarity */
-@keyframes parchment-overlap-outline-fade {
-  0% {
-    filter:
-      drop-shadow(1.2px 0 0 rgba(30, 17, 8, 0.85))
-      drop-shadow(-1.2px 0 0 rgba(30, 17, 8, 0.85))
-      drop-shadow(0 1.2px 0 rgba(30, 17, 8, 0.85))
-      drop-shadow(0 -1.2px 0 rgba(30, 17, 8, 0.85))
-      drop-shadow(0 0 6px rgba(48, 28, 13, 0.42));
-  }
-  35% {
-    filter:
-      drop-shadow(1px 0 0 rgba(30, 17, 8, 0.62))
-      drop-shadow(-1px 0 0 rgba(30, 17, 8, 0.62))
-      drop-shadow(0 1px 0 rgba(30, 17, 8, 0.62))
-      drop-shadow(0 -1px 0 rgba(30, 17, 8, 0.62))
-      drop-shadow(0 0 4px rgba(48, 28, 13, 0.25));
-  }
-  100% {
-    filter:
-      drop-shadow(0 0 0 rgba(30, 17, 8, 0))
-      drop-shadow(0 0 0 rgba(48, 28, 13, 0));
-  }
-}
-
-.parchment-item.is-overlap-front .parchment-item-img {
-  animation: parchment-overlap-outline-fade 820ms ease-out forwards;
 }
 
 .parchment-item-img {
@@ -1617,21 +1593,23 @@ body {
   white-space: nowrap;
 }
 
-/* Gamified Hand-Inked Ladder To-Do Loop Popover (opened via circular Loop button) */
-.parchment-npc-inspector {
-  position: absolute;
-  z-index: 22;
+/* Stationary Pinned Hand-Inked NPC Inspection Sheet (never chases moving NPCs, zero native scrollbars) */
+.parchment-npc-inspector,
+.parchment-npc-sheet {
+  position: fixed;
+  right: 18px;
+  top: 68px;
+  z-index: 18;
   pointer-events: auto;
-  width: min(352px, calc(100vw - 28px));
-  max-height: min(340px, calc(100vh - 110px));
-  overflow-y: auto;
+  width: min(312px, calc(100vw - 36px));
+  overflow: hidden;
   padding: 9px 11px;
-  border: 1px solid rgba(36, 22, 11, 0.58);
+  border: 1px solid rgba(36, 22, 11, 0.6);
   outline: 1px solid rgba(36, 22, 11, 0.16);
   outline-offset: -3px;
-  background: rgba(242, 231, 203, 0.97);
+  background: rgba(242, 231, 203, 0.96);
   color: #211308;
-  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.18);
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.18);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1647,25 +1625,43 @@ body {
 .parchment-ladder-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding-bottom: 5px;
   border-bottom: 1px solid rgba(36, 22, 11, 0.24);
-}
-
-.parchment-ladder-title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   min-width: 0;
 }
 
+.parchment-sheet-portrait {
+  display: block;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1.4px solid #24160b;
+  background: #efe3c6;
+  object-fit: cover;
+  object-position: 50% 14%;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.parchment-ladder-title-group {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .parchment-npc-trait-badge {
-  align-self: flex-start;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: #29461d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .parchment-npc-trait-badge[data-working="false"] {
@@ -1673,14 +1669,21 @@ body {
   font-style: italic;
 }
 
-.parchment-ladder-head-actions {
-  display: inline-flex;
+.parchment-sheet-controls {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
+  gap: 5px;
+  min-width: 0;
 }
 
+.parchment-sheet-controls[hidden] {
+  display: none;
+}
+
+.parchment-sheet-ctrl-btn,
 .parchment-ladder-mode-btn {
+  flex: 1;
+  min-width: 0;
   border: 1px solid rgba(36, 22, 11, 0.42);
   border-radius: 0;
   background: rgba(250, 243, 224, 0.72);
@@ -1688,36 +1691,47 @@ body {
   font-family: inherit;
   font-size: 10.5px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 2px 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
 
+.parchment-sheet-ctrl-btn:hover:not(:disabled),
 .parchment-ladder-mode-btn:hover:not(:disabled) {
   background: rgba(36, 22, 11, 0.12);
+}
+
+.parchment-sheet-ctrl-btn:disabled,
+.parchment-ladder-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .parchment-loop-ladder {
   position: relative;
   list-style: none;
-  margin: 2px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
+  overflow: hidden;
 }
 
 /* Hand-inked vertical spine linking the ladder rungs */
 .parchment-loop-ladder::before {
   content: "";
   position: absolute;
-  left: 11px;
-  top: 12px;
-  bottom: 12px;
+  left: 10px;
+  top: 11px;
+  bottom: 11px;
   width: 1.5px;
   background: repeating-linear-gradient(
     to bottom,
-    rgba(36, 22, 11, 0.5) 0 5px,
-    rgba(36, 22, 11, 0.14) 5px 8px
+    rgba(36, 22, 11, 0.5) 0 4px,
+    rgba(36, 22, 11, 0.14) 4px 7px
   );
   pointer-events: none;
 }
@@ -1726,9 +1740,11 @@ body {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 4px 5px 4px 2px;
+  gap: 4px;
+  padding: 3px 4px 3px 2px;
   border-bottom: 1px dotted rgba(36, 22, 11, 0.22);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .parchment-ladder-rung:last-child {
@@ -1736,31 +1752,31 @@ body {
 }
 
 .parchment-ladder-rung[data-state="active"] {
-  background: rgba(36, 22, 11, 0.075);
+  background: rgba(36, 22, 11, 0.08);
 }
 
 .parchment-rung-row {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .parchment-rung-marker {
   position: relative;
   z-index: 1;
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   border: 1.4px solid #24160b;
   background: #f3e7c9;
   color: #24160b;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-top: 1px;
 }
 
 .parchment-ladder-rung[data-state="active"] .parchment-rung-marker {
@@ -1780,37 +1796,48 @@ body {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  overflow: hidden;
 }
 
 .parchment-rung-top {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: 4px;
-  font-size: 11px;
+  min-width: 0;
+  font-size: 10.5px;
+  overflow: hidden;
 }
 
 .parchment-rung-action {
+  flex: 0 0 auto;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  font-size: 9.8px;
+  font-size: 9.2px;
   color: #24160b;
-  padding: 0 4px;
+  padding: 0 3px;
   border: 1px solid rgba(36, 22, 11, 0.34);
   background: rgba(250, 243, 224, 0.72);
 }
 
 .parchment-rung-target {
+  flex: 1;
+  min-width: 0;
   font-weight: 700;
   color: #2b180a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .parchment-rung-summary {
-  font-size: 11px;
+  font-size: 10.5px;
   font-style: italic;
   color: #4d331b;
-  line-height: 1.3;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .parchment-rung-actions {
@@ -1821,14 +1848,14 @@ body {
 }
 
 .parchment-rung-btn {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 1px solid rgba(36, 22, 11, 0.34);
   border-radius: 50%;
   background: rgba(250, 243, 224, 0.8);
   color: #211308;
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
@@ -1852,26 +1879,71 @@ body {
   cursor: default;
 }
 
+/* Step Pagination Bar (replaces browser scrollbars when a loop has > 4 steps) */
+.parchment-ladder-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0;
+  border-top: 1px dotted rgba(36, 22, 11, 0.25);
+  font-size: 10.5px;
+  font-style: italic;
+  color: #4d331b;
+}
+
+.parchment-ladder-pager[hidden] {
+  display: none;
+}
+
+.parchment-pager-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(36, 22, 11, 0.42);
+  border-radius: 0;
+  background: rgba(250, 243, 224, 0.78);
+  color: #211308;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.parchment-pager-btn:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.14);
+}
+
+.parchment-pager-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 /* Inline Per-Step Editor (structured prebuilt choices + freeform inline text) */
 .parchment-step-editor {
-  margin-left: 24px;
-  padding: 6px 7px;
+  margin-left: 20px;
+  padding: 5px 6px;
   border: 1px solid rgba(36, 22, 11, 0.42);
-  background: rgba(250, 244, 227, 0.9);
+  background: rgba(250, 244, 227, 0.92);
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .parchment-step-pick-row {
   display: grid;
-  grid-template-columns: 0.9fr 1.1fr;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: 5px;
+  min-width: 0;
 }
 
 .parchment-step-select,
 .parchment-step-text-input {
   min-width: 0;
+  max-width: 100%;
   width: 100%;
   padding: 3px 5px;
   border: 1px solid rgba(36, 22, 11, 0.38);
@@ -1896,6 +1968,8 @@ body {
 
 .parchment-ladder-add-host {
   padding-top: 2px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .parchment-ladder-add-btn {
@@ -1953,15 +2027,21 @@ body {
   font-size: 11.5px;
   font-weight: 700;
   color: #211308;
-  line-height: 1.3;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .parchment-npc-step-detail {
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-style: italic;
   color: #4d331b;
-  line-height: 1.3;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .parchment-npc-reactions[hidden] {
@@ -2093,7 +2173,9 @@ body {
   z-index: 20;
   width: min(440px, calc(100vw - 32px));
   max-height: calc(100vh - 96px);
+  overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: none;
   padding: 12px 14px;
   border-radius: 0;
   border: 1px solid rgba(36, 22, 11, 0.58);
@@ -2107,6 +2189,10 @@ body {
   gap: 10px;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.dev-panel::-webkit-scrollbar {
+  display: none;
 }
 
 .dev-panel[hidden] {
@@ -2376,10 +2462,18 @@ body {
   margin: 4px 0 0;
   padding: 7px;
   max-height: 180px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  white-space: pre-wrap;
+  word-break: break-word;
   border-radius: 0;
   border: 1px solid rgba(36, 22, 11, 0.22);
   background: rgba(36, 22, 11, 0.05);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 11px;
+}
+
+.dev-json-pre::-webkit-scrollbar {
+  display: none;
 }
