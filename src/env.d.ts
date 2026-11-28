@@ -1,6 +1,8 @@
 import type {
   ApiResult,
   ApiStatusResult,
+  CategorizeBlueprintRequest,
+  CategorizeBlueprintResult,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
   DraftNpcRequest,
@@ -34,6 +36,9 @@ export interface CartographerApiBridge {
   normalizeNpcStep(
     request: NormalizeNpcStepRequest,
   ): Promise<ApiResult<NormalizeNpcStepResult>>;
+  categorizeBlueprint(
+    request: CategorizeBlueprintRequest,
+  ): Promise<ApiResult<CategorizeBlueprintResult>>;
 }
 
 declare global {

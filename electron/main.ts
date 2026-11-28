@@ -5,6 +5,7 @@ import { CartographerApiService } from "./api/apiService.js";
 import { loadServerConfig } from "./api/env.js";
 import { startApiHttpServer, type ApiHttpServerHandle } from "./api/httpServer.js";
 import type {
+  CategorizeBlueprintRequest,
   CompileNpcLoopRequest,
   DraftNpcRequest,
   EspressoDrawRequest,
@@ -144,14 +145,27 @@ function registerIpcHandlers(service: CartographerApiService): void {
     if (typeof body["existingLandmarks"] === "string") {
       request.existingLandmarks = body["existingLandmarks"];
     }
+    if (Array.isArray(body["existingCategories"])) {
+      const cats = body["existingCategories"]
+        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+        .map((c) => c.trim())
+        .slice(0, 24);
+      if (cats.length > 0) {
+        request.existingCategories = cats;
+      }
+    }
     return service.evaluateStructure(request);
   });
 
   ipcMain.handle("api:draft-npc", (_event, rawRequest: unknown) => {
     const body = isRecord(rawRequest) ? rawRequest : {};
-    const request: DraftNpcRequest = {
-      prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
-    };
+    const request: DraftNpcRequest = {};
+    if (typeof body["prompt"] === "string") {
+      request.prompt = body["prompt"];
+    }
+    if (typeof body["referenceImage"] === "string" && body["referenceImage"].trim()) {
+      request.referenceImage = body["referenceImage"];
+    }
     const rawScale = body["scale"];
     if (
       rawScale === "town" ||
@@ -164,7 +178,52 @@ function registerIpcHandlers(service: CartographerApiService): void {
     if (typeof body["mapContext"] === "string") {
       request.mapContext = body["mapContext"];
     }
+    if (Array.isArray(body["existingCategories"])) {
+      const cats = body["existingCategories"]
+        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+        .map((c) => c.trim())
+        .slice(0, 24);
+      if (cats.length > 0) {
+        request.existingCategories = cats;
+      }
+    }
     return service.draftNpc(request);
+  });
+
+  ipcMain.handle("api:categorize-blueprint", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const request: CategorizeBlueprintRequest = {
+      kind: body["kind"] === "npc" ? "npc" : "structure",
+      label: typeof body["label"] === "string" ? body["label"] : "",
+    };
+    if (typeof body["subject"] === "string") {
+      request.subject = body["subject"];
+    }
+    if (typeof body["npcRole"] === "string") {
+      request.npcRole = body["npcRole"];
+    }
+    if (typeof body["summary"] === "string") {
+      request.summary = body["summary"];
+    }
+    const rawScale = body["scale"];
+    if (
+      rawScale === "town" ||
+      rawScale === "district" ||
+      rawScale === "region" ||
+      rawScale === "continent"
+    ) {
+      request.scale = rawScale;
+    }
+    if (Array.isArray(body["existingCategories"])) {
+      const cats = body["existingCategories"]
+        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+        .map((c) => c.trim())
+        .slice(0, 24);
+      if (cats.length > 0) {
+        request.existingCategories = cats;
+      }
+    }
+    return service.categorizeBlueprint(request);
   });
 
   ipcMain.handle("api:normalize-npc-step", (_event, rawRequest: unknown) => {

@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { CartographerApiService } from "./apiService.js";
 import type {
   ApiErrorPayload,
+  CategorizeBlueprintRequest,
   CompileNpcLoopRequest,
   DraftNpcRequest,
   DrawingKind,
@@ -190,6 +191,17 @@ function parseMapScale(
   return "town";
 }
 
+function parseStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const items = value
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .map((entry) => entry.trim())
+    .slice(0, 24);
+  return items.length > 0 ? items : undefined;
+}
+
 function parseEvaluateStructureRequest(
   body: Record<string, unknown>,
 ): EvaluateStructureRequest {
@@ -216,18 +228,56 @@ function parseEvaluateStructureRequest(
   if (typeof body["existingLandmarks"] === "string") {
     req.existingLandmarks = body["existingLandmarks"];
   }
+  const existingCategories = parseStringArray(body["existingCategories"]);
+  if (existingCategories) {
+    req.existingCategories = existingCategories;
+  }
   return req;
 }
 
 function parseDraftNpcRequest(body: Record<string, unknown>): DraftNpcRequest {
-  const req: DraftNpcRequest = {
-    prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
-  };
+  const req: DraftNpcRequest = {};
+  if (typeof body["prompt"] === "string") {
+    req.prompt = body["prompt"];
+  }
+  if (typeof body["referenceImage"] === "string" && body["referenceImage"].trim()) {
+    req.referenceImage = body["referenceImage"];
+  }
   if (body["scale"] !== undefined) {
     req.scale = parseMapScale(body["scale"]);
   }
   if (typeof body["mapContext"] === "string") {
     req.mapContext = body["mapContext"];
+  }
+  const existingCategories = parseStringArray(body["existingCategories"]);
+  if (existingCategories) {
+    req.existingCategories = existingCategories;
+  }
+  return req;
+}
+
+function parseCategorizeBlueprintRequest(
+  body: Record<string, unknown>,
+): CategorizeBlueprintRequest {
+  const req: CategorizeBlueprintRequest = {
+    kind: body["kind"] === "npc" ? "npc" : "structure",
+    label: typeof body["label"] === "string" ? body["label"] : "",
+  };
+  if (typeof body["subject"] === "string") {
+    req.subject = body["subject"];
+  }
+  if (typeof body["npcRole"] === "string") {
+    req.npcRole = body["npcRole"];
+  }
+  if (typeof body["summary"] === "string") {
+    req.summary = body["summary"];
+  }
+  if (body["scale"] !== undefined) {
+    req.scale = parseMapScale(body["scale"]);
+  }
+  const existingCategories = parseStringArray(body["existingCategories"]);
+  if (existingCategories) {
+    req.existingCategories = existingCategories;
   }
   return req;
 }
@@ -472,6 +522,33 @@ async function handleRequest(
           provider: "server",
           retryable: false,
           message: "Failed to handle NPC step normalization request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/categorize-blueprint") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.categorizeBlueprint(
+        parseCategorizeBlueprintRequest(body),
+      );
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle blueprint categorization request.",
         });
       }
     }

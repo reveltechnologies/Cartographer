@@ -124,6 +124,7 @@ export interface StructureEconomySpec {
   concealsInside: boolean;
   summary: string;
   category?: RegionCreationCategory;
+  catalogCategory?: string;
   inferredSubject?: string;
   drawingPrompt?: string;
 }
@@ -137,6 +138,7 @@ export interface EvaluateStructureRequest {
   widthPx?: number;
   heightPx?: number;
   existingLandmarks?: string;
+  existingCategories?: string[];
 }
 
 export interface EvaluateStructureResult {
@@ -146,9 +148,11 @@ export interface EvaluateStructureResult {
 }
 
 export interface DraftNpcRequest {
-  prompt: string;
+  prompt?: string;
+  referenceImage?: string;
   scale?: "town" | "district" | "region" | "continent";
   mapContext?: string;
+  existingCategories?: string[];
 }
 
 export interface DraftedNpcSpec {
@@ -159,6 +163,7 @@ export interface DraftedNpcSpec {
   housingCost: number;
   canWork: boolean;
   grantsWorkYield: boolean;
+  catalogCategory?: string;
   loop: CompiledNpcLoop;
 }
 
@@ -166,6 +171,23 @@ export interface DraftNpcResult {
   draft: DraftedNpcSpec;
   model: string;
   draftedAt: string;
+}
+
+export interface CategorizeBlueprintRequest {
+  kind: "structure" | "npc";
+  label: string;
+  subject?: string;
+  npcRole?: string;
+  summary?: string;
+  scale?: "town" | "district" | "region" | "continent";
+  existingCategories?: string[];
+}
+
+export interface CategorizeBlueprintResult {
+  category: string;
+  source: "gemini" | "fallback";
+  model: string;
+  categorizedAt: string;
 }
 
 export interface NormalizeNpcStepRequest {

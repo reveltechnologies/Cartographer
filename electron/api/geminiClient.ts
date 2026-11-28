@@ -6,6 +6,8 @@ import {
 import { validateReferenceImageDataUrl } from "./espressoClient.js";
 import {
   ApiServiceError,
+  type CategorizeBlueprintRequest,
+  type CategorizeBlueprintResult,
   type CompiledNpcLoop,
   type CompileNpcLoopRequest,
   type CompileNpcLoopResult,
@@ -167,6 +169,7 @@ const STRUCTURE_EVALUATION_SCHEMA = {
       type: "STRING",
       enum: ["nature", "structure", "landmark", "creative"],
     },
+    catalogCategory: { type: "STRING" },
     concealsInside: { type: "BOOLEAN" },
     summary: { type: "STRING" },
     inferredSubject: { type: "STRING" },
@@ -178,6 +181,7 @@ const STRUCTURE_EVALUATION_SCHEMA = {
     "visitYield",
     "sizeCategory",
     "category",
+    "catalogCategory",
     "concealsInside",
     "summary",
     "inferredSubject",
@@ -197,6 +201,7 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "- NEVER force a house, building, roof, walls, or chimney onto a natural, landmark, or creative request or rough sketch!",
   "- Faithfully honor rough, playful, or imaginative sketches and prompts (e.g., if the player asks for or sketches a giant magical tree with hanging lights, classify as 'nature', keep it purely a giant tree with hanging lights/lanterns on its branches, and NEVER turn it into a cottage or house).",
   "- category: choose exactly one of 'nature', 'structure', 'landmark', or 'creative'.",
+  "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name fitting this creation (e.g., 'Housing', 'Workshops', 'Nature', 'Landmarks', 'Markets', 'Fortifications', 'Civic', 'Wonders', 'Maps'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
   "- inferredSubject: concise 1-4 word display title faithfully naming the creation (e.g., 'Giant Lantern Tree', 'Ancient Oak', 'Tavern', 'Stone Well', 'Glowing Portal').",
   "- drawingPrompt: concise, vivid 6-28 word visual description for the vector ink illustrator that faithfully depicts the player's exact subject and visual details without style buzzwords. For 'structure', describe the physical building exterior (roof, walls, doorway, workshop details) with no people. For 'nature', 'landmark', or 'creative', describe ONLY that exact natural feature, prop, or imaginative object with NO houses, NO generic buildings, and NO people.",
   "Economy guidelines:",
@@ -228,6 +233,7 @@ const NPC_DRAFT_SCHEMA = {
     housingCost: { type: "INTEGER" },
     canWork: { type: "BOOLEAN" },
     grantsWorkYield: { type: "BOOLEAN" },
+    catalogCategory: { type: "STRING" },
     summary: { type: "STRING" },
     loopMode: {
       type: "STRING",
@@ -249,6 +255,7 @@ const NPC_DRAFT_SCHEMA = {
     "housingCost",
     "canWork",
     "grantsWorkYield",
+    "catalogCategory",
     "summary",
     "loopMode",
     "tickScale",
@@ -260,10 +267,12 @@ const NPC_DRAFT_SCHEMA = {
 
 const NPC_DRAFT_SYSTEM_INSTRUCTION = [
   "You are the NPC designer & economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
-  "Given a player's short NPC request (e.g. 'tavern keeper', 'grumpy blacksmith', 'joker', 'traveling bard') and the town's drawn landmarks, design the NPC, appraise their recruitment cost, and compile a coherent 2-5 step behavior loop.",
+  "Inspect the player's text request and/or attached hand-drawn character sketch along with the town's drawn landmarks, then design the NPC, appraise their recruitment cost, and compile a coherent 2-5 step behavior loop.",
   "Rules:",
+  "- If a hand-drawn reference sketch is attached, faithfully honor the sketched character's attire, props, silhouette, and vibe (e.g. a jester hat -> playful non-working jester; hammer/apron -> blacksmith; cloak/staff -> traveler; lantern/halberd -> guard).",
   "- npcName: short evocative medieval first name (or keep the name if the player gave one).",
   "- role: concise 1-3 word role title.",
+  "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name for this NPC (e.g., 'Townsfolk', 'Artisans', 'Guards', 'Entertainers', 'Travelers', 'Scholars', 'NPCs'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
   "- appearance & drawingPromptSuggestion: short concrete visual description of a single medieval character suitable for dip-pen black ink illustration.",
   "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, street singer, idle wanderer, pet) who wander, sing, joke, or entertain with NO economic resource generation. Set BOTH to true for productive workers/tradesfolk/guards.",
   "- cost: balanced recruitment cost (playful/non-working villager: ink 5-8, coins 6-12, supplies 0; typical working villager: ink 6-10, coins 10-18, supplies 0-4; skilled artisan/guard/alchemist/knight: ink 10-16, coins 18-32, supplies 2-10).",
@@ -285,6 +294,83 @@ const NORMALIZE_NPC_STEP_INSTRUCTION = [
   "- durationTicks: positive integer between 3 and 16.",
   "- Return ONLY valid JSON matching the requested step schema.",
 ].join("\n");
+
+const BLUEPRINT_CATEGORY_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    category: { type: "STRING" },
+  },
+  required: ["category"],
+};
+
+const CATEGORIZE_BLUEPRINT_INSTRUCTION = [
+  "You are the blueprint catalog archivist for Cartographer, a living hand-drawn medieval parchment map game.",
+  "Assign ONE concise, natural 1-2 word Title Case shelf category for a remembered structure, landmark, natural creation, or NPC (e.g., 'Housing', 'Workshops', 'Nature', 'Landmarks', 'Markets', 'Fortifications', 'Civic', 'Wonders', 'Maps', 'Townsfolk', 'Artisans', 'Guards', 'Entertainers').",
+  "Rules:",
+  "- Reuse an existing category from Existing Catalog Categories whenever it fits cleanly so the player's catalog stays cohesive.",
+  "- Invent a natural new 1-2 word category when none of the existing ones fit.",
+  "- Never use generic labels like 'Misc' or 'General'; return 'Other' only if genuinely ambiguous.",
+  "- Return ONLY valid JSON matching the requested schema.",
+].join("\n");
+
+const GENERIC_CATALOG_CATEGORIES = new Set([
+  "",
+  "other",
+  "others",
+  "unknown",
+  "none",
+  "n/a",
+  "na",
+  "null",
+  "undefined",
+  "misc",
+  "miscellaneous",
+  "general",
+  "default",
+  "uncategorized",
+  "all",
+  "favorites",
+  "favourite",
+  "favourites",
+]);
+
+function normalizeCatalogCategoryLabel(
+  raw: unknown,
+  existingCategories: ReadonlyArray<string> = [],
+): string | undefined {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const stripped = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[^A-Za-z0-9&\-\s/]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped || GENERIC_CATALOG_CATEGORIES.has(stripped.toLowerCase())) {
+    return undefined;
+  }
+  const words = stripped.split(" ").filter(Boolean).slice(0, 2);
+  if (words.length === 0) {
+    return undefined;
+  }
+  const formatted = words
+    .map((word) => {
+      if (word.toUpperCase() === "NPC" || word.toUpperCase() === "NPCS") {
+        return word.toUpperCase() === "NPCS" ? "NPCs" : "NPC";
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(" ")
+    .slice(0, 24)
+    .trim();
+  if (!formatted || GENERIC_CATALOG_CATEGORIES.has(formatted.toLowerCase())) {
+    return undefined;
+  }
+  const matched = existingCategories.find(
+    (entry) => entry.toLowerCase() === formatted.toLowerCase(),
+  );
+  return matched ?? formatted;
+}
 
 export interface GeminiClientOptions {
   apiKey: string;
@@ -564,6 +650,7 @@ function validateStructureEvaluation(
   raw: unknown,
   fallbackSize: StructureSizeCategory,
   subject: string,
+  existingCategories: ReadonlyArray<string> = [],
 ): StructureEconomySpec {
   if (!isRecord(raw)) {
     throw new ApiServiceError({
@@ -640,6 +727,11 @@ function validateStructureEvaluation(
   if (category !== undefined) {
     spec.category = category;
   }
+  const catalogCategory = normalizeCatalogCategoryLabel(
+    raw["catalogCategory"],
+    existingCategories,
+  );
+  spec.catalogCategory = catalogCategory ?? "Other";
   if (inferredSubject !== undefined) {
     spec.inferredSubject = inferredSubject;
   }
@@ -652,6 +744,7 @@ function validateStructureEvaluation(
 function validateDraftedNpc(
   raw: unknown,
   fallbackPrompt: string,
+  existingCategories: ReadonlyArray<string> = [],
 ): DraftedNpcSpec {
   if (!isRecord(raw)) {
     throw new ApiServiceError({
@@ -697,6 +790,10 @@ function validateDraftedNpc(
   loop.canWork = canWork;
   loop.grantsWorkYield = grantsWorkYield;
 
+  const catalogCategory =
+    normalizeCatalogCategoryLabel(raw["catalogCategory"], existingCategories) ??
+    "Other";
+
   return {
     npcName: loop.npcName,
     role: loop.role,
@@ -705,6 +802,7 @@ function validateDraftedNpc(
     housingCost,
     canWork,
     grantsWorkYield,
+    catalogCategory,
     loop,
   };
 }
@@ -940,6 +1038,10 @@ export class GeminiNpcCompiler {
         ? `${Math.round(request.widthPx)}x${Math.round(request.heightPx)}px`
         : "standard";
 
+    const existingCategories = Array.isArray(request.existingCategories)
+      ? request.existingCategories.filter((c): c is string => typeof c === "string" && c.trim().length > 0).slice(0, 24)
+      : [];
+
     const lines = [
       `Player Request Text: ${subject || "(none — interpret faithfully from the attached hand-drawn reference sketch)"}`,
       ...(validatedImage
@@ -950,6 +1052,9 @@ export class GeminiNpcCompiler {
       `Drawn Footprint: ${dims} (${areaPercent}% of parchment sheet -> ${sizeCategory} footprint)`,
       ...(request.existingLandmarks?.trim()
         ? [`Existing Map Context: ${request.existingLandmarks.trim()}`]
+        : []),
+      ...(existingCategories.length > 0
+        ? [`Existing Catalog Categories: ${existingCategories.join(", ")}`]
         : []),
     ];
 
@@ -963,7 +1068,12 @@ export class GeminiNpcCompiler {
         : undefined,
     );
 
-    const evaluation = validateStructureEvaluation(parsedJson, sizeCategory, subject);
+    const evaluation = validateStructureEvaluation(
+      parsedJson,
+      sizeCategory,
+      subject,
+      existingCategories,
+    );
     return {
       evaluation,
       model: this.model,
@@ -973,14 +1083,20 @@ export class GeminiNpcCompiler {
 
   async draftNpc(request: DraftNpcRequest): Promise<DraftNpcResult> {
     const prompt = typeof request.prompt === "string" ? request.prompt.trim() : "";
-    if (!prompt) {
+    const rawReferenceImage =
+      typeof request.referenceImage === "string" ? request.referenceImage.trim() : "";
+    const validatedImage = rawReferenceImage
+      ? validateReferenceImageDataUrl(rawReferenceImage, "gemini")
+      : undefined;
+
+    if (!prompt && !validatedImage) {
       throw new ApiServiceError({
         status: 400,
         code: "invalid_request",
         param: "prompt",
         provider: "gemini",
         retryable: false,
-        message: "NPC request prompt must be a non-empty string.",
+        message: "Provide an NPC request prompt or a reference sketch image.",
       });
     }
     if (prompt.length > 1_000) {
@@ -995,12 +1111,23 @@ export class GeminiNpcCompiler {
     }
 
     const scale = request.scale ?? "town";
+    const existingCategories = Array.isArray(request.existingCategories)
+      ? request.existingCategories.filter((c): c is string => typeof c === "string" && c.trim().length > 0).slice(0, 24)
+      : [];
     const lines = [
-      `Player NPC Request: ${prompt}`,
+      `Player NPC Request: ${prompt || "(none — interpret faithfully from the attached hand-drawn character sketch)"}`,
+      ...(validatedImage
+        ? [
+            "Reference Sketch: Attached inline. Faithfully identify the sketched medieval character's role, props, costume, and personality.",
+          ]
+        : []),
       `Map Scale: ${scale}`,
       ...(request.mapContext?.trim()
         ? [`Map Landmarks / Context: ${request.mapContext.trim()}`]
         : ["Map Landmarks / Context: Small medieval settlement square"]),
+      ...(existingCategories.length > 0
+        ? [`Existing Catalog Categories: ${existingCategories.join(", ")}`]
+        : []),
     ];
 
     const parsedJson = await this.generateStructuredJson(
@@ -1008,9 +1135,16 @@ export class GeminiNpcCompiler {
       lines.join("\n"),
       NPC_DRAFT_SCHEMA,
       "drafting NPC spec and behavior loop",
+      validatedImage
+        ? { mimeType: validatedImage.mimeType, data: validatedImage.base64Data }
+        : undefined,
     );
 
-    const draft = validateDraftedNpc(parsedJson, prompt);
+    const draft = validateDraftedNpc(
+      parsedJson,
+      prompt || "sketched townsfolk",
+      existingCategories,
+    );
     return {
       draft,
       model: this.model,
@@ -1091,6 +1225,76 @@ export class GeminiNpcCompiler {
       step: normalized,
       model: this.model,
       normalizedAt: new Date().toISOString(),
+    };
+  }
+
+  async categorizeBlueprint(
+    request: CategorizeBlueprintRequest,
+  ): Promise<CategorizeBlueprintResult> {
+    const label = typeof request.label === "string" ? request.label.trim() : "";
+    const subject = typeof request.subject === "string" ? request.subject.trim() : "";
+    if (!label && !subject) {
+      return {
+        category: "Other",
+        source: "fallback",
+        model: this.model,
+        categorizedAt: new Date().toISOString(),
+      };
+    }
+
+    const existingCategories = Array.isArray(request.existingCategories)
+      ? request.existingCategories
+          .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          .slice(0, 24)
+      : [];
+
+    if (!this.isConfigured()) {
+      return {
+        category: "Other",
+        source: "fallback",
+        model: this.model,
+        categorizedAt: new Date().toISOString(),
+      };
+    }
+
+    const lines = [
+      `Item Kind: ${request.kind === "npc" ? "NPC" : "Structure / Creation"}`,
+      `Name: ${label || subject}`,
+      ...(subject && subject !== label ? [`Subject: ${subject}`] : []),
+      ...(request.npcRole?.trim() ? [`NPC Role: ${request.npcRole.trim()}`] : []),
+      ...(request.summary?.trim() ? [`Summary: ${request.summary.trim()}`] : []),
+      ...(request.scale ? [`Scale: ${request.scale}`] : []),
+      ...(existingCategories.length > 0
+        ? [`Existing Catalog Categories: ${existingCategories.join(", ")}`]
+        : []),
+    ];
+
+    try {
+      const parsedJson = await this.generateStructuredJson(
+        CATEGORIZE_BLUEPRINT_INSTRUCTION,
+        lines.join("\n"),
+        BLUEPRINT_CATEGORY_SCHEMA,
+        "categorizing blueprint for catalog",
+      );
+      const rawCat = isRecord(parsedJson) ? parsedJson["category"] : undefined;
+      const normalized = normalizeCatalogCategoryLabel(rawCat, existingCategories);
+      if (normalized) {
+        return {
+          category: normalized,
+          source: "gemini",
+          model: this.model,
+          categorizedAt: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fall back cleanly to "Other" whenever classification fails or times out.
+    }
+
+    return {
+      category: "Other",
+      source: "fallback",
+      model: this.model,
+      categorizedAt: new Date().toISOString(),
     };
   }
 

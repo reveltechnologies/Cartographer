@@ -2,6 +2,8 @@ import type {
   ApiErrorPayload,
   ApiResult,
   ApiStatusResult,
+  CategorizeBlueprintRequest,
+  CategorizeBlueprintResult,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
   DraftNpcRequest,
@@ -174,6 +176,18 @@ export function normalizeNpcStep(
     return window.cartographerApi.normalizeNpcStep(request);
   }
   return fetchApiJson<NormalizeNpcStepResult>("/api/gemini/normalize-npc-step", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function categorizeBlueprint(
+  request: CategorizeBlueprintRequest,
+): Promise<ApiResult<CategorizeBlueprintResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.categorizeBlueprint(request);
+  }
+  return fetchApiJson<CategorizeBlueprintResult>("/api/gemini/categorize-blueprint", {
     method: "POST",
     body: JSON.stringify(request),
   });

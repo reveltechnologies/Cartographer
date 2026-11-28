@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type {
   ApiResult,
   ApiStatusResult,
+  CategorizeBlueprintRequest,
+  CategorizeBlueprintResult,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
   DraftNpcRequest,
@@ -67,5 +69,11 @@ contextBridge.exposeInMainWorld("cartographerApi", {
     request: NormalizeNpcStepRequest,
   ): Promise<ApiResult<NormalizeNpcStepResult>> {
     return ipcRenderer.invoke("api:normalize-npc-step", request);
+  },
+
+  categorizeBlueprint(
+    request: CategorizeBlueprintRequest,
+  ): Promise<ApiResult<CategorizeBlueprintResult>> {
+    return ipcRenderer.invoke("api:categorize-blueprint", request);
   },
 });

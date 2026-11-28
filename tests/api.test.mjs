@@ -793,8 +793,131 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     assert.match(evalRes.evaluation.drawingPrompt ?? "", /glowing lanterns/i);
     assert.equal(evalRes.evaluation.housingSlots, 0);
     assert.equal(evalRes.evaluation.concealsInside, false);
+    assert.equal(evalRes.evaluation.catalogCategory, "Other");
     const geminiParts = capturedGeminiBody.contents[0].parts;
     assert.equal(geminiParts[0].inlineData.mimeType, "image/png");
     assert.ok(geminiParts[0].inlineData.data.length > 10);
+
+    // Gemini categorizeBlueprint returns dynamic shelf category when online and falls back to "Other" on failure
+    const catOkCompiler = new GeminiNpcCompiler({
+      apiKey: "gemini-cat-secret",
+      model: "gemini-3.8-flash",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: JSON.stringify({ category: "Workshops" }) }],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const catOk = await catOkCompiler.categorizeBlueprint({
+      kind: "structure",
+      label: "Blacksmith",
+      subject: "blacksmith",
+      existingCategories: ["Housing"],
+    });
+    assert.equal(catOk.category, "Workshops");
+    assert.equal(catOk.source, "gemini");
+
+    const catFailCompiler = new GeminiNpcCompiler({
+      apiKey: "gemini-cat-secret",
+      model: "gemini-3.8-flash",
+      fetchImpl: async () => new Response("error", { status: 503 }),
+    });
+    const catFail = await catFailCompiler.categorizeBlueprint({
+      kind: "structure",
+      label: "Mysterious Obelisk",
+    });
+    assert.equal(catFail.category, "Other");
+    assert.equal(catFail.source, "fallback");
+
+    // Gemini draftNpc supports sketch-only & sketch+text via inlineData, validates missing/bad input, and forwards over HTTP
+    let capturedNpcDraftBody;
+    const npcSketchCompiler = new GeminiNpcCompiler({
+      apiKey: "gemini-npc-sketch-secret",
+      model: "gemini-3.8-flash",
+      fetchImpl: async (_url, init) => {
+        capturedNpcDraftBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        npcName: "Bramble",
+                        role: "lantern watchman",
+                        appearance: "medieval lantern watchman in a broad cloak holding a brass lamp",
+                        cost: { ink: 8, coins: 14, supplies: 2 },
+                        housingCost: 1,
+                        canWork: true,
+                        grantsWorkYield: true,
+                        catalogCategory: "Guards",
+                        summary: "Patrols lantern posts and checks the town gate.",
+                        loopMode: "repeat",
+                        tickScale: "game_minutes",
+                        steps: [
+                          {
+                            id: "s1",
+                            order: 1,
+                            action: "patrol",
+                            target: "Town Gate",
+                            summary: "Check gate lanterns",
+                            durationTicks: 8,
+                            entersInterior: false,
+                          },
+                          {
+                            id: "s2",
+                            order: 2,
+                            action: "interact",
+                            target: "Tavern",
+                            summary: "Warm hands inside",
+                            durationTicks: 6,
+                            entersInterior: true,
+                          },
+                        ],
+                        reactions: [
+                          { trigger: "nightfall", response: "Raise lantern high", priority: "normal" },
+                        ],
+                        drawingPromptSuggestion: "medieval watchman carrying a brass lantern",
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    const sketchOnlyNpc = await npcSketchCompiler.draftNpc({
+      referenceImage: samplePngA,
+      scale: "town",
+      mapContext: "Tavern, Town Gate",
+      existingCategories: ["Guards"],
+    });
+    assert.equal(sketchOnlyNpc.draft.npcName, "Bramble");
+    assert.equal(sketchOnlyNpc.draft.catalogCategory, "Guards");
+    assert.equal(sketchOnlyNpc.draft.housingCost, 1);
+    assert.equal(sketchOnlyNpc.draft.canWork, true);
+    assert.equal(capturedNpcDraftBody.contents[0].parts[0].inlineData.mimeType, "image/png");
+
+    await assert.rejects(
+      () => npcSketchCompiler.draftNpc({}),
+      (err) => err instanceof ApiServiceError && err.status === 400 && err.code === "invalid_request",
+    );
+    await assert.rejects(
+      () => npcSketchCompiler.draftNpc({ referenceImage: "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }),
+      (err) => err instanceof ApiServiceError && err.status === 400 && err.param === "referenceImage",
+    );
   });
 });

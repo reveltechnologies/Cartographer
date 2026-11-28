@@ -802,29 +802,6 @@ body {
   color: rgba(54, 34, 17, 0.84);
 }
 
-/* Floating Ruled-Vellum NPC Creator Slip */
-.parchment-npc-creator {
-  pointer-events: auto;
-  width: min(350px, calc(100vw - 28px));
-  padding: 10px 12px;
-  border-radius: 0;
-  border: 1px solid rgba(36, 22, 11, 0.58);
-  outline: 1px solid rgba(36, 22, 11, 0.16);
-  outline-offset: -3px;
-  background: #efe3c6;
-  color: #22140a;
-  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.16);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.parchment-npc-creator[hidden] {
-  display: none;
-}
-
 .parchment-npc-textarea {
   width: 100%;
   resize: vertical;
@@ -2235,6 +2212,389 @@ body {
 
 .parchment-npc-compile-form[hidden] {
   display: none;
+}
+
+/* Stationary Pinned Hand-Inked Contextual Blueprint Catalog Folio (mirrors NPC sheet aesthetic, zero scrollbars) */
+.parchment-catalog-sheet {
+  position: fixed;
+  right: 18px;
+  top: 68px;
+  z-index: 18;
+  pointer-events: auto;
+  width: min(326px, calc(100vw - 36px));
+  max-height: calc(100vh - 148px);
+  overflow: hidden;
+  padding: 9px 11px;
+  border: 1px solid rgba(36, 22, 11, 0.6);
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  background: rgba(242, 231, 203, 0.96);
+  color: #211308;
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.parchment-catalog-sheet[hidden] {
+  display: none;
+}
+
+.parchment-catalog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.24);
+  min-width: 0;
+}
+
+.parchment-catalog-subtitle {
+  font-size: 10px;
+  font-style: italic;
+  color: #53361a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-catalog-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.44);
+  background: rgba(250, 243, 224, 0.72);
+  padding: 1px 4px;
+}
+
+.parchment-catalog-search-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: #1e1208;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-style: italic;
+  padding: 4px 2px;
+}
+
+.parchment-catalog-search-input:focus {
+  outline: none;
+}
+
+.parchment-catalog-search-clear[hidden] {
+  display: none;
+}
+
+.parchment-catalog-categories {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  padding-bottom: 4px;
+  border-bottom: 1px dotted rgba(36, 22, 11, 0.26);
+}
+
+.parchment-catalog-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 6px 2px 3px;
+  border: 1px solid rgba(36, 22, 11, 0.36);
+  border-radius: 0;
+  background: rgba(250, 243, 224, 0.72);
+  color: #211308;
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.parchment-catalog-cat-chip:hover,
+.parchment-catalog-cat-chip:focus-visible {
+  background: rgba(36, 22, 11, 0.1);
+  border-color: #24160b;
+  outline: none;
+}
+
+.parchment-catalog-cat-chip[data-active="true"] {
+  background: #24160b;
+  border-color: #160c05;
+  color: #f4e8ca;
+}
+
+.parchment-catalog-cat-icon {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid rgba(36, 22, 11, 0.42);
+  background: #efe3c6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.parchment-catalog-cat-star {
+  font-size: 10.5px;
+  color: #8c5a0b;
+  line-height: 1;
+}
+
+.parchment-catalog-cat-art {
+  display: block;
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.parchment-catalog-cat-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.parchment-catalog-cat-count {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.parchment-catalog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-catalog-empty {
+  padding: 12px 6px;
+  text-align: center;
+  font-size: 11px;
+  font-style: italic;
+  color: #53361a;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.parchment-catalog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border: 1px solid rgba(36, 22, 11, 0.34);
+  background: rgba(250, 243, 224, 0.72);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-catalog-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.parchment-catalog-thumb {
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  padding: 3px;
+  border: 1px solid rgba(36, 22, 11, 0.42);
+  background: #efe3c6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    transform 110ms ease,
+    border-color 110ms ease;
+}
+
+.parchment-catalog-thumb:hover,
+.parchment-catalog-thumb:focus-visible {
+  transform: scale(1.04);
+  border-color: #160c05;
+  outline: none;
+}
+
+.parchment-catalog-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.parchment-catalog-card-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.parchment-catalog-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.parchment-catalog-card-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1c1007;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-catalog-card-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.parchment-catalog-fav-btn[data-favorite="true"] {
+  background: #24160b;
+  color: #f4d378;
+  border-color: #24160b;
+}
+
+.parchment-catalog-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-catalog-pill {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  border: 1px solid rgba(36, 22, 11, 0.34);
+  background: rgba(242, 231, 203, 0.9);
+  color: #24160b;
+}
+
+.parchment-catalog-submeta {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  font-style: italic;
+  color: #4d331b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-catalog-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.parchment-catalog-stat-chip {
+  font-size: 10.5px;
+  gap: 2px;
+}
+
+.parchment-catalog-stat-chip .parchment-cost-icon {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+.parchment-catalog-stat-tag {
+  font-size: 10px;
+  font-style: italic;
+  font-weight: 700;
+}
+
+.parchment-catalog-stat-gain {
+  color: #1f4818;
+}
+
+.parchment-catalog-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 3px;
+  border-top: 1px dotted rgba(36, 22, 11, 0.22);
+  min-width: 0;
+}
+
+.parchment-catalog-card-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  font-style: italic;
+  color: #53361a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-catalog-place-btn {
+  flex: 0 0 auto;
+  border: 1px solid rgba(36, 22, 11, 0.55);
+  border-radius: 0;
+  background: rgba(36, 22, 11, 0.08);
+  color: #1d1108;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.parchment-catalog-place-btn:hover:not(:disabled) {
+  background: #24160b;
+  color: #f4e8ca;
+}
+
+.parchment-catalog-place-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .parchment-toolbar-row {

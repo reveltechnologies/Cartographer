@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildCategorySummaries,
+  CATALOG_ALL_FILTER,
+  CATALOG_FAVORITES_FILTER,
+  createBlueprintCatalogStore,
+  FALLBACK_CATALOG_CATEGORY,
+  filterBlueprints,
+  normalizeCatalogCategory,
+  pickExistingIconForCategory,
+} from "../src/blueprintCatalog.ts";
+import {
   buildHandInkedFramePaths,
 } from "../src/handInkedFrame.ts";
 import {
@@ -620,4 +630,207 @@ test("sketchPad captureSnapshot and restoreSnapshot preserve strokes, tool, and 
   assert.equal(pad.hasInk(), false);
 
   pad.destroy();
+});
+
+test("blueprintCatalog persists remembered structures/NPCs, handles Favorites/Search/Delete, dynamic categories, 'Other' fallback, and reuses existing icons", () => {
+  const backing = new Map();
+  const mockStorage = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => {
+      backing.set(k, v);
+    },
+    removeItem: (k) => {
+      backing.delete(k);
+    },
+  };
+
+  // Category normalization & "Other" fallback
+  assert.equal(normalizeCatalogCategory("workshops"), "Workshops");
+  assert.equal(normalizeCatalogCategory("town folk"), "Town Folk");
+  assert.equal(normalizeCatalogCategory("npcs"), "NPCs");
+  assert.equal(normalizeCatalogCategory("Workshops", ["Workshops"]), "Workshops");
+  assert.equal(normalizeCatalogCategory("WORKSHOPS", ["Workshops"]), "Workshops");
+  assert.equal(normalizeCatalogCategory(""), FALLBACK_CATALOG_CATEGORY);
+  assert.equal(normalizeCatalogCategory("misc"), FALLBACK_CATALOG_CATEGORY);
+  assert.equal(normalizeCatalogCategory(undefined), FALLBACK_CATALOG_CATEGORY);
+
+  const store = createBlueprintCatalogStore({
+    storageKey: "test.catalog.v1",
+    storage: mockStorage,
+  });
+
+  const tavernSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M10 90 L50 20 L90 90 Z" fill="#855"/></svg>';
+  const treeSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="40" r="24" fill="#474"/></svg>';
+  const jokerSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="30" r="14" fill="#333"/></svg>';
+
+  const tavern = store.remember({
+    kind: "structure",
+    role: "structure",
+    label: "Tavern",
+    subject: "tavern",
+    scaleLevel: "town",
+    tier: 1,
+    rawSvg: tavernSvg,
+    cacheKey: "k-tavern",
+    aspectRatio: 1,
+    regionAreaRatio: 0.08,
+    cost: { ink: 14, coins: 18, supplies: 6 },
+    housingSlots: 3,
+    housingCost: 0,
+    visitYield: { ink: 2, coins: 10, supplies: 0 },
+    sizeCategory: "medium",
+    creationCategory: "structure",
+    concealsInside: true,
+    canWork: true,
+    grantsWorkYield: true,
+    summary: "Cozy town inn granting +3 housing.",
+    catalogCategory: "Housing",
+    categorySource: "gemini",
+  });
+
+  const tree = store.remember({
+    kind: "structure",
+    role: "structure",
+    label: "Lantern Tree",
+    subject: "giant magical tree with hanging lights",
+    scaleLevel: "town",
+    tier: 1,
+    rawSvg: treeSvg,
+    cacheKey: "k-tree",
+    aspectRatio: 1,
+    regionAreaRatio: 0.09,
+    cost: { ink: 12, coins: 6, supplies: 2 },
+    housingSlots: 0,
+    housingCost: 0,
+    visitYield: { ink: 4, coins: 0, supplies: 3 },
+    sizeCategory: "large",
+    creationCategory: "nature",
+    concealsInside: false,
+    canWork: true,
+    grantsWorkYield: true,
+    summary: "Ancient glowing tree.",
+    // Missing Gemini category falls back cleanly to "Other"
+    categorySource: "fallback",
+  });
+
+  const joker = store.remember({
+    kind: "npc",
+    role: "npc",
+    label: "Pip",
+    subject: "medieval jester",
+    npcRole: "town joker",
+    scaleLevel: "town",
+    tier: 1,
+    rawSvg: jokerSvg,
+    cacheKey: "k-joker",
+    aspectRatio: 1,
+    regionAreaRatio: 0.025,
+    cost: { ink: 6, coins: 8, supplies: 0 },
+    housingSlots: 0,
+    housingCost: 1,
+    concealsInside: false,
+    canWork: false,
+    grantsWorkYield: false,
+    summary: "Playful town jester.",
+    catalogCategory: "Entertainers",
+    categorySource: "gemini",
+  });
+
+  assert.equal(tree.catalogCategory, "Other");
+  assert.equal(tavern.catalogCategory, "Housing");
+  assert.equal(joker.catalogCategory, "Entertainers");
+
+  // Star into Favorites & verify reload persistence
+  store.toggleFavorite(tavern.id);
+  assert.equal(store.getById(tavern.id)?.favorite, true);
+
+  const reloaded = createBlueprintCatalogStore({
+    storageKey: "test.catalog.v1",
+    storage: mockStorage,
+  });
+  assert.equal(reloaded.getAll().length, 3);
+  assert.equal(reloaded.getById(tavern.id)?.favorite, true);
+  assert.equal(reloaded.getById(tavern.id)?.rawSvg, tavernSvg);
+
+  // Separate Building vs NPC catalogs never mix entries or dynamic categories
+  const buildingOnly = reloaded.getByKind("structure");
+  const npcOnly = reloaded.getByKind("npc");
+  assert.equal(buildingOnly.length, 2);
+  assert.equal(npcOnly.length, 1);
+  assert.deepEqual(reloaded.getDynamicCategories("structure"), ["Housing"]);
+  assert.deepEqual(reloaded.getDynamicCategories("npc"), ["Entertainers"]);
+
+  const buildingSummaries = buildCategorySummaries(buildingOnly);
+  const npcSummaries = buildCategorySummaries(npcOnly);
+  assert.equal(buildingSummaries[0]?.fallbackIconId, "res-ink");
+  assert.equal(buildingSummaries.some((s) => s.id === "Entertainers"), false);
+  assert.equal(npcSummaries[0]?.fallbackIconId, "tool-npc");
+  assert.equal(npcSummaries.some((s) => s.id === "Housing"), false);
+  assert.equal(
+    filterBlueprints(reloaded.getAll(), { kind: "structure" }).every((e) => e.kind === "structure"),
+    true,
+  );
+  assert.equal(
+    filterBlueprints(reloaded.getAll(), { kind: "npc" }).map((e) => e.id)[0],
+    joker.id,
+  );
+
+  // NPC sketch ink prompts include reference-sketch phrasing cleanly
+  const sketchedNpcPrompt = buildInkPrompt({
+    subject: "cloaked lantern keeper",
+    scale: "town",
+    tier: 1,
+    kind: "npc",
+    hasReferenceImage: true,
+  });
+  assert.equal(sketchedNpcPrompt.kind, "npc");
+  assert.match(sketchedNpcPrompt.prompt, /matching this reference sketch/i);
+  assert.match(sketchedNpcPrompt.prompt, /cloaked lantern keeper/i);
+
+  // Category summaries reuse first remembered item's SVG and place "Other" last
+  const summaries = buildCategorySummaries(reloaded.getAll());
+  assert.equal(summaries[0]?.id, CATALOG_ALL_FILTER);
+  assert.equal(summaries[1]?.id, CATALOG_FAVORITES_FILTER);
+  assert.equal(summaries[1]?.count, 1);
+  assert.equal(summaries[summaries.length - 1]?.id, "Other");
+  const housingSummary = summaries.find((s) => s.id === "Housing");
+  assert.equal(housingSummary?.iconPreviewSvg, tavernSvg);
+  assert.equal(pickExistingIconForCategory("Housing"), "res-housing");
+  assert.equal(pickExistingIconForCategory("Entertainers"), "tool-npc");
+  assert.equal(pickExistingIconForCategory("Other"), "res-ink");
+
+  // Filter by Favorites, category, and Search query
+  assert.equal(
+    filterBlueprints(reloaded.getAll(), { category: CATALOG_FAVORITES_FILTER }).length,
+    1,
+  );
+  assert.equal(
+    filterBlueprints(reloaded.getAll(), { category: "Other" }).map((e) => e.id)[0],
+    tree.id,
+  );
+  assert.equal(
+    filterBlueprints(reloaded.getAll(), { query: "playful" }).map((e) => e.id)[0],
+    joker.id,
+  );
+  assert.equal(
+    filterBlueprints(reloaded.getAll(), { query: "enclosed tavern" }).map((e) => e.id)[0],
+    tavern.id,
+  );
+
+  // Async category update from "Other" -> "Nature" persists cleanly
+  reloaded.updateCategory(tree.id, "Nature", "gemini");
+  assert.equal(reloaded.getById(tree.id)?.catalogCategory, "Nature");
+
+  // Delete removes item from memory and storage
+  assert.equal(reloaded.remove(joker.id), true);
+  assert.equal(reloaded.getAll().length, 2);
+  const afterDeleteReload = createBlueprintCatalogStore({
+    storageKey: "test.catalog.v1",
+    storage: mockStorage,
+  });
+  assert.equal(afterDeleteReload.getAll().length, 2);
+  assert.equal(afterDeleteReload.getById(joker.id), undefined);
 });

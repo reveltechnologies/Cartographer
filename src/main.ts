@@ -1,5 +1,6 @@
 import "./style.css";
 import {
+  categorizeBlueprint,
   compileNpcLoop,
   draftNpc,
   evaluateStructure,
@@ -50,6 +51,7 @@ function boot(): void {
     evaluateStructure: (request) => evaluateStructure(request),
     draftNpc: (request) => draftNpc(request),
     normalizeStep: (request) => normalizeNpcStep(request),
+    categorizeBlueprint: (request) => categorizeBlueprint(request),
   });
 
   let resizeFrame: number | undefined;

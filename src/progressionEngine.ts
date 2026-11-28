@@ -653,10 +653,13 @@ export function computeFallbackStructureEconomy(input: {
  * Deterministic fallback NPC draft used when Gemini is offline or unavailable.
  */
 export function computeFallbackNpcDraft(input: {
-  prompt: string;
+  prompt?: string;
+  hasReferenceImage?: boolean;
   landmarkNames?: ReadonlyArray<string>;
 }): DraftedNpcSpec {
-  const clean = input.prompt.trim().replace(/\s+/g, " ") || "town villager";
+  const clean =
+    (input.prompt ?? "").trim().replace(/\s+/g, " ") ||
+    (input.hasReferenceImage ? "sketched villager" : "town villager");
   const words = clean.split(" ");
   const role = clean.length <= 32 ? clean : words.slice(0, 4).join(" ");
   const roleTitle = role.charAt(0).toUpperCase() + role.slice(1);

@@ -13,6 +13,8 @@ import {
   type ApiErrorPayload,
   type ApiResult,
   type ApiStatusResult,
+  type CategorizeBlueprintRequest,
+  type CategorizeBlueprintResult,
   type CompileNpcLoopRequest,
   type CompileNpcLoopResult,
   type DraftNpcRequest,
@@ -144,6 +146,17 @@ export class CartographerApiService {
   ): Promise<ApiResult<NormalizeNpcStepResult>> {
     try {
       const data = await this.gemini.normalizeNpcStep(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async categorizeBlueprint(
+    request: CategorizeBlueprintRequest,
+  ): Promise<ApiResult<CategorizeBlueprintResult>> {
+    try {
+      const data = await this.gemini.categorizeBlueprint(request);
       return { ok: true, data };
     } catch (error) {
       return { ok: false, error: this.toSafeError(error, "gemini") };
