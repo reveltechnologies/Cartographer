@@ -1680,6 +1680,7 @@ body {
 }
 
 .parchment-confirm-btn,
+.parchment-back-edit-btn,
 .parchment-cancel-btn {
   width: 42px;
   height: 42px;

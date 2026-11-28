@@ -108,7 +108,21 @@ export function exportSketchOnPlainWhitePng(
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(sourceCanvas, pad, pad, drawW, drawH);
 
-  return outCanvas.toDataURL("image/png");
+  const dataUrl = outCanvas.toDataURL("image/png");
+  if (!dataUrl.startsWith("data:image/png;base64,") || dataUrl.length <= 32) {
+    return undefined;
+  }
+  return dataUrl;
+}
+
+export interface SketchPadSnapshot {
+  readonly width: number;
+  readonly height: number;
+  readonly imageData: ImageData | undefined;
+  readonly tool: SketchPadTool;
+  readonly penSizeIndex: number;
+  readonly eraserSizeIndex: number;
+  readonly hasInk: boolean;
 }
 
 export interface RegionSketchPadController {
@@ -122,6 +136,8 @@ export interface RegionSketchPadController {
   cyclePenSize(): SketchSizePreset;
   cycleEraserSize(): SketchSizePreset;
   hasInk(): boolean;
+  captureSnapshot(): SketchPadSnapshot;
+  restoreSnapshot(snapshot: SketchPadSnapshot, cssWidth: number, cssHeight: number): void;
   exportReferencePng(): string | undefined;
   destroy(): void;
 }
@@ -320,6 +336,77 @@ export function createRegionSketchPad(
 
   const hasInk = (): boolean => dirtyInkFlag && canvasHasVisibleInk(canvas);
 
+  const captureSnapshot = (): SketchPadSnapshot => {
+    const visible = hasInk();
+    let imageData: ImageData | undefined;
+    if (visible && canvas.width > 0 && canvas.height > 0) {
+      const ctx = getContext();
+      if (ctx) {
+        try {
+          imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        } catch {
+          imageData = undefined;
+        }
+      }
+    }
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      imageData,
+      tool,
+      penSizeIndex: penSizeIdx,
+      eraserSizeIndex: eraserSizeIdx,
+      hasInk: visible && imageData !== undefined,
+    };
+  };
+
+  const restoreSnapshot = (
+    snapshot: SketchPadSnapshot,
+    cssWidth: number,
+    cssHeight: number,
+  ): void => {
+    resize(cssWidth, cssHeight);
+    clear();
+
+    tool = snapshot.tool;
+    penSizeIdx = Math.max(
+      0,
+      Math.min(PEN_SIZE_PRESETS.length - 1, Math.floor(snapshot.penSizeIndex)),
+    );
+    eraserSizeIdx = Math.max(
+      0,
+      Math.min(ERASER_SIZE_PRESETS.length - 1, Math.floor(snapshot.eraserSizeIndex)),
+    );
+    canvas.dataset["sketchTool"] = tool;
+
+    const ctx = getContext();
+    if (ctx && snapshot.imageData && snapshot.hasInk) {
+      ctx.globalCompositeOperation = "source-over";
+      if (
+        snapshot.imageData.width === canvas.width &&
+        snapshot.imageData.height === canvas.height
+      ) {
+        ctx.putImageData(snapshot.imageData, 0, 0);
+      } else if (typeof document !== "undefined") {
+        // Gracefully rescale if window DPR changed while previewing.
+        const temp = document.createElement("canvas");
+        temp.width = snapshot.imageData.width;
+        temp.height = snapshot.imageData.height;
+        const tempCtx = temp.getContext("2d");
+        if (tempCtx) {
+          tempCtx.putImageData(snapshot.imageData, 0, 0);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(temp, 0, 0, canvas.width, canvas.height);
+        }
+      }
+      dirtyInkFlag = canvasHasVisibleInk(canvas);
+    } else {
+      dirtyInkFlag = false;
+    }
+    onStrokeChange?.(dirtyInkFlag);
+  };
+
   const exportReferencePng = (): string | undefined =>
     exportSketchOnPlainWhitePng(canvas);
 
@@ -341,6 +428,8 @@ export function createRegionSketchPad(
     cyclePenSize,
     cycleEraserSize,
     hasInk,
+    captureSnapshot,
+    restoreSnapshot,
     exportReferencePng,
     destroy,
   };

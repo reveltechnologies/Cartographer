@@ -17,6 +17,7 @@ import {
   validateRegionFit,
 } from "../src/regionFit.ts";
 import {
+  createRegionSketchPad,
   cycleSketchSizeIndex,
   ERASER_SIZE_PRESETS,
   PEN_SIZE_PRESETS,
@@ -147,6 +148,7 @@ test("parseViewBoxDimensions handles valid and malformed viewBox values cleanly"
   assert.equal(parseViewBoxDimensions("0 0 0 100"), undefined);
   assert.equal(parseViewBoxDimensions("invalid"), undefined);
   assert.throws(() => sanitizeSvgMarkup("<div>not an svg</div>"));
+  assert.throws(() => sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg"></svg>'));
 });
 
 test("buildInkPrompt enforces architecture-only no-people guardrails, bold ink style, town-first scale, region expansion, and upgrade tiers", () => {
@@ -454,10 +456,168 @@ test("sketch-and-text region flow validates reference sketches, builds sketch in
   assert.match(floatingHourglass.prompt, /floating crystal hourglass/i);
   assert.equal(/timber-framed|pitched roof|chimney|doorway/i.test(floatingHourglass.prompt), false);
 
+  // Detailed Gemini architectural prompts strip trailing punctuation and preserve
+  // specific structure geometry (e.g. conical cap) without bolting on pitched roof/chimney
+  const detailedWindmill = buildInkPrompt({
+    subject:
+      "Rustic stone grain windmill with a conical shingled cap, four wooden lattice sails, and arched timber door.",
+    category: "structure",
+    scale: "town",
+    tier: 1,
+    kind: "drawing",
+    hasReferenceImage: true,
+  });
+  assert.equal(detailedWindmill.prompt.includes(". exterior"), false);
+  assert.equal(detailedWindmill.prompt.includes(". matching"), false);
+  assert.equal(/pitched roof, walls, chimney/i.test(detailedWindmill.prompt), false);
+  assert.match(detailedWindmill.prompt, /conical shingled cap/i);
+
   // Pen & eraser size presets cycle cleanly through Fine/Medium/Bold & Small/Medium/Large
   assert.equal(PEN_SIZE_PRESETS.length, 3);
   assert.equal(ERASER_SIZE_PRESETS.length, 3);
   assert.equal(cycleSketchSizeIndex(0, PEN_SIZE_PRESETS.length), 1);
   assert.equal(cycleSketchSizeIndex(1, PEN_SIZE_PRESETS.length), 2);
   assert.equal(cycleSketchSizeIndex(2, PEN_SIZE_PRESETS.length), 0);
+});
+
+test("sketchPad captureSnapshot and restoreSnapshot preserve strokes, tool, and size presets across Back to Edit", () => {
+  const createMockCanvas = () => {
+    let width = 0;
+    let height = 0;
+    let pixels = new Uint8ClampedArray(0);
+    const listeners = new Map();
+
+    const syncBuffer = () => {
+      pixels = new Uint8ClampedArray(Math.max(0, width * height * 4));
+    };
+
+    const ctx = {
+      lineCap: "round",
+      lineJoin: "round",
+      lineWidth: 5,
+      globalCompositeOperation: "source-over",
+      strokeStyle: "#1c1007",
+      fillStyle: "#1c1007",
+      clearRect: () => {
+        pixels.fill(0);
+      },
+      beginPath: () => {},
+      arc: (x, y) => {
+        const px = Math.max(0, Math.min(width - 1, Math.round(x)));
+        const py = Math.max(0, Math.min(height - 1, Math.round(y)));
+        const idx = (py * width + px) * 4;
+        if (idx + 3 < pixels.length) {
+          if (ctx.globalCompositeOperation === "destination-out") {
+            pixels[idx + 3] = 0;
+          } else {
+            pixels[idx] = 28;
+            pixels[idx + 1] = 16;
+            pixels[idx + 2] = 7;
+            pixels[idx + 3] = 255;
+          }
+        }
+      },
+      fill: () => {},
+      moveTo: () => {},
+      quadraticCurveTo: () => {},
+      stroke: () => {},
+      getImageData: (_sx, _sy, sw, sh) => ({
+        width: sw,
+        height: sh,
+        data: new Uint8ClampedArray(pixels),
+      }),
+      putImageData: (imgData) => {
+        pixels = new Uint8ClampedArray(imgData.data);
+      },
+    };
+
+    const canvas = {
+      get width() {
+        return width;
+      },
+      set width(v) {
+        width = v;
+        syncBuffer();
+      },
+      get height() {
+        return height;
+      },
+      set height(v) {
+        height = v;
+        syncBuffer();
+      },
+      dataset: {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: width || 100, height: height || 80 }),
+      setPointerCapture: () => {},
+      hasPointerCapture: () => true,
+      releasePointerCapture: () => {},
+      getContext: () => ctx,
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type) => listeners.delete(type),
+      dispatchPointerDown: (x, y) => {
+        const fn = listeners.get("pointerdown");
+        fn?.({
+          button: 0,
+          pointerId: 1,
+          clientX: x,
+          clientY: y,
+          stopPropagation: () => {},
+          preventDefault: () => {},
+        });
+      },
+    };
+
+    return { canvas, getPixels: () => pixels };
+  };
+
+  const { canvas, getPixels } = createMockCanvas();
+  const strokeEvents = [];
+  const pad = createRegionSketchPad({
+    canvas,
+    onStrokeChange: (hasInk) => strokeEvents.push(hasInk),
+  });
+
+  pad.resize(120, 90);
+  pad.setInteractive(true);
+  // Cycle pen from Medium -> Bold and switch to eraser after drawing a stroke
+  assert.equal(pad.cyclePenSize().id, "large");
+  canvas.dispatchPointerDown(40, 30);
+  assert.equal(pad.hasInk(), true);
+
+  pad.setTool("eraser");
+  assert.equal(pad.cycleEraserSize().id, "large");
+
+  // Capture snapshot before dismissing region for preview
+  const snapshot = pad.captureSnapshot();
+  assert.equal(snapshot.hasInk, true);
+  assert.equal(snapshot.tool, "eraser");
+  assert.equal(snapshot.penSizeIndex, 2);
+  assert.equal(snapshot.eraserSizeIndex, 2);
+  assert.ok(snapshot.imageData);
+
+  // Simulate dismissPendingRegion clearing the canvas
+  pad.setInteractive(false);
+  pad.clear();
+  assert.equal(pad.hasInk(), false);
+  assert.equal(getPixels().some((v) => v > 0), false);
+
+  // Restore snapshot on Back to Edit — strokes, tool, and size presets must return intact
+  pad.restoreSnapshot(snapshot, 120, 90);
+  assert.equal(pad.hasInk(), true);
+  assert.equal(pad.getTool(), "eraser");
+  assert.equal(pad.getPenSize().id, "large");
+  assert.equal(pad.getEraserSize().id, "large");
+  assert.equal(canvas.dataset.sketchTool, "eraser");
+  assert.equal(strokeEvents[strokeEvents.length - 1], true);
+
+  // Restoring a blank snapshot cleanly clears ink without leaving stale pixels
+  pad.clear();
+  const blankSnapshot = pad.captureSnapshot();
+  assert.equal(blankSnapshot.hasInk, false);
+  pad.restoreSnapshot(snapshot, 120, 90);
+  assert.equal(pad.hasInk(), true);
+  pad.restoreSnapshot(blankSnapshot, 120, 90);
+  assert.equal(pad.hasInk(), false);
+
+  pad.destroy();
 });

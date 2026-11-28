@@ -85,6 +85,7 @@ import { renderHandInkedFrame } from "./handInkedFrame";
 import {
   createRegionSketchPad,
   type RegionSketchPadController,
+  type SketchPadSnapshot,
 } from "./sketchPad";
 import {
   computeRasterTargetDimensions,
@@ -268,6 +269,13 @@ interface ParchmentItemState {
   lastBadgeHidden: boolean | undefined;
 }
 
+interface RegionEditDraft {
+  rect: RectBox;
+  mode: "sketch" | "text";
+  text: string;
+  sketchSnapshot: SketchPadSnapshot | undefined;
+}
+
 interface PendingPreviewState {
   kind: "structure" | "npc";
   subject: string;
@@ -291,6 +299,7 @@ interface PendingPreviewState {
   sizeCategory: StructureSizeCategory | undefined;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
+  regionDraft?: RegionEditDraft;
   concealsInside: boolean;
   canWork: boolean;
   grantsWorkYield: boolean;
@@ -580,6 +589,8 @@ const ACTION_GLYPHS = {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 15.6 L13.4 6.8 Q15 5.4 16.8 7 L19.6 9.8 Q21 11.4 19.4 13 L13 19.2 L7.6 19.2 Z"/><path d="M9.6 11 L15.8 16.8"/><path d="M4 20.6 L18.5 20.6" stroke-dasharray="2.5 2.5"/></svg>`,
   textMode:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 6.8 Q12 5.9 18.6 6.8"/><path d="M5.4 6.8 L5.2 9.1"/><path d="M18.6 6.8 L18.8 9.1"/><path d="M12 6.5 Q11.7 12.5 12 18.6"/><path d="M8.6 18.6 Q12 18.2 15.4 18.6"/></svg>`,
+  backToEdit:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.2 L4.8 11.4 L9.2 15.6"/><path d="M5.4 11.4 H14.4 Q19.2 11.4 19.2 15.6 Q19.2 18.8 15.2 19"/></svg>`,
 } as const;
 
 function makeGlyphImg(svgMarkup: string, inkColor = "#1f1208"): HTMLImageElement {
@@ -1259,6 +1270,16 @@ export function createParchmentLayer({
   );
   previewConfirmBtn.classList.add("parchment-confirm-btn");
 
+  const previewBackToEditBtn = createActionCircleButton(
+    ACTION_GLYPHS.backToEdit,
+    "Back to edit sketch or text",
+    "Back to Edit — return to your sketch or text and generate again",
+    "default",
+  );
+  previewBackToEditBtn.classList.add("parchment-back-edit-btn");
+  previewBackToEditBtn.dataset["previewAction"] = "back-to-edit";
+  previewBackToEditBtn.hidden = true;
+
   const previewCancelBtn = createActionCircleButton(
     ACTION_GLYPHS.cancel,
     "Cancel and discard preview",
@@ -1267,7 +1288,11 @@ export function createParchmentLayer({
   );
   previewCancelBtn.classList.add("parchment-cancel-btn");
 
-  previewActionRow.append(previewConfirmBtn, previewCancelBtn);
+  previewActionRow.append(
+    previewConfirmBtn,
+    previewBackToEditBtn,
+    previewCancelBtn,
+  );
   previewConfirmCard.append(
     previewCardHead,
     previewEconomyRows,
@@ -1588,6 +1613,7 @@ export function createParchmentLayer({
     | {
         rect: RectBox;
         generating: boolean;
+        fromBackToEdit?: boolean;
       }
     | undefined;
 
@@ -2946,6 +2972,7 @@ export function createParchmentLayer({
       setInkTooltip(previewConfirmBtn, "Confirm & ink onto parchment (Enter)", "top");
     }
 
+    previewBackToEditBtn.hidden = !preview.regionDraft;
     previewConfirmCard.hidden = false;
     positionFloatingNearRect(
       previewConfirmCard,
@@ -2993,6 +3020,9 @@ export function createParchmentLayer({
   const discardPendingPreview = (quiet = true): void => {
     if (!pendingPreview) {
       return;
+    }
+    if (resizeState?.target === "preview") {
+      resizeState = undefined;
     }
     pendingPreview.element.remove();
     pendingPreview = undefined;
@@ -3099,7 +3129,9 @@ export function createParchmentLayer({
 
     layoutPendingPreview();
     showStatusMessage(
-      `Previewing "${state.label}" — confirm to ink or cancel to discard.`,
+      state.regionDraft
+        ? `Previewing "${state.label}" — confirm to ink, go back to edit, or cancel.`
+        : `Previewing "${state.label}" — confirm to ink or cancel to discard.`,
       "info",
       4200,
     );
@@ -3237,9 +3269,88 @@ export function createParchmentLayer({
     );
   };
 
+  const reopenRegionPromptWithDraft = (draft: RegionEditDraft): void => {
+    window.clearTimeout(invalidMarqueeTimer);
+    if (scalePopoverOpen) {
+      setScalePopoverOpen(false);
+    }
+    if (activeTool !== "draw") {
+      activeTool = "draw";
+      syncToolUi();
+    }
+
+    const { width: stageW, height: stageH } = getStageSize();
+    const clampedW = Math.min(draft.rect.width, Math.max(36, stageW - 16));
+    const clampedH = Math.min(draft.rect.height, Math.max(36, stageH - 16));
+    const rect: RectBox = {
+      left: clamp(draft.rect.left, 8, Math.max(8, stageW - clampedW - 8)),
+      top: clamp(draft.rect.top, 8, Math.max(8, stageH - clampedH - 8)),
+      width: clampedW,
+      height: clampedH,
+    };
+
+    pendingRegion = {
+      rect,
+      generating: false,
+      fromBackToEdit: true,
+    };
+    regionMode = draft.mode;
+    regionWarning.hidden = true;
+    renderMarquee(
+      rect,
+      "valid",
+      `${Math.round(rect.width)}×${Math.round(rect.height)}px · ${draft.mode === "sketch" ? "Sketch" : "Text"}`,
+    );
+
+    if (sketchPad) {
+      if (draft.sketchSnapshot) {
+        sketchPad.restoreSnapshot(
+          draft.sketchSnapshot,
+          rect.width,
+          rect.height,
+        );
+      } else {
+        sketchPad.resize(rect.width, rect.height);
+        sketchPad.clear();
+        sketchPad.setTool("pen");
+      }
+    }
+
+    promptInput.value = draft.text;
+    clearPromptInlineError();
+    regionModeRing.hidden = false;
+    regionControlsBar.hidden = false;
+    syncRegionControlsUi();
+    positionRegionControls(rect);
+    if (draft.mode === "text") {
+      promptInput.focus();
+    } else {
+      promptInput.blur();
+    }
+  };
+
+  const backToEditFromPreview = (): void => {
+    const draft = pendingPreview?.regionDraft;
+    if (!draft) {
+      return;
+    }
+    // Cleanly remove uncommitted preview without touching resources before restoring draft.
+    discardPendingPreview(true);
+    reopenRegionPromptWithDraft(draft);
+    showStatusMessage(
+      "Returned to edit — refine your sketch or text and confirm again.",
+      "info",
+      2800,
+    );
+  };
+
   previewConfirmBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     confirmPendingPreview();
+  });
+  previewBackToEditBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    backToEditFromPreview();
   });
   previewCancelBtn.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -4205,6 +4316,31 @@ export function createParchmentLayer({
     for (const item of items.values()) {
       layoutItem(item, stageW, stageH);
     }
+    if (pendingRegion && !pendingRegion.generating) {
+      const clampedLeft = clamp(
+        pendingRegion.rect.left,
+        8,
+        Math.max(8, stageW - pendingRegion.rect.width - 8),
+      );
+      const clampedTop = clamp(
+        pendingRegion.rect.top,
+        8,
+        Math.max(8, stageH - pendingRegion.rect.height - 8),
+      );
+      if (
+        clampedLeft !== pendingRegion.rect.left ||
+        clampedTop !== pendingRegion.rect.top
+      ) {
+        pendingRegion.rect = {
+          ...pendingRegion.rect,
+          left: clampedLeft,
+          top: clampedTop,
+        };
+        regionMarquee.style.left = `${clampedLeft}px`;
+        regionMarquee.style.top = `${clampedTop}px`;
+      }
+      positionRegionControls(pendingRegion.rect);
+    }
     updateSelectionOverlay();
     syncGlobalLoopHud();
   };
@@ -4605,51 +4741,61 @@ export function createParchmentLayer({
 
     showStatusMessage(`Inking monochrome NPC "${name}" (${npcRole})…`, "info");
 
-    const drawRes = await generateItem({
-      subject: appearance,
-      scale: "town",
-      tier: MIN_STRUCTURE_TIER,
-      role: "npc",
-      bypassCache: false,
-    });
+    try {
+      const drawRes = await generateItem({
+        subject: appearance,
+        scale: "town",
+        tier: MIN_STRUCTURE_TIER,
+        role: "npc",
+        bypassCache: false,
+      });
 
-    if (!drawRes.ok) {
+      if (!drawRes.ok) {
+        if (!skipCost) {
+          refundResources(progression, NPC_SPAWN_COST);
+          emitProgressionChange();
+        }
+        showStatusMessage(formatApiError(drawRes.error), "warning", 5200);
+        return undefined;
+      }
+
+      const placed = placeSvg({
+        svg: drawRes.data.svg,
+        subject: appearance,
+        label: name,
+        npcRole,
+        role: "npc",
+        scaleLevel: "town",
+        tier: MIN_STRUCTURE_TIER,
+        cacheKey: drawRes.data.cacheKey,
+        monochromeInk: true,
+        ...(input.compiledLoop !== undefined ? { loop: input.compiledLoop } : {}),
+        ...(routine ? { loopInstruction: routine } : {}),
+        ...(input.autoPlayLoop !== undefined ? { autoPlayLoop: input.autoPlayLoop } : {}),
+      });
+
+      const reward = computePlacementReward("npc", activeScale);
+      grantResources(progression, reward.resources, reward.renown);
+      syncScaleUi();
+      emitProgressionChange();
+
+      if (!input.compiledLoop && routine && compileLoop) {
+        await compileLoopForNpc(placed.id, routine, name, npcRole);
+        const updated = items.get(placed.id);
+        return updated ? toSnapshot(updated) : placed;
+      }
+
+      showStatusMessage(`Placed ink NPC "${name}" onto parchment.`, "info", 3200);
+      return placed;
+    } catch (error) {
       if (!skipCost) {
         refundResources(progression, NPC_SPAWN_COST);
         emitProgressionChange();
       }
-      showStatusMessage(formatApiError(drawRes.error), "warning", 5200);
+      const msg = error instanceof Error ? error.message : "Failed to ink NPC.";
+      showStatusMessage(msg, "warning", 5200);
       return undefined;
     }
-
-    const placed = placeSvg({
-      svg: drawRes.data.svg,
-      subject: appearance,
-      label: name,
-      npcRole,
-      role: "npc",
-      scaleLevel: "town",
-      tier: MIN_STRUCTURE_TIER,
-      cacheKey: drawRes.data.cacheKey,
-      monochromeInk: true,
-      ...(input.compiledLoop !== undefined ? { loop: input.compiledLoop } : {}),
-      ...(routine ? { loopInstruction: routine } : {}),
-      ...(input.autoPlayLoop !== undefined ? { autoPlayLoop: input.autoPlayLoop } : {}),
-    });
-
-    const reward = computePlacementReward("npc", activeScale);
-    grantResources(progression, reward.resources, reward.renown);
-    syncScaleUi();
-    emitProgressionChange();
-
-    if (!input.compiledLoop && routine && compileLoop) {
-      await compileLoopForNpc(placed.id, routine, name, npcRole);
-      const updated = items.get(placed.id);
-      return updated ? toSnapshot(updated) : placed;
-    }
-
-    showStatusMessage(`Placed ink NPC "${name}" onto parchment.`, "info", 3200);
-    return placed;
   };
 
   const redrawItem = async (id: string): Promise<void> => {
@@ -5040,6 +5186,8 @@ export function createParchmentLayer({
     positionRegionControls(rect);
     if (nextMode === "text") {
       promptInput.focus();
+    } else {
+      promptInput.blur();
     }
   };
 
@@ -5049,9 +5197,19 @@ export function createParchmentLayer({
     }
 
     const rawText = promptInput.value.trim();
-    const referenceImage = sketchPad?.exportReferencePng();
+    const hadSketchInk = sketchPad?.hasInk() ?? false;
+    const referenceImage = hadSketchInk ? sketchPad?.exportReferencePng() : undefined;
     const hasReferenceImage = Boolean(referenceImage);
     const targetRole = defaultRoleForScale(activeScale);
+
+    if (hadSketchInk && !hasReferenceImage) {
+      const exportErr =
+        "Could not export your sketch image. Try sketching again or add a text description.";
+      promptErrorEl.textContent = exportErr;
+      promptErrorEl.hidden = false;
+      showStatusMessage(exportErr, "warning", 4600);
+      return;
+    }
 
     if (!rawText && !hasReferenceImage) {
       const hint =
@@ -5106,14 +5264,22 @@ export function createParchmentLayer({
       return;
     }
 
-    const targetRect = pendingRegion.rect;
+    const regionRef = pendingRegion;
+    const targetRect = regionRef.rect;
+    const isRegenFromBackToEdit = Boolean(regionRef.fromBackToEdit);
+    const savedRegionDraft: RegionEditDraft = {
+      rect: { ...targetRect },
+      mode: regionMode,
+      text: rawText,
+      sketchSnapshot: sketchPad?.captureSnapshot(),
+    };
     const { width: stageW, height: stageH } = getStageSize();
     const regionAreaRatio =
       (targetRect.width * targetRect.height) /
       Math.max(1, stageW * stageH);
 
     // Do NOT deduct resources upfront — evaluate dynamically via Gemini and preview with Confirm/Cancel!
-    pendingRegion.generating = true;
+    regionRef.generating = true;
     clearPromptInlineError();
     regionModeRing.hidden = true;
     regionControlsBar.hidden = true;
@@ -5150,7 +5316,7 @@ export function createParchmentLayer({
           }).catch(() => undefined)
         : undefined;
 
-      if (!pendingRegion) {
+      if (pendingRegion !== regionRef) {
         return;
       }
 
@@ -5189,22 +5355,24 @@ export function createParchmentLayer({
         scale: activeScale,
         tier: MIN_STRUCTURE_TIER,
         role: targetRole,
-        bypassCache: false,
+        bypassCache: isRegenFromBackToEdit,
       });
 
+      if (pendingRegion !== regionRef) {
+        return;
+      }
+
       if (!result.ok) {
-        if (pendingRegion) {
-          pendingRegion.generating = false;
-          renderMarquee(targetRect, "invalid", "Retry");
-          regionModeRing.hidden = false;
-          regionControlsBar.hidden = false;
-          syncRegionControlsUi();
-          positionRegionControls(targetRect);
-          promptErrorEl.textContent = formatApiError(result.error);
-          promptErrorEl.hidden = false;
-          if (regionMode === "text") {
-            promptInput.focus();
-          }
+        regionRef.generating = false;
+        renderMarquee(targetRect, "invalid", "Retry");
+        regionModeRing.hidden = false;
+        regionControlsBar.hidden = false;
+        syncRegionControlsUi();
+        positionRegionControls(targetRect);
+        promptErrorEl.textContent = formatApiError(result.error);
+        promptErrorEl.hidden = false;
+        if (regionMode === "text") {
+          promptInput.focus();
         }
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
@@ -5252,6 +5420,7 @@ export function createParchmentLayer({
         sizeCategory: evaluation.sizeCategory,
         creationCategory: resolvedCategory,
         ...(drawingSubject ? { drawingPrompt: drawingSubject } : {}),
+        regionDraft: savedRegionDraft,
         concealsInside:
           targetRole === "structure" ? evaluation.concealsInside : false,
         canWork: true,
@@ -5263,8 +5432,8 @@ export function createParchmentLayer({
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Failed to generate drawing.";
-      if (pendingRegion) {
-        pendingRegion.generating = false;
+      if (pendingRegion === regionRef) {
+        regionRef.generating = false;
         renderMarquee(targetRect, "invalid", "Error");
         regionModeRing.hidden = false;
         regionControlsBar.hidden = false;

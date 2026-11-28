@@ -240,6 +240,18 @@ function extractPhoto(body: unknown): EspressoGeneratedPhoto | undefined {
   return undefined;
 }
 
+const SVG_DRAWABLE_ELEMENT_RE =
+  /<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i;
+
+function isCompleteDrawableSvg(candidate: string): boolean {
+  const start = candidate.search(/<svg\b/i);
+  const end = candidate.search(/<\/svg>/i);
+  if (start < 0 || end < start) {
+    return false;
+  }
+  return SVG_DRAWABLE_ELEMENT_RE.test(candidate.slice(start, end));
+}
+
 function extractSvgContent(body: unknown): string | undefined {
   if (!isRecord(body)) {
     return undefined;
@@ -249,7 +261,7 @@ function extractSvgContent(body: unknown): string | undefined {
     const first = choices[0];
     if (isRecord(first) && isRecord(first["message"])) {
       const content = first["message"]["content"];
-      if (typeof content === "string" && content.includes("<svg")) {
+      if (typeof content === "string" && isCompleteDrawableSvg(content)) {
         return content;
       }
     }
@@ -258,7 +270,7 @@ function extractSvgContent(body: unknown): string | undefined {
   const generatedImage = body["generated_image"];
   if (isRecord(generatedImage)) {
     const svg = generatedImage["svg"];
-    if (typeof svg === "string" && svg.includes("<svg")) {
+    if (typeof svg === "string" && isCompleteDrawableSvg(svg)) {
       return svg;
     }
   }

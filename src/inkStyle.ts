@@ -263,16 +263,20 @@ function organicTierPrefix(tier: number): string {
   }
 }
 
+const ARCHITECTURAL_DETAIL_CUE_PATTERN =
+  /\b(roof|pitched|conical|shingled|thatched|cap|dome|spire|arch|arched|door|doorway|window|windows|wall|walls|chimney|sails|facade|gable|gabled|battlement|battlements|porch|steeple|canopy|balcony|veranda|eaves|railing|turret|belfry)\b/i;
+
+function stripTrailingPromptPunctuation(text: string): string {
+  return text.trim().replace(/\s+/g, " ").replace(/[.,;:!\s]+$/, "");
+}
+
 /**
  * Frames a user's structure/region request as an explicit physical building or
  * architectural landmark exterior so occupation/workshop words like "blacksmith"
  * or "baker" generate the structure itself rather than a person or portrait.
  */
 export function normalizeStructureSubject(subject: string): string {
-  const cleaned = subject
-    .trim()
-    .replace(/\s+/g, " ")
-    .replace(/^(?:a|an|the)\s+/i, "");
+  const cleaned = stripTrailingPromptPunctuation(subject).replace(/^(?:a|an|the)\s+/i, "");
   if (!cleaned) {
     return "timber building exterior with pitched roof, walls, chimney, and doorway";
   }
@@ -285,7 +289,14 @@ export function normalizeStructureSubject(subject: string): string {
 
   const hasExterior = /\bexterior\b/i.test(cleaned);
   const hasBuildingNoun = EXPLICIT_BUILDING_NOUN_PATTERN.test(cleaned);
+  const hasArchitecturalDetails = ARCHITECTURAL_DETAIL_CUE_PATTERN.test(cleaned);
   const isOutdoorLandmark = OUTDOOR_LANDMARK_PATTERN.test(cleaned);
+
+  // Preserve rich multi-word architectural descriptions (such as Gemini's drawingPrompt
+  // for a conical windmill, dome, or stone tower) instead of forcing a pitched roof/chimney onto them.
+  if (hasBuildingNoun && hasArchitecturalDetails && cleaned.split(" ").length >= 5) {
+    return hasExterior ? cleaned : `${cleaned} exterior`;
+  }
 
   if (TRADE_OCCUPATION_PATTERN.test(cleaned) && !hasBuildingNoun) {
     return `${cleaned} workshop building exterior with pitched roof, stone chimney, timber walls, and doorway`;
@@ -342,7 +353,7 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
   prompt: string;
   kind: DrawingKind;
 } {
-  const cleanSubject = options.subject.trim().replace(/\s+/g, " ");
+  const cleanSubject = stripTrailingPromptPunctuation(options.subject);
   const tier = options.tier ?? 1;
   const tierDesc = getTierDescriptor(tier);
   const subjectWithoutArticle = cleanSubject.replace(/^(?:a|an|the)\s+/i, "");

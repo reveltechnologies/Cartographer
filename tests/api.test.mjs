@@ -710,6 +710,26 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     assert.equal(secondContent.length, 1);
     assert.equal(secondContent[0].type, "image_url");
 
+    // Rejects empty/shape-less SVG responses explicitly instead of caching or substituting a placeholder
+    const emptySvgClient = new EspressoClient({
+      apiKey: "espresso-empty-svg-secret",
+      cache: new SvgPromptCache({ cacheDir: path.join(dir, "empty-svg-cache") }),
+      rateLimiter: new SlidingWindowRateLimiter({ maxRequests: 10, windowMs: 1000 }),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    await assert.rejects(
+      () => emptySvgClient.generateDrawing({ prompt: "empty svg check" }),
+      (err) => err instanceof ApiServiceError && err.status === 502 && err.code === "invalid_svg_response",
+    );
+    assert.equal(emptySvgClient.cache.getStats().memoryEntries, 0);
+    assert.equal(emptySvgClient.cache.getStats().diskEntries, 0);
+
     // Rejects invalid MIME type cleanly with 400
     await assert.rejects(
       () => client.generateDrawing({ referenceImage: "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }),

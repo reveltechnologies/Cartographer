@@ -885,6 +885,9 @@ function sanitizeSvgMarkupStringFallback(
     throw new Error("Input does not contain a complete <svg> document.");
   }
   cleaned = cleaned.slice(startIdx, endIdx + "</svg>".length);
+  if (!/<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(cleaned)) {
+    throw new Error("SVG document contains no drawable vector elements.");
+  }
 
   // Remove dangerous element blocks and self-closing tags.
   for (const tag of FORBIDDEN_ELEMENTS) {
@@ -1730,6 +1733,9 @@ export function sanitizeSvgMarkup(
     throw new Error("Input does not contain a complete <svg> document.");
   }
   const sliced = trimmed.slice(startIdx, endIdx + "</svg>".length);
+  if (!/<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(sliced)) {
+    throw new Error("SVG document contains no drawable vector elements.");
+  }
 
   const parser = new DOMParser();
   const doc = parser.parseFromString(sliced, "image/svg+xml");

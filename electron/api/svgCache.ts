@@ -217,7 +217,11 @@ export class SvgPromptCache {
         fsp.readFile(svgPath, "utf8"),
         fsp.readFile(metaPath, "utf8"),
       ]);
-      if (!svg.includes("<svg")) {
+      if (
+        !/<svg\b/i.test(svg) ||
+        !/<\/svg>/i.test(svg) ||
+        !/<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(svg)
+      ) {
         return undefined;
       }
       const meta = parseDiskMeta(JSON.parse(metaRaw) as unknown);
