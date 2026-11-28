@@ -1,0 +1,54 @@
+CUSTOM NON-COMMERCIAL SOURCE-AVAILABLE LICENSE
+Copyright (c) 2026 Harun Yiğit Güven. All rights reserved.
+
+1. GRANT OF LIMITED LICENSE
+Subject to the terms and conditions of this License, the Licensor grants you a
+non-exclusive, non-transferable, revocable, worldwide right to view, download,
+compile, modify, and run the Software solely for:
+  (a) personal, non-commercial use and experimentation;
+  (b) educational or academic study; or
+  (c) evaluation, testing, and judging in connection with Big Berlin Hack
+      (November 28-29, 2026) and its associated submission or showcase
+      requirements.
+
+2. COMMERCIAL USE PROHIBITED
+You may NOT use, copy, modify, integrate, host, sublicense, sell, distribute,
+or otherwise exploit the Software—in whole or in part, standalone or combined
+with other works—for any Commercial Purpose without the Licensor's prior
+written permission.
+
+"Commercial Purpose" includes, without limitation:
+  (a) generating direct or indirect revenue, fees, ad income, or paid access;
+  (b) offering the Software or any product, service, API, feature, dataset,
+      or model output derived from it as part of a business, commercial
+      product, or paid or free commercial tier; or
+  (c) internal business, enterprise, or commercial product development by any
+      company, organization, or commercial entity (including hackathon sponsors
+      or partner companies) outside of limited hackathon judging and
+      evaluation.
+
+3. NO REDISTRIBUTION FOR COMMERCIAL GAIN & ATTRIBUTION
+You may share copies or modifications of the Software for non-commercial
+purposes only if:
+  (a) you do not charge any fee or bundle it with paid offerings;
+  (b) you include this License and the copyright notice above in all copies or
+      substantial portions of the Software; and
+  (c) you clearly mark any modified files as changed by you.
+
+4. THIRD-PARTY COMPONENTS
+The Software may include or interact with third-party libraries, SDKs, or
+services subject to their own licenses or terms (including APIs and hackathon
+partner tools). Nothing in this License limits your obligations under those
+third-party licenses or terms.
+
+5. COMMERCIAL LICENSING INQUIRIES
+To request a commercial license or other rights beyond those granted in Section 1,
+contact Harun Yiğit Güven at contact@yigitguven.net.
+
+6. NO WARRANTY & LIMITATION OF LIABILITY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
