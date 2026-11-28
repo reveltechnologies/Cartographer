@@ -493,7 +493,7 @@ export function setupDevTestPanel({
       const tierTag = item.role === "structure" ? ` T${item.tier}` : "";
       const loopTag =
         item.hasLoop && item.loopStatus
-          ? ` ${item.loopStatus === "playing" ? "▶" : item.loopStatus === "completed" ? "✓" : "⏸"}`
+          ? ` ${item.loopStatus === "playing" ? "▸" : item.loopStatus === "completed" ? "✓" : "‖"}`
           : "";
       selectBtn.textContent = `[${item.role.toUpperCase()}${tierTag}${loopTag}] ${item.label} (${Math.round(item.scale * 100)}%)`;
       selectBtn.addEventListener("click", () => {

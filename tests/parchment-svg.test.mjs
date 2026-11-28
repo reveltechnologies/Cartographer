@@ -12,6 +12,7 @@ import {
   validateRegionFit,
 } from "../src/regionFit.ts";
 import {
+  classifyDipPenTone,
   parseViewBoxDimensions,
   prepareSvgForParchment,
   sanitizeSvgMarkup,
@@ -45,18 +46,29 @@ test("sanitizeSvgMarkup strips scripts, event handlers, foreignObject, and exter
   assert.ok(result.svg.includes('viewBox="0 0 800 600"'));
 });
 
-test("sanitizeSvgMarkup normalizes saturated colors into monochrome sepia-black ink while keeping white transparent", () => {
+test("sanitizeSvgMarkup transforms painted colors into dip-pen open cores, ink hatching, and organic nib defs", () => {
   const colored =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="#ffffff"/><path d="M10 10 L90 90" fill="#d12a24" stroke="royalblue"/><circle cx="50" cy="50" r="20" style="fill: rgb(0, 180, 90); stroke: none;"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="#ffffff"/><path d="M10 10 L90 90" fill="#fbd78f" stroke="none"/><path d="M20 20 L80 80" fill="#7e4d2b" stroke="none"/><circle cx="50" cy="50" r="20" style="fill: rgb(0, 180, 90); stroke: none;"/></svg>';
 
   const result = sanitizeSvgMarkup(colored, { monochromeInk: true });
   assert.ok(result.svg.includes('fill="#ffffff"'));
-  assert.equal(result.svg.includes("#d12a24"), false);
-  assert.equal(result.svg.includes("royalblue"), false);
+  assert.ok(result.svg.includes('id="cartographer-dip-pen"'));
+  assert.ok(result.svg.includes('id="ink-hatch-light"'));
+  assert.ok(result.svg.includes('id="ink-crosshatch"'));
+  // Light plaster wall (#fbd78f) becomes open parchment core with crisp ink stroke
+  assert.ok(result.svg.includes('fill="none"'));
+  assert.ok(result.svg.includes('stroke-linecap="round"'));
+  // Darker wood roof (#7e4d2b) converts to transparent pen hatching instead of solid grey
+  assert.ok(result.svg.includes('fill="url(#ink-hatch-medium)"') || result.svg.includes('fill="url(#ink-hatch-light)"'));
+  assert.equal(result.svg.includes("#fbd78f"), false);
+  assert.equal(result.svg.includes("#7e4d2b"), false);
   assert.equal(result.svg.includes("rgb(0, 180, 90)"), false);
-  assert.ok(result.svg.includes("stroke: none"));
 
-  // Verify near-white snaps to #ffffff and black maps to deep dark sepia ink.
+  // Verify tone classification & ink color helpers
+  assert.equal(classifyDipPenTone("#fafafa"), "paper");
+  assert.equal(classifyDipPenTone("#fbd78f"), "open");
+  assert.equal(classifyDipPenTone("#7e4d2b"), "hatch_medium");
+  assert.equal(classifyDipPenTone("#111111"), "solid_ink");
   assert.equal(toMonochromeInkColor("#fafafa"), "#ffffff");
   assert.equal(toMonochromeInkColor("#000000"), "#1e130a");
   assert.equal(toMonochromeInkColor("none"), "none");
@@ -89,7 +101,8 @@ test("buildInkPrompt enforces monochrome ink style, town-first scale, region exp
   const townT1 = buildInkPrompt({ subject: "tavern", scale: "town", tier: 1 });
   assert.equal(townT1.kind, "drawing");
   assert.ok(townT1.prompt.includes("town tavern"));
-  assert.ok(townT1.prompt.includes("black ink pen drawing"));
+  assert.ok(townT1.prompt.includes("dip pen black ink line art"));
+  assert.ok(townT1.prompt.includes("no grey shading"));
 
   const townT3 = buildInkPrompt({ subject: "tavern", scale: "town", tier: 3 });
   assert.notEqual(townT3.prompt, townT1.prompt);

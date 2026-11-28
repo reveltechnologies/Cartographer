@@ -111,7 +111,7 @@ const SYSTEM_INSTRUCTION = [
   "- Use concrete map targets (e.g. 'North Dock', 'Market Square', 'Watchtower').",
   "- durationTicks must be a positive integer (1 to 100).",
   "- Include 1 to 4 reactive rules in reactions (for interruptions like storms, intruders, customers, or low supplies).",
-  "- drawingPromptSuggestion must be a short, concrete description of the NPC suitable for an SVG drawing generator (e.g. 'a medieval harbor ferryman holding a brass lantern').",
+  "- drawingPromptSuggestion must be a short, concrete description of the NPC suitable for a dip-pen black ink line-art illustration (e.g. 'a medieval harbor ferryman holding a brass lantern').",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
 

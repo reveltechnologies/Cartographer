@@ -511,7 +511,7 @@ export function createParchmentLayer({
   const globalPlayBtn = document.createElement("button");
   globalPlayBtn.type = "button";
   globalPlayBtn.className = "parchment-scale-btn";
-  globalPlayBtn.textContent = "⏸ Pause Loops";
+  globalPlayBtn.textContent = "‖ Pause Loops";
   globalPlayBtn.title = "Play or pause all NPC behavior loops";
 
   const globalStepBtn = document.createElement("button");
@@ -825,7 +825,7 @@ export function createParchmentLayer({
   const npcPlayPauseBtn = document.createElement("button");
   npcPlayPauseBtn.type = "button";
   npcPlayPauseBtn.className = "parchment-tool-btn parchment-tool-primary";
-  npcPlayPauseBtn.textContent = "▶ Play";
+  npcPlayPauseBtn.textContent = "▸ Play";
 
   const npcStepBtn = document.createElement("button");
   npcStepBtn.type = "button";
@@ -1117,7 +1117,7 @@ export function createParchmentLayer({
       }
     }
     globalLoopGroup.hidden = loopingCount === 0;
-    globalPlayBtn.textContent = playingCount > 0 ? "⏸ Pause Loops" : "▶ Play Loops";
+    globalPlayBtn.textContent = playingCount > 0 ? "‖ Pause Loops" : "▸ Play Loops";
   };
 
   const ensureNpcBadge = (item: ParchmentItemState): HTMLDivElement | undefined => {
@@ -1149,10 +1149,10 @@ export function createParchmentLayer({
     const prefix = rt.activeReaction
       ? "!"
       : rt.status === "playing"
-        ? "▶"
+        ? "▸"
         : rt.status === "completed"
           ? "✓"
-          : "⏸";
+          : "‖";
     badge.textContent = `${prefix} ${formatNpcStepSummary(rt)}`;
     badge.dataset["status"] = rt.activeReaction ? "reaction" : rt.status;
     badge.style.left = `${box.left + box.width * 0.5}px`;
@@ -1360,10 +1360,10 @@ export function createParchmentLayer({
           : formatCostShort(rule.drawCost);
         btn.title = `${MAP_SCALES.find((m) => m.id === scaleId)?.hint ?? rule.label} · Draw cost: ${drawCost}`;
       } else if (evaluation.canUnlockNow) {
-        btn.textContent = `★ ${rule.label}`;
+        btn.textContent = `✦ ${rule.label}`;
         btn.title = `Ready to expand! Click to unlock ${rule.label} scale (${formatCostShort(rule.unlockCost)}) — raises cap to T${rule.maxTier}, ${rule.maxStructures} structures, ${rule.maxNpcs} NPCs`;
       } else {
-        btn.textContent = `🔒 ${rule.label}`;
+        btn.textContent = `${rule.label} ·`;
         btn.title = evaluation.missingReason ?? `${rule.label} scale locked`;
       }
     }
@@ -1561,7 +1561,7 @@ export function createParchmentLayer({
     } else {
       const limits = getActiveLimits(progression);
       if (nextTier > limits.maxTier) {
-        upgradeBtn.textContent = `🔒 T${nextTier}`;
+        upgradeBtn.textContent = `T${nextTier} (locked)`;
         upgradeBtn.title = upgradeCheck.allowed
           ? `Upgrade to Tier ${nextTier}`
           : upgradeCheck.message;
@@ -1594,7 +1594,7 @@ export function createParchmentLayer({
         const currentStep = getCurrentNpcStep(rt);
         const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
         if (rt.activeReaction) {
-          npcStepReadout.textContent = `⚡ Reaction [${rt.activeReaction.priority}]: ${rt.activeReaction.trigger}`;
+          npcStepReadout.textContent = `Reaction [${rt.activeReaction.priority}]: ${rt.activeReaction.trigger}`;
           npcStepDetail.textContent = rt.activeReaction.response;
         } else {
           const stateWord =
@@ -1611,10 +1611,10 @@ export function createParchmentLayer({
         npcPlayPauseBtn.disabled = isBusy;
         npcPlayPauseBtn.textContent =
           rt.status === "playing"
-            ? "⏸ Pause"
+            ? "‖ Pause"
             : rt.status === "completed"
               ? "↻ Replay"
-              : "▶ Play";
+              : "▸ Play";
 
         npcStepBtn.hidden = false;
         npcStepBtn.disabled = isBusy;
@@ -1626,7 +1626,7 @@ export function createParchmentLayer({
             const chip = document.createElement("button");
             chip.type = "button";
             chip.className = "parchment-prompt-chip";
-            chip.textContent = `⚡ ${reaction.trigger}`;
+            chip.textContent = `› ${reaction.trigger}`;
             chip.title = reaction.response;
             chip.disabled = isBusy;
             chip.addEventListener("click", (ev) => {

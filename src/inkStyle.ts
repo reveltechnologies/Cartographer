@@ -123,9 +123,11 @@ const TIER_DESCRIPTORS: ReadonlyArray<TierDescriptor> = [
   },
 ];
 
-// Concise ink phrasing that F13 Espresso draws reliably without tripping 422;
-// svgSanitizer.ts also enforces strict monochrome dark-sepia ink on the SVG output.
-const INK_STYLE_SUFFIX = "black ink pen drawing with crosshatching";
+// Concise dip-pen ink phrasing that F13 Espresso draws cleanly without tripping 422;
+// svgSanitizer.ts additionally converts painted fills into open parchment cores,
+// varied-weight dip-pen outlines, organic nib texture, and pen hatching/stippling.
+const INK_STYLE_SUFFIX =
+  "dip pen black ink line art drawing with fine hatching, open white interior, no grey shading";
 
 export function getTierDescriptor(tier: number): TierDescriptor {
   const clamped = Math.max(
