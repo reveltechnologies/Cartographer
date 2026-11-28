@@ -3,6 +3,10 @@ Draw a living map on weathered parchment, design custom NPCs, and script their l
 
 ## Getting Started
 
+**One-click local launch (Windows):** Double-click [Cartographer.bat](./Cartographer.bat). It automatically installs dependencies and builds the app on first run, or launches immediately if already built. Pass `--rebuild` from a terminal to force a fresh build.
+
+Or run from the command line:
+
 ```bash
 npm install
 npm run dev
