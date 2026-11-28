@@ -46,20 +46,27 @@ test("sanitizeSvgMarkup strips scripts, event handlers, foreignObject, and exter
   assert.ok(result.svg.includes('viewBox="0 0 800 600"'));
 });
 
-test("sanitizeSvgMarkup transforms painted colors into dip-pen open cores, ink hatching, and organic nib defs", () => {
+test("sanitizeSvgMarkup transforms painted colors into calligraphic dip-pen open cores, curved hatching, corner overshoots, and tight icon crop", () => {
   const colored =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="#ffffff"/><path d="M10 10 L90 90" fill="#fbd78f" stroke="none"/><path d="M20 20 L80 80" fill="#7e4d2b" stroke="none"/><circle cx="50" cy="50" r="20" style="fill: rgb(0, 180, 90); stroke: none;"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#ffffff"/><path d="M120 40 L260 160" fill="#fbd78f" stroke="none"/><path d="M140 50 L240 150" fill="#f5f5f5" stroke="none"/><rect x="150" y="60" width="80" height="60" fill="#7e4d2b" stroke="none"/><line x1="150" y1="60" x2="230" y2="60" stroke="#222" stroke-width="2"/><circle cx="190" cy="100" r="20" style="fill: rgb(0, 180, 90); stroke: none;"/></svg>';
 
-  const result = sanitizeSvgMarkup(colored, { monochromeInk: true });
+  const result = sanitizeSvgMarkup(colored, { monochromeInk: true, tightSquareCrop: true });
   assert.ok(result.svg.includes('fill="#ffffff"'));
   assert.ok(result.svg.includes('id="cartographer-dip-pen"'));
   assert.ok(result.svg.includes('id="ink-hatch-light"'));
   assert.ok(result.svg.includes('id="ink-crosshatch"'));
-  // Light plaster wall (#fbd78f) becomes open parchment core with crisp ink stroke
-  assert.ok(result.svg.includes('fill="none"'));
-  assert.ok(result.svg.includes('stroke-linecap="round"'));
-  // Darker wood roof (#7e4d2b) converts to transparent pen hatching instead of solid grey
-  assert.ok(result.svg.includes('fill="url(#ink-hatch-medium)"') || result.svg.includes('fill="url(#ink-hatch-light)"'));
+  // Curved calligraphic hatching uses <path d="M ... Q ..."> rather than rigid ruler lines
+  assert.ok(/<pattern id="ink-hatch-light"[\s\S]*?<path d="M 0 0 Q /.test(result.svg));
+  // Interior rect gets calligraphic overshooting strokes
+  assert.ok(result.svg.includes('data-cartographer-rect-ink="true"'));
+  // Explicit <line> extends slightly past x1=150 and x2=230
+  assert.equal(result.svg.includes('x1="150"'), false);
+  // Light non-background shape (#f5f5f5) keeps a fine dip-pen contour instead of vanishing
+  assert.ok(result.svg.includes('stroke="#29190d"'));
+  // Tight square crop produces equal intrinsic width and height
+  assert.equal(result.intrinsicWidth, result.intrinsicHeight);
+  assert.ok(result.intrinsicWidth < 400);
+  // Original painted colors are stripped
   assert.equal(result.svg.includes("#fbd78f"), false);
   assert.equal(result.svg.includes("#7e4d2b"), false);
   assert.equal(result.svg.includes("rgb(0, 180, 90)"), false);
