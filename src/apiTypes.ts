@@ -110,6 +110,12 @@ export interface EconomyResourceBundle {
 
 export type StructureSizeCategory = "small" | "medium" | "large" | "grand";
 
+export type RegionCreationCategory =
+  | "nature"
+  | "structure"
+  | "landmark"
+  | "creative";
+
 export interface StructureEconomySpec {
   cost: EconomyResourceBundle;
   housingSlots: number;
@@ -117,7 +123,9 @@ export interface StructureEconomySpec {
   sizeCategory: StructureSizeCategory;
   concealsInside: boolean;
   summary: string;
+  category?: RegionCreationCategory;
   inferredSubject?: string;
+  drawingPrompt?: string;
 }
 
 export interface EvaluateStructureRequest {

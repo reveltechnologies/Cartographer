@@ -1,4 +1,4 @@
-import type { DrawingKind } from "./apiTypes";
+import type { DrawingKind, RegionCreationCategory } from "./apiTypes";
 
 export type MapScale = "town" | "district" | "region" | "continent";
 
@@ -143,11 +143,29 @@ const TIER_DESCRIPTORS: ReadonlyArray<TierDescriptor> = [
 const STRUCTURE_NO_PEOPLE_GUARDRAIL =
   "empty uninhabited architectural building exterior map landmark only, roof walls and doorway, strictly no people, no humans, no characters, no sitting workers, no figures, no portraits";
 
+const NATURE_NO_BUILDING_GUARDRAIL =
+  "pure natural organic scenery subject only, strictly uninhabited, no people, no humans, no characters, no portraits";
+
+const LANDMARK_NO_PEOPLE_GUARDRAIL =
+  "isolated outdoor map landmark or prop only, strictly no people, no humans, no characters, no sitting workers, no portraits";
+
+const CREATIVE_FAITHFUL_GUARDRAIL =
+  "faithful hand-drawn fantasy illustration of this exact subject only, strictly uninhabited, no people, no humans, no characters, no portraits";
+
 const STRUCTURE_INK_STYLE_SUFFIX =
   "bold hand-inked dip pen black ink architectural illustration, thick and thin nib linework, crisp dark outlines, open unshaded white interiors, clear gaps between lines, sparse curved ink hatching, no faint pencil lines, no solid black fills, no grey shading";
 
+const ORGANIC_INK_STYLE_SUFFIX =
+  "bold hand-inked dip pen black ink illustration, thick and thin nib linework, crisp dark outlines, open unshaded white interiors, clear gaps between lines, sparse curved ink hatching, no faint pencil lines, no solid black fills, no grey shading";
+
 const NPC_INK_STYLE_SUFFIX =
   "bold hand-inked dip pen black ink illustration, expressive thick and thin nib outlines, open unshaded white interior, clear gaps between lines, sparse curved pen hatching, no faint pencil lines, no solid black fills, no grey shading";
+
+const CREATIVE_SUBJECT_PATTERN =
+  /\b(floating|flying|portal|hourglass|astrolabe|orrery|airship|clockwork|celestial|arcane|enchanted|levitating|ethereal|constellation|teleporter|dimensional)\b/i;
+
+const NATURE_SUBJECT_PATTERN =
+  /\b(tree|trees|oak|pine|willow|birch|elder|sapling|forest|woods|grove|bush|shrub|hedge|flower|flowers|blossom|vine|vines|ivy|mushroom|mushrooms|toadstool|fungus|pond|lake|waterfall|cascade|spring|geyser|river|stream|brook|rock|rocks|boulder|boulders|cliff|crag|mountain|hill|hillock|meadow|glade|clearing|cave|cavern|crystal|crystals|garden|orchard|reef|swamp|marsh|oasis|volcano|island)\b/i;
 
 const ARCHITECTURAL_PLACE_EXPANSIONS: ReadonlyArray<{
   pattern: RegExp;
@@ -187,7 +205,63 @@ const OUTDOOR_LANDMARK_PATTERN =
   /\b(well|gate|bridge|lane|road|street|alley|path|fountain|arch|dock|pier|wall|courtyard|square|yard|monument|statue|obelisk|plaza|harbor|wharf)\b/i;
 
 const EXPLICIT_BUILDING_NOUN_PATTERN =
-  /\b(building|house|shop|workshop|smithy|forge|hall|cottage|tower|mill|windmill|watermill|chapel|church|abbey|barn|stable|stables|warehouse|granary|shed|hut|cabin|manor|citadel|fortress|keep|castle|pavilion|booth|stall|inn|tavern|lighthouse|library|guildhall|watchtower|bakery|brewery|armory|tannery|barracks|temple|shrine)\b/i;
+  /\b(building|house|treehouse|shop|workshop|smithy|forge|hall|cottage|tower|mill|windmill|watermill|chapel|church|abbey|barn|stable|stables|warehouse|granary|shed|hut|cabin|manor|citadel|fortress|keep|castle|pavilion|booth|stall|inn|tavern|lighthouse|library|guildhall|watchtower|bakery|brewery|armory|tannery|barracks|temple|shrine|bazaar|market)\b/i;
+
+const LANDMARK_PROP_PATTERN =
+  /\b(well|gate|bridge|lane|road|street|alley|path|fountain|arch|archway|dock|pier|wall|courtyard|square|yard|monument|statue|obelisk|plaza|harbor|wharf|lantern|lamp|lamppost|campfire|bonfire|altar|signpost|banner|cart|wagon|boat|ship|totem|pillar|ruins|stone circle|menhir|cairn)\b/i;
+
+/**
+ * Classifies a player's creation prompt into nature, structure, landmark, or creative
+ * so natural and imaginative subjects (like a giant magical tree with hanging lights)
+ * are never forced into house/building assumptions.
+ */
+export function classifyCreationCategory(subject: string): RegionCreationCategory {
+  const cleaned = subject.trim().replace(/\s+/g, " ");
+  if (!cleaned) {
+    return "creative";
+  }
+
+  for (const entry of ARCHITECTURAL_PLACE_EXPANSIONS) {
+    if (entry.pattern.test(cleaned)) {
+      return "structure";
+    }
+  }
+
+  const hasExplicitBuilding = EXPLICIT_BUILDING_NOUN_PATTERN.test(cleaned);
+  if (hasExplicitBuilding || TRADE_OCCUPATION_PATTERN.test(cleaned)) {
+    return "structure";
+  }
+
+  if (CREATIVE_SUBJECT_PATTERN.test(cleaned)) {
+    return "creative";
+  }
+
+  if (NATURE_SUBJECT_PATTERN.test(cleaned)) {
+    return "nature";
+  }
+
+  if (LANDMARK_PROP_PATTERN.test(cleaned) || OUTDOOR_LANDMARK_PATTERN.test(cleaned)) {
+    return "landmark";
+  }
+
+  return "creative";
+}
+
+function organicTierPrefix(tier: number): string {
+  const clamped = Math.max(MIN_STRUCTURE_TIER, Math.min(MAX_STRUCTURE_TIER, Math.round(tier)));
+  switch (clamped) {
+    case 1:
+      return "";
+    case 2:
+      return "flourishing ";
+    case 3:
+      return "grand ancient ";
+    case 4:
+      return "majestic monumental ";
+    default:
+      return "mythic colossal ";
+  }
+}
 
 /**
  * Frames a user's structure/region request as an explicit physical building or
@@ -255,12 +329,14 @@ export interface BuildInkPromptOptions {
   scale: MapScale;
   tier?: number;
   kind?: DrawingKind;
+  category?: RegionCreationCategory;
   hasReferenceImage?: boolean;
 }
 
 /**
- * Builds a concise, F13-Espresso-compatible prompt that frames the subject at
- * town-first scale (or expanded district/region/continent scale) in black ink style.
+ * Builds a concise, F13-Espresso-compatible prompt that faithfully respects the
+ * creation's category (nature, structure, landmark, or creative) instead of
+ * forcing building/house assumptions onto natural or imaginative requests.
  */
 export function buildInkPrompt(options: BuildInkPromptOptions): {
   prompt: string;
@@ -300,10 +376,46 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
     };
   }
 
+  const category: RegionCreationCategory =
+    options.category ??
+    (cleanSubject ? classifyCreationCategory(cleanSubject) : "creative");
+  const refClause = hasRef ? " matching this hand-drawn reference sketch" : "";
+
+  if (category === "nature") {
+    const core =
+      subjectWithoutArticle || "natural fantasy landscape feature";
+    const tierPrefix = organicTierPrefix(tier);
+    return {
+      kind: "drawing",
+      prompt: `${tierPrefix}${core}${refClause}, ${NATURE_NO_BUILDING_GUARDRAIL}, ${ORGANIC_INK_STYLE_SUFFIX}`,
+    };
+  }
+
+  if (category === "creative") {
+    const core =
+      subjectWithoutArticle ||
+      (hasRef ? "hand-drawn fantasy map creation" : "fantasy map creation");
+    const tierPrefix = organicTierPrefix(tier);
+    return {
+      kind: "drawing",
+      prompt: `${tierPrefix}${core}${refClause}, ${CREATIVE_FAITHFUL_GUARDRAIL}, ${ORGANIC_INK_STYLE_SUFFIX}`,
+    };
+  }
+
+  if (category === "landmark") {
+    const core = subjectWithoutArticle || "outdoor fantasy landmark";
+    const tierPrefix = organicTierPrefix(tier);
+    return {
+      kind: "drawing",
+      prompt: `${tierPrefix}${core}${refClause}, ${LANDMARK_NO_PEOPLE_GUARDRAIL}, ${ORGANIC_INK_STYLE_SUFFIX}`,
+    };
+  }
+
+  // Category === "structure": keep architecture-only exterior guardrails so words like
+  // "blacksmith", "tavern", or "bakery" draw physical buildings without people/portraits.
   const architecturalSubject = cleanSubject
     ? normalizeStructureSubject(subjectWithoutArticle)
-    : "architectural building landmark exterior with pitched roof, walls, and doorway";
-  const refClause = hasRef ? " matching this hand-drawn reference sketch" : "";
+    : "architectural building exterior with pitched roof, walls, and doorway";
 
   if (options.scale === "district") {
     return {
@@ -312,7 +424,7 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
     };
   }
 
-  // Default: town-first scale (small town structures, landmarks, lanes).
+  // Default: town-first scale (small town buildings & workshops).
   return {
     kind: "drawing",
     prompt: `a ${tierDesc.architecturalDetail} town ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,

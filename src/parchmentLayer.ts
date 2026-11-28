@@ -12,9 +12,11 @@ import type {
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
   NpcActionType,
+  RegionCreationCategory,
   StructureSizeCategory,
 } from "./apiTypes";
 import {
+  classifyCreationCategory,
   formatStructureLabel,
   getTierDescriptor,
   MAP_SCALES,
@@ -120,6 +122,8 @@ export interface PlaceSvgInput {
   housingCost?: number;
   visitYield?: ResourceBundle;
   sizeCategory?: StructureSizeCategory;
+  creationCategory?: RegionCreationCategory;
+  drawingPrompt?: string;
   concealsInside?: boolean;
   canWork?: boolean;
   grantsWorkYield?: boolean;
@@ -160,6 +164,7 @@ export interface ParchmentItemSnapshot {
 
 export interface GenerateParchmentItemRequest {
   subject: string;
+  category?: RegionCreationCategory;
   referenceImage?: string;
   scale: MapScale;
   tier: number;
@@ -239,6 +244,8 @@ interface ParchmentItemState {
   housingCost: number;
   visitYield: ResourceBundle | undefined;
   sizeCategory: StructureSizeCategory | undefined;
+  creationCategory: RegionCreationCategory;
+  drawingPrompt: string | undefined;
   concealsInside: boolean;
   canWork: boolean;
   grantsWorkYield: boolean;
@@ -282,6 +289,8 @@ interface PendingPreviewState {
   housingCost: number;
   visitYield: ResourceBundle | undefined;
   sizeCategory: StructureSizeCategory | undefined;
+  creationCategory?: RegionCreationCategory;
+  drawingPrompt?: string;
   concealsInside: boolean;
   canWork: boolean;
   grantsWorkYield: boolean;
@@ -2553,7 +2562,7 @@ export function createParchmentLayer({
 
     const meta = MAP_SCALES.find((entry) => entry.id === activeScale) ?? MAP_SCALES[0]!;
     promptInput.placeholder = hasSketch
-      ? "Optional label for your sketch (e.g. tavern, watchtower)..."
+      ? "Optional notes for your sketch (e.g. lantern tree, tavern, crystal pond)..."
       : meta.placeholder;
 
     const canSketchNow = Boolean(pendingRegion && !isGenerating && isSketch);
@@ -2621,7 +2630,7 @@ export function createParchmentLayer({
     }
 
     promptInput.placeholder = sketchPad?.hasInk()
-      ? "Optional label for your sketch (e.g. tavern, watchtower)..."
+      ? "Optional notes for your sketch (e.g. lantern tree, tavern, crystal pond)..."
       : meta.placeholder;
     suggestionRow.hidden = activeScale !== "town";
   };
@@ -3168,6 +3177,12 @@ export function createParchmentLayer({
       housingCost: preview.housingCost,
       ...(preview.visitYield !== undefined ? { visitYield: preview.visitYield } : {}),
       ...(preview.sizeCategory !== undefined ? { sizeCategory: preview.sizeCategory } : {}),
+      ...(preview.creationCategory !== undefined
+        ? { creationCategory: preview.creationCategory }
+        : {}),
+      ...(preview.drawingPrompt !== undefined
+        ? { drawingPrompt: preview.drawingPrompt }
+        : {}),
       concealsInside: preview.concealsInside,
       canWork: preview.canWork,
       grantsWorkYield: preview.grantsWorkYield,
@@ -4660,7 +4675,8 @@ export function createParchmentLayer({
 
     try {
       const result = await generateItem({
-        subject: item.subject,
+        subject: item.drawingPrompt || item.subject,
+        category: item.creationCategory,
         scale: item.scaleLevel,
         tier: item.tier,
         role: item.role,
@@ -4746,7 +4762,8 @@ export function createParchmentLayer({
       const mapContext = getMapContext();
       const [result, evalRes] = await Promise.all([
         generateItem({
-          subject: item.subject,
+          subject: item.drawingPrompt || item.subject,
+          category: item.creationCategory,
           scale: item.scaleLevel,
           tier: nextTier,
           role: item.role,
@@ -5104,36 +5121,76 @@ export function createParchmentLayer({
     regionMarquee.dataset["sketchActive"] = "false";
 
     const statusSubject = rawText || "your sketch";
-    renderMarquee(targetRect, "generating", `Inking ${rawText ? `"${rawText}"` : "sketch"}…`);
+    renderMarquee(
+      targetRect,
+      "generating",
+      evaluateStructure
+        ? `Interpreting ${rawText ? `"${rawText}"` : "sketch"}…`
+        : `Inking ${rawText ? `"${rawText}"` : "sketch"}…`,
+    );
     showStatusMessage(
-      `Inking ${statusSubject} & appraising town value (${activeScale} scale)…`,
+      `Interpreting ${statusSubject} & appraising map value (${activeScale} scale)…`,
       "info",
     );
 
     try {
       const mapContext = getMapContext();
-      const [result, evalResult] = await Promise.all([
-        generateItem({
-          subject: rawText,
-          ...(referenceImage !== undefined ? { referenceImage } : {}),
-          scale: activeScale,
-          tier: MIN_STRUCTURE_TIER,
-          role: targetRole,
-          bypassCache: false,
-        }),
-        evaluateStructure
-          ? evaluateStructure({
-              ...(rawText ? { subject: rawText } : {}),
-              ...(referenceImage !== undefined ? { referenceImage } : {}),
+      // Run Gemini first so it classifies the player's true intent (nature, structure,
+      // landmark, or creative) and shapes a faithful prompt without forcing houses/buildings.
+      const evalResult = evaluateStructure
+        ? await evaluateStructure({
+            ...(rawText ? { subject: rawText } : {}),
+            ...(referenceImage !== undefined ? { referenceImage } : {}),
+            scale: activeScale,
+            tier: MIN_STRUCTURE_TIER,
+            regionAreaRatio,
+            widthPx: Math.round(targetRect.width),
+            heightPx: Math.round(targetRect.height),
+            ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
+          }).catch(() => undefined)
+        : undefined;
+
+      if (!pendingRegion) {
+        return;
+      }
+
+      const fallbackSubject =
+        rawText || (targetRole === "map" ? "Sketched Map" : "Sketched Creation");
+      const evaluation =
+        evalResult && evalResult.ok
+          ? evalResult.data.evaluation
+          : computeFallbackStructureEconomy({
+              subject: fallbackSubject,
               scale: activeScale,
               tier: MIN_STRUCTURE_TIER,
               regionAreaRatio,
-              widthPx: Math.round(targetRect.width),
-              heightPx: Math.round(targetRect.height),
-              ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
-            }).catch(() => undefined)
-          : Promise.resolve(undefined),
-      ]);
+              role: targetRole === "map" ? "map" : "structure",
+            });
+      const source: "gemini" | "fallback" =
+        evalResult && evalResult.ok ? "gemini" : "fallback";
+
+      const resolvedSubject =
+        rawText || evaluation.inferredSubject?.trim() || fallbackSubject;
+      const resolvedCategory: RegionCreationCategory =
+        evaluation.category ?? classifyCreationCategory(resolvedSubject);
+      const drawingSubject =
+        evaluation.drawingPrompt?.trim() || (rawText || evaluation.inferredSubject?.trim() || "");
+
+      renderMarquee(targetRect, "generating", `Inking "${resolvedSubject}"…`);
+      showStatusMessage(
+        `Inking "${resolvedSubject}" (${resolvedCategory} · ${activeScale} scale)…`,
+        "info",
+      );
+
+      const result = await generateItem({
+        subject: drawingSubject,
+        category: resolvedCategory,
+        ...(referenceImage !== undefined ? { referenceImage } : {}),
+        scale: activeScale,
+        tier: MIN_STRUCTURE_TIER,
+        role: targetRole,
+        bypassCache: false,
+      });
 
       if (!result.ok) {
         if (pendingRegion) {
@@ -5152,23 +5209,6 @@ export function createParchmentLayer({
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
       }
-
-      const fallbackSubject =
-        rawText || (targetRole === "map" ? "Sketched Map" : "Sketched Structure");
-      const evaluation =
-        evalResult && evalResult.ok
-          ? evalResult.data.evaluation
-          : computeFallbackStructureEconomy({
-              subject: fallbackSubject,
-              scale: activeScale,
-              tier: MIN_STRUCTURE_TIER,
-              regionAreaRatio,
-              role: targetRole === "map" ? "map" : "structure",
-            });
-      const source: "gemini" | "fallback" =
-        evalResult && evalResult.ok ? "gemini" : "fallback";
-      const resolvedSubject =
-        rawText || evaluation.inferredSubject?.trim() || fallbackSubject;
 
       const prepared = prepareSvgForParchment(result.data.svg, {
         monochromeInk: true,
@@ -5210,6 +5250,8 @@ export function createParchmentLayer({
         housingCost: 0,
         visitYield: evaluation.visitYield,
         sizeCategory: evaluation.sizeCategory,
+        creationCategory: resolvedCategory,
+        ...(drawingSubject ? { drawingPrompt: drawingSubject } : {}),
         concealsInside:
           targetRole === "structure" ? evaluation.concealsInside : false,
         canWork: true,
@@ -6291,6 +6333,9 @@ export function createParchmentLayer({
       housingCost,
       visitYield,
       sizeCategory,
+      creationCategory:
+        input.creationCategory ?? classifyCreationCategory(subject),
+      drawingPrompt: input.drawingPrompt,
       concealsInside,
       canWork,
       grantsWorkYield,

@@ -1,6 +1,7 @@
 import type {
   DraftedNpcSpec,
   NpcActionType,
+  RegionCreationCategory,
   StructureEconomySpec,
   StructureSizeCategory,
 } from "./apiTypes";
@@ -468,10 +469,10 @@ export function classifyRegionSize(regionAreaRatio: number): StructureSizeCatego
 }
 
 const NON_HABITABLE_LANDMARK_RE =
-  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier|garden|park)\b/i;
+  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier|garden|park|tree|trees|oak|pine|willow|forest|grove|bush|flower|mushroom|pond|lake|waterfall|river|rock|boulder|cliff|crystal|lantern|bonfire|campfire|portal|altar)\b/i;
 
 const OPEN_AIR_LANDMARK_RE =
-  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|arch|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier|garden|park|stall|market stall|tree|forest|river)\b/i;
+  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|arch|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier|garden|park|stall|market stall|tree|trees|oak|pine|willow|forest|grove|bush|flower|mushroom|pond|lake|waterfall|river|rock|boulder|cliff|crystal|lantern|bonfire|campfire|portal|altar)\b/i;
 
 const NON_WORKING_NPC_ROLE_RE =
   /\b(joker|jester|fool|clown|bard|minstrel|troubadour|entertainer|wanderer|loafer|idler|stroller|singer|dancer|poet|dreamer|beggar|drifter|cat|dog|pet|stray)\b/i;
@@ -518,20 +519,44 @@ export function doesStructureConcealInside(
  * Deterministic, size-and-scale-aware fallback structure economy evaluator used
  * whenever Gemini is offline, unconfigured, or returns an error.
  */
+const FALLBACK_NATURE_RE =
+  /\b(tree|trees|oak|pine|willow|forest|woods|grove|bush|flower|vine|mushroom|pond|lake|waterfall|river|rock|boulder|cliff|garden|orchard|spring|cave)\b/i;
+
+const FALLBACK_BUILDING_RE =
+  /\b(building|house|treehouse|shop|workshop|smithy|forge|hall|cottage|tower|mill|windmill|chapel|church|abbey|barn|stable|warehouse|shed|hut|cabin|manor|citadel|castle|keep|inn|tavern|lighthouse|library|guildhall|watchtower|bakery|brewery|blacksmith|carpenter|apothecary|alchemist|market)\b/i;
+
+function inferFallbackCategory(subject: string): RegionCreationCategory {
+  if (FALLBACK_BUILDING_RE.test(subject)) {
+    return "structure";
+  }
+  if (FALLBACK_NATURE_RE.test(subject)) {
+    return "nature";
+  }
+  if (NON_HABITABLE_LANDMARK_RE.test(subject)) {
+    return "landmark";
+  }
+  return "creative";
+}
+
 export function computeFallbackStructureEconomy(input: {
   subject: string;
   scale: MapScale;
   tier?: number;
   regionAreaRatio?: number;
   role?: "map" | "structure";
+  category?: RegionCreationCategory;
 }): StructureEconomySpec {
-  const subject = input.subject.trim() || "structure";
+  const subject = input.subject.trim() || "creation";
   const tier = Math.max(1, Math.min(MAX_STRUCTURE_TIER, Math.round(input.tier ?? 1)));
   const areaRatio = Number.isFinite(input.regionAreaRatio)
     ? Math.max(0.01, Math.min(0.6, input.regionAreaRatio!))
     : 0.06;
   const sizeCategory = classifyRegionSize(areaRatio);
-  const concealsInside = doesStructureConcealInside(subject, input.role ?? "structure");
+  const category: RegionCreationCategory =
+    input.category ?? inferFallbackCategory(subject);
+  const concealsInside =
+    category === "structure" &&
+    doesStructureConcealInside(subject, input.role ?? "structure");
 
   const sizeMultiplier =
     sizeCategory === "grand"
@@ -562,7 +587,11 @@ export function computeFallbackStructureEconomy(input: {
   };
 
   let housingSlots = 0;
-  if (input.role !== "map" && !NON_HABITABLE_LANDMARK_RE.test(subject)) {
+  if (
+    input.role !== "map" &&
+    category === "structure" &&
+    !NON_HABITABLE_LANDMARK_RE.test(subject)
+  ) {
     const baseHousing = HIGH_HOUSING_RE.test(subject) ? 2 : 1;
     const sizeBonus =
       sizeCategory === "grand"
@@ -601,13 +630,20 @@ export function computeFallbackStructureEconomy(input: {
 
   const sizeLabel = sizeCategory.charAt(0).toUpperCase() + sizeCategory.slice(1);
   const housingText =
-    housingSlots > 0 ? `+${housingSlots} housing` : "landmark (0 housing)";
+    housingSlots > 0
+      ? `+${housingSlots} housing`
+      : category === "nature"
+        ? "nature feature (0 housing)"
+        : category === "creative"
+          ? "creative landmark (0 housing)"
+          : "landmark (0 housing)";
 
   return {
     cost,
     housingSlots,
     visitYield,
     sizeCategory,
+    category,
     concealsInside,
     summary: `${sizeLabel} ${subject} · ${housingText}`,
   };

@@ -20,6 +20,7 @@ import {
   type NpcActionType,
   type NpcLoopReaction,
   type NpcLoopStep,
+  type RegionCreationCategory,
   type StructureEconomySpec,
   type StructureSizeCategory,
 } from "./types.js";
@@ -162,31 +163,49 @@ const STRUCTURE_EVALUATION_SCHEMA = {
       type: "STRING",
       enum: ["small", "medium", "large", "grand"],
     },
+    category: {
+      type: "STRING",
+      enum: ["nature", "structure", "landmark", "creative"],
+    },
     concealsInside: { type: "BOOLEAN" },
     summary: { type: "STRING" },
     inferredSubject: { type: "STRING" },
+    drawingPrompt: { type: "STRING" },
   },
   required: [
     "cost",
     "housingSlots",
     "visitYield",
     "sizeCategory",
+    "category",
     "concealsInside",
     "summary",
+    "inferredSubject",
+    "drawingPrompt",
   ],
 };
 
 const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
-  "You are the town economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
-  "Evaluate a newly drawn building or landmark based on its subject, optional hand-drawn reference sketch image, drawn parchment footprint size, tier, and map scale.",
+  "You are the creation interpreter and town economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
+  "Inspect the player's text and/or attached hand-drawn sketch image along with the drawn footprint size, tier, and map scale.",
+  "Players can create ANYTHING they imagine on the map—NOT just houses or buildings! They may draw or ask for:",
+  "- nature: trees, giant magical tree with hanging lights, ancient oak, glowing mushrooms, pond, waterfall, rock formation, crystal grove, flower garden, cliff.",
+  "- structure: buildings & architecture (tavern, blacksmith, cottage, watchtower, bakery, windmill, castle, chapel, treehouse, library, guildhall).",
+  "- landmark: outdoor landmarks & props (stone well, fountain, bridge, market stall, stone gate, bonfire, statue, obelisk, signpost, dock, lantern post).",
+  "- creative: imaginative, whimsical, or unusual creations (floating crystal island, glowing rune portal, giant hourglass, celestial astrolabe, enchanted archway).",
+  "CRITICAL INTERPRETATION RULES:",
+  "- NEVER force a house, building, roof, walls, or chimney onto a natural, landmark, or creative request or rough sketch!",
+  "- Faithfully honor rough, playful, or imaginative sketches and prompts (e.g., if the player asks for or sketches a giant magical tree with hanging lights, classify as 'nature', keep it purely a giant tree with hanging lights/lanterns on its branches, and NEVER turn it into a cottage or house).",
+  "- category: choose exactly one of 'nature', 'structure', 'landmark', or 'creative'.",
+  "- inferredSubject: concise 1-4 word display title faithfully naming the creation (e.g., 'Giant Lantern Tree', 'Ancient Oak', 'Tavern', 'Stone Well', 'Glowing Portal').",
+  "- drawingPrompt: concise, vivid 6-28 word visual description for the vector ink illustrator that faithfully depicts the player's exact subject and visual details without style buzzwords. For 'structure', describe the physical building exterior (roof, walls, doorway, workshop details) with no people. For 'nature', 'landmark', or 'creative', describe ONLY that exact natural feature, prop, or imaginative object with NO houses, NO generic buildings, and NO people.",
   "Economy guidelines:",
   "- Resources are Ink, Coins, and Supplies. Players start with 60 Ink, 80 Coins, 40 Supplies.",
-  "- Larger drawn footprints and higher tiers/scales MUST cost more AND grant better housing/yields than small ones.",
-  "- Typical Town T1 small structure cost: ink 8-14, coins 8-16, supplies 0-8. Large Town T1 structure (e.g. large tavern/guildhall): ink 16-28, coins 20-38, supplies 8-16.",
-  "- housingSlots (integer 0 to 8): lodging/dwelling/workshop buildings grant housing slots proportional to size & tier (e.g. small cottage/workshop: 1-2, medium tavern/inn/house: 2-3, large tavern/inn/manor: 3-5). Non-habitable landmarks like a stone well, cobblestone lane, road, bridge, gate, or statue grant 0 housing slots.",
-  "- visitYield (ink 0-18, coins 0-28, supplies 0-22): resources produced each time a WORKING NPC visits or works at this structure. Match the building's trade (e.g. tavern yields coins + ink; blacksmith/bakery/mill yields supplies + coins; market yields coins + supplies; library/chapel yields ink + coins) and scale up with footprint size and tier.",
-  "- concealsInside (boolean): true for enclosed roofed buildings with interiors that hide an NPC who enters them (tavern, inn, house, home, cottage, blacksmith, bakery, chapel, guildhall, tower, barn, library, shop). false for open-air landmarks where an NPC remains visible outdoors (stone well, cobblestone lane, road, street, bridge, market stall, plaza, square, garden, fountain, gate arch, dock).",
-  "- inferredSubject: when a hand-drawn sketch image is provided without a text label (or with a generic label), identify the sketched medieval building/landmark in 1 to 3 concise words (e.g. 'Timber Cottage', 'Watchtower', 'Windmill', 'Stone Bridge', 'Tavern').",
+  "- Larger drawn footprints and higher tiers/scales cost more and grant stronger yields/housing.",
+  "- Typical Town T1 small creation cost: ink 8-14, coins 6-16, supplies 0-8. Large Town T1 creation: ink 16-28, coins 16-36, supplies 6-16.",
+  "- housingSlots (integer 0 to 8): ONLY habitable buildings/dwellings/workshops grant housing slots (e.g. cottage/workshop: 1-2, tavern/inn/house: 2-5). Natural features (trees, ponds, waterfalls, crystals), outdoor landmarks (wells, lanes, bridges, statues, lanterns), and non-habitable creative objects MUST grant 0 housingSlots (unless explicitly habitable like a treehouse).",
+  "- visitYield (ink 0-18, coins 0-28, supplies 0-22): resources produced when a WORKING NPC visits/gathers/works there (e.g. magical tree or shrine yields ink + supplies; orchard/forest yields supplies; tavern yields coins + ink; blacksmith yields supplies + coins).",
+  "- concealsInside (boolean): true ONLY for enclosed roofed structures with interiors that hide an NPC (tavern, inn, cottage, house, blacksmith, bakery, chapel, tower, library, treehouse). false for open-air nature (trees, gardens, ponds, rocks), landmarks (well, lane, bridge, market stall, gate, statue), and open creative objects.",
   "- summary: a concise 1-sentence appraisal (max 90 chars).",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
@@ -577,21 +596,38 @@ function validateStructureEvaluation(
       ? rawSize
       : fallbackSize;
 
+  const rawCategory = raw["category"];
+  const category: RegionCreationCategory | undefined =
+    rawCategory === "nature" ||
+    rawCategory === "structure" ||
+    rawCategory === "landmark" ||
+    rawCategory === "creative"
+      ? rawCategory
+      : undefined;
+
   const inferredSubject =
     typeof raw["inferredSubject"] === "string" && raw["inferredSubject"].trim()
       ? raw["inferredSubject"].trim().slice(0, 48)
       : undefined;
-  const effectiveSubject = subject || inferredSubject || "Sketched Structure";
+  const drawingPrompt =
+    typeof raw["drawingPrompt"] === "string" && raw["drawingPrompt"].trim()
+      ? raw["drawingPrompt"].trim().slice(0, 260)
+      : undefined;
+  const effectiveSubject = subject || inferredSubject || "Sketched Creation";
 
   const concealsInside =
     typeof raw["concealsInside"] === "boolean"
       ? raw["concealsInside"]
-      : !OPEN_AIR_STRUCTURE_RE.test(effectiveSubject);
+      : category !== undefined && category !== "structure"
+        ? false
+        : !OPEN_AIR_STRUCTURE_RE.test(effectiveSubject);
 
   const summary =
     typeof raw["summary"] === "string" && raw["summary"].trim()
       ? raw["summary"].trim().slice(0, 140)
-      : `${sizeCategory} ${effectiveSubject} (+${housingSlots} housing)`;
+      : housingSlots > 0
+        ? `${sizeCategory} ${effectiveSubject} (+${housingSlots} housing)`
+        : `${sizeCategory} ${effectiveSubject}`;
 
   const spec: StructureEconomySpec = {
     cost,
@@ -601,8 +637,14 @@ function validateStructureEvaluation(
     concealsInside,
     summary,
   };
+  if (category !== undefined) {
+    spec.category = category;
+  }
   if (inferredSubject !== undefined) {
     spec.inferredSubject = inferredSubject;
+  }
+  if (drawingPrompt !== undefined) {
+    spec.drawingPrompt = drawingPrompt;
   }
   return spec;
 }
@@ -899,15 +941,15 @@ export class GeminiNpcCompiler {
         : "standard";
 
     const lines = [
-      `Structure Subject: ${subject || "(inferred from attached hand-drawn reference sketch)"}`,
+      `Player Request Text: ${subject || "(none — interpret faithfully from the attached hand-drawn reference sketch)"}`,
       ...(validatedImage
-        ? ["Reference Sketch: Attached inline. Appraise the depicted building/landmark and provide a concise 1-3 word inferredSubject."]
+        ? ["Reference Sketch: Attached inline. Faithfully identify what the player sketched (nature, structure, landmark, or creative) without forcing a house or building onto non-building sketches."]
         : []),
       `Map Scale: ${scale}`,
-      `Structure Tier: T${tier}`,
+      `Tier: T${tier}`,
       `Drawn Footprint: ${dims} (${areaPercent}% of parchment sheet -> ${sizeCategory} footprint)`,
       ...(request.existingLandmarks?.trim()
-        ? [`Existing Town Context: ${request.existingLandmarks.trim()}`]
+        ? [`Existing Map Context: ${request.existingLandmarks.trim()}`]
         : []),
     ];
 

@@ -30,9 +30,10 @@ function boot(): void {
   const parchmentLayer = createParchmentLayer({
     stage,
     initialScale: "town",
-    generateItem: ({ subject, scale, tier, role, bypassCache, referenceImage }) => {
+    generateItem: ({ subject, category, scale, tier, role, bypassCache, referenceImage }) => {
       const built = buildInkPrompt({
         subject,
+        ...(category !== undefined ? { category } : {}),
         scale,
         tier,
         kind: role === "map" ? "map" : role === "npc" ? "npc" : "drawing",

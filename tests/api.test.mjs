@@ -738,13 +738,16 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
                   parts: [
                     {
                       text: JSON.stringify({
-                        cost: { ink: 14, coins: 18, supplies: 6 },
-                        housingSlots: 2,
-                        visitYield: { ink: 3, coins: 8, supplies: 4 },
-                        sizeCategory: "medium",
-                        concealsInside: true,
-                        inferredSubject: "Stone Watchtower",
-                        summary: "Sturdy sketched stone watchtower overlooking the lane.",
+                        cost: { ink: 14, coins: 12, supplies: 4 },
+                        housingSlots: 0,
+                        visitYield: { ink: 6, coins: 2, supplies: 4 },
+                        sizeCategory: "large",
+                        category: "nature",
+                        concealsInside: false,
+                        inferredSubject: "Magical Lantern Tree",
+                        drawingPrompt:
+                          "giant ancient gnarled tree with spreading branches and glowing lanterns hanging from the boughs",
+                        summary: "Ancient glowing tree hung with lanterns that inspires passing townsfolk.",
                       }),
                     },
                   ],
@@ -761,12 +764,15 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
       referenceImage: samplePngA,
       scale: "town",
       tier: 1,
-      regionAreaRatio: 0.08,
-      widthPx: 220,
-      heightPx: 190,
+      regionAreaRatio: 0.1,
+      widthPx: 260,
+      heightPx: 240,
     });
-    assert.equal(evalRes.evaluation.inferredSubject, "Stone Watchtower");
-    assert.equal(evalRes.evaluation.housingSlots, 2);
+    assert.equal(evalRes.evaluation.category, "nature");
+    assert.equal(evalRes.evaluation.inferredSubject, "Magical Lantern Tree");
+    assert.match(evalRes.evaluation.drawingPrompt ?? "", /glowing lanterns/i);
+    assert.equal(evalRes.evaluation.housingSlots, 0);
+    assert.equal(evalRes.evaluation.concealsInside, false);
     const geminiParts = capturedGeminiBody.contents[0].parts;
     assert.equal(geminiParts[0].inlineData.mimeType, "image/png");
     assert.ok(geminiParts[0].inlineData.data.length > 10);

@@ -6,6 +6,7 @@ import {
 } from "../src/handInkedFrame.ts";
 import {
   buildInkPrompt,
+  classifyCreationCategory,
   formatStructureLabel,
   getTierDescriptor,
   normalizeStructureSubject,
@@ -404,7 +405,7 @@ test("sketch-and-text region flow validates reference sketches, builds sketch in
     assert.equal(sketchOverlap.code, "overlap");
   }
 
-  // Sketch ink prompts preserve architecture-only guardrails & bold ink style with or without text
+  // Sketch ink prompts preserve bold ink style & no-people guardrails without forcing buildings onto unknown sketches
   const sketchPromptNoText = buildInkPrompt({
     subject: "",
     scale: "town",
@@ -414,6 +415,7 @@ test("sketch-and-text region flow validates reference sketches, builds sketch in
   });
   assert.match(sketchPromptNoText.prompt, /reference sketch/i);
   assert.match(sketchPromptNoText.prompt, /no people/i);
+  assert.equal(/pitched roof|chimney|doorway/i.test(sketchPromptNoText.prompt), false);
 
   const sketchPromptWithText = buildInkPrompt({
     subject: "windmill",
@@ -424,6 +426,33 @@ test("sketch-and-text region flow validates reference sketches, builds sketch in
   });
   assert.match(sketchPromptWithText.prompt, /windmill/i);
   assert.match(sketchPromptWithText.prompt, /reference sketch/i);
+
+  // Natural and creative subjects are NEVER forced into house/roof/chimney/building assumptions
+  assert.equal(classifyCreationCategory("a giant magical tree with hanging lights"), "nature");
+  assert.equal(classifyCreationCategory("floating crystal hourglass"), "creative");
+  assert.equal(classifyCreationCategory("stone well"), "landmark");
+  assert.equal(classifyCreationCategory("blacksmith"), "structure");
+  assert.equal(classifyCreationCategory("treehouse"), "structure");
+
+  const magicTree = buildInkPrompt({
+    subject: "a giant magical tree with hanging lights",
+    scale: "town",
+    tier: 1,
+    kind: "drawing",
+  });
+  assert.match(magicTree.prompt, /giant magical tree with hanging lights/i);
+  assert.match(magicTree.prompt, /natural organic scenery/i);
+  assert.equal(/house|roof|chimney|doorway|building exterior/i.test(magicTree.prompt), false);
+
+  const floatingHourglass = buildInkPrompt({
+    subject: "floating crystal hourglass",
+    category: "creative",
+    scale: "town",
+    tier: 2,
+    kind: "drawing",
+  });
+  assert.match(floatingHourglass.prompt, /floating crystal hourglass/i);
+  assert.equal(/timber-framed|pitched roof|chimney|doorway/i.test(floatingHourglass.prompt), false);
 
   // Pen & eraser size presets cycle cleanly through Fine/Medium/Bold & Small/Medium/Large
   assert.equal(PEN_SIZE_PRESETS.length, 3);
