@@ -16,6 +16,11 @@ import {
   validateRegionFit,
 } from "../src/regionFit.ts";
 import {
+  computeRasterTargetDimensions,
+  createSvgRasterCache,
+  shouldReRasterize,
+} from "../src/svgRasterizer.ts";
+import {
   classifyDipPenTone,
   parseViewBoxDimensions,
   prepareSvgForParchment,
@@ -329,4 +334,29 @@ test("buildHandInkedFramePaths generates irregular curved dashes with corner ove
   // iconMode stays unaffected and does not inject architectural corner flicks
   const iconNoFlicks = sanitizeSvgMarkup(buildingRaw, { monochromeInk: true, iconMode: true });
   assert.equal(iconNoFlicks.svg.includes('data-cartographer-corner-flicks="true"'), false);
+});
+
+test("svgRasterizer computes stable bucketed HiDPI dimensions and avoids re-raster thrash on minor movement/jitter", async () => {
+  // Stable bucketing: slight subpixel display-size jitter maps to the exact same raster bucket
+  const a = computeRasterTargetDimensions(260, 175, 1.488, 1);
+  const b = computeRasterTargetDimensions(261.4, 176.2, 1.488, 1);
+  assert.deepEqual(a, b);
+  assert.ok(a.width >= 320 && a.width <= 1024);
+  assert.ok(a.height >= 200 && a.height <= 1024);
+
+  // Capped at 1024px max edge even on huge retina displays so GPU texture memory stays bounded
+  const huge = computeRasterTargetDimensions(1400, 900, 1.55, 2);
+  assert.ok(Math.max(huge.width, huge.height) <= 1024);
+
+  // Re-rasterization guard: uncached -> true, minor change -> false, >20% scale-up -> true
+  assert.equal(shouldReRasterize(undefined, undefined, 384, 256), true);
+  assert.equal(shouldReRasterize(384, 256, 420, 280), false);
+  assert.equal(shouldReRasterize(384, 256, 512, 344), true);
+
+  // Safe headless Node fallback (returns undefined without throwing)
+  const cache = createSvgRasterCache({ maxEntries: 8 });
+  const res = await cache.rasterize("data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E", 200, 150, 1.33, 1);
+  assert.equal(res, undefined);
+  assert.equal(cache.getCached("data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E", 200, 150, 1.33, 1), undefined);
+  cache.dispose();
 });

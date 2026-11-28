@@ -156,7 +156,11 @@ body {
 
 .parchment-item {
   position: absolute;
+  left: 0;
+  top: 0;
   mix-blend-mode: normal;
+  will-change: transform;
+  contain: layout style;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -876,7 +880,10 @@ body {
 
 .parchment-npc-badge {
   position: absolute;
+  left: 0;
+  top: 0;
   transform: translateX(-50%);
+  will-change: transform;
   max-width: 230px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1175,6 +1182,9 @@ body {
 
 .parchment-selection-box {
   position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
   border: none;
   border-radius: 0;
   pointer-events: none;

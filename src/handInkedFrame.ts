@@ -185,10 +185,14 @@ export function buildHandInkedFramePaths(
   return { width, height, color, strokes };
 }
 
+const renderedFrameKeys = new WeakMap<SVGSVGElement, string>();
+
 /**
  * Renders the generated hand-inked frame paths into an SVG element sized to
  * match its parent selection/marquee box exactly (`overflow: visible` allows
  * subtle corner overshoots to extend organically onto the parchment).
+ * Memoized by rounded box dimensions, variant, and seed so moving a selected
+ * item never tears down and rebuilds SVG DOM nodes at 60fps.
  */
 export function renderHandInkedFrame(
   svgEl: SVGSVGElement,
@@ -196,7 +200,17 @@ export function renderHandInkedFrame(
   height: number,
   options: BuildHandInkedFrameOptions = {},
 ): void {
-  const spec = buildHandInkedFramePaths(width, height, options);
+  const variant = options.variant ?? "selection";
+  const seed = options.seed ?? 17;
+  const roundedW = Math.max(8, Math.round(width));
+  const roundedH = Math.max(8, Math.round(height));
+  const cacheKey = `${roundedW}x${roundedH}:${variant}:${seed}`;
+  if (renderedFrameKeys.get(svgEl) === cacheKey && svgEl.childElementCount > 0) {
+    return;
+  }
+  renderedFrameKeys.set(svgEl, cacheKey);
+
+  const spec = buildHandInkedFramePaths(roundedW, roundedH, options);
   const svgNs = "http://www.w3.org/2000/svg";
 
   svgEl.setAttribute("viewBox", `0 0 ${spec.width} ${spec.height}`);

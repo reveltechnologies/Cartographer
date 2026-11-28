@@ -80,6 +80,11 @@ import {
   type RectBox,
 } from "./regionFit";
 import { renderHandInkedFrame } from "./handInkedFrame";
+import {
+  computeRasterTargetDimensions,
+  createSvgRasterCache,
+  shouldReRasterize,
+} from "./svgRasterizer";
 import { prepareSvgForParchment, type SanitizedSvg } from "./svgSanitizer";
 import {
   createInkIconElement,
@@ -240,6 +245,15 @@ interface ParchmentItemState {
   badgeElement: HTMLDivElement | undefined;
   element: HTMLDivElement;
   imgElement: HTMLImageElement;
+  rasterUrl: string | undefined;
+  rasterWidth: number;
+  rasterHeight: number;
+  rasterToken: number;
+  lastBoxW: number;
+  lastBoxH: number;
+  lastBadgeText: string;
+  lastBadgeStatus: string;
+  lastBadgeHidden: boolean | undefined;
 }
 
 interface PendingPreviewState {
@@ -272,6 +286,9 @@ interface PendingPreviewState {
   loopInstruction: string | undefined;
   element: HTMLDivElement;
   imgElement: HTMLImageElement;
+  rasterWidth: number;
+  rasterHeight: number;
+  rasterToken: number;
 }
 
 export type ParchmentChangeListener = (
@@ -1436,6 +1453,17 @@ export function createParchmentLayer({
   let animationFrameId: number | undefined;
   let lastFrameTimestamp: number | undefined;
   const RUNGS_PER_PAGE = 4;
+  const svgRasterCache = createSvgRasterCache();
+  let cachedStageWidth = 0;
+  let cachedStageHeight = 0;
+  let landmarksCache: ParchmentLandmark[] = [];
+  let landmarksDirty = true;
+  let lastNpcPlayGlyph: "play" | "pause" | undefined;
+  let lastTrailViewBox = "";
+
+  const invalidateLandmarksCache = (): void => {
+    landmarksDirty = true;
+  };
 
   let pendingRegion:
     | {
@@ -1446,12 +1474,141 @@ export function createParchmentLayer({
 
   let pendingPreview: PendingPreviewState | undefined;
 
-  const getStageSize = (): { width: number; height: number } => {
+  const refreshStageSize = (): { width: number; height: number } => {
     const rect = stage.getBoundingClientRect();
+    cachedStageWidth = rect.width || window.innerWidth;
+    cachedStageHeight = rect.height || window.innerHeight;
     return {
-      width: rect.width || window.innerWidth,
-      height: rect.height || window.innerHeight,
+      width: cachedStageWidth,
+      height: cachedStageHeight,
     };
+  };
+
+  const getStageSize = (): { width: number; height: number } => {
+    if (cachedStageWidth > 0 && cachedStageHeight > 0) {
+      return {
+        width: cachedStageWidth,
+        height: cachedStageHeight,
+      };
+    }
+    return refreshStageSize();
+  };
+
+  const getItemDisplayUrl = (item: ParchmentItemState): string =>
+    item.rasterUrl ?? item.sanitized.dataUrl;
+
+  const scheduleItemRaster = (
+    item: ParchmentItemState,
+    displayW: number,
+    displayH: number,
+  ): void => {
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const target = computeRasterTargetDimensions(
+      displayW,
+      displayH,
+      item.sanitized.aspectRatio,
+      dpr,
+    );
+    if (
+      item.rasterUrl &&
+      !shouldReRasterize(item.rasterWidth, item.rasterHeight, target.width, target.height)
+    ) {
+      return;
+    }
+
+    const cached = svgRasterCache.getCached(
+      item.sanitized.dataUrl,
+      displayW,
+      displayH,
+      item.sanitized.aspectRatio,
+      dpr,
+    );
+    if (cached) {
+      item.rasterUrl = cached.url;
+      item.rasterWidth = cached.width;
+      item.rasterHeight = cached.height;
+      if (item.imgElement.src !== cached.url) {
+        item.imgElement.src = cached.url;
+      }
+      return;
+    }
+
+    const token = ++item.rasterToken;
+    const sourceUrl = item.sanitized.dataUrl;
+    void svgRasterCache
+      .rasterize(sourceUrl, displayW, displayH, item.sanitized.aspectRatio, dpr)
+      .then((tex) => {
+        if (!tex) {
+          return;
+        }
+        const live = items.get(item.id);
+        if (!live || live.rasterToken !== token || live.sanitized.dataUrl !== sourceUrl) {
+          return;
+        }
+        live.rasterUrl = tex.url;
+        live.rasterWidth = tex.width;
+        live.rasterHeight = tex.height;
+        if (live.imgElement.src !== tex.url) {
+          live.imgElement.src = tex.url;
+        }
+        if (
+          selectedId === live.id &&
+          live.role === "npc" &&
+          npcInspectorOpenItemId === live.id &&
+          npcSheetPortrait.src !== tex.url
+        ) {
+          npcSheetPortrait.src = tex.url;
+        }
+      });
+  };
+
+  const schedulePreviewRaster = (
+    preview: PendingPreviewState,
+    displayW: number,
+    displayH: number,
+  ): void => {
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const target = computeRasterTargetDimensions(
+      displayW,
+      displayH,
+      preview.sanitized.aspectRatio,
+      dpr,
+    );
+    if (
+      preview.rasterWidth > 0 &&
+      !shouldReRasterize(preview.rasterWidth, preview.rasterHeight, target.width, target.height)
+    ) {
+      return;
+    }
+    const cached = svgRasterCache.getCached(
+      preview.sanitized.dataUrl,
+      displayW,
+      displayH,
+      preview.sanitized.aspectRatio,
+      dpr,
+    );
+    if (cached) {
+      preview.rasterWidth = cached.width;
+      preview.rasterHeight = cached.height;
+      if (preview.imgElement.src !== cached.url) {
+        preview.imgElement.src = cached.url;
+      }
+      return;
+    }
+    const token = ++preview.rasterToken;
+    const sourceUrl = preview.sanitized.dataUrl;
+    void svgRasterCache
+      .rasterize(sourceUrl, displayW, displayH, preview.sanitized.aspectRatio, dpr)
+      .then((tex) => {
+        if (!tex || pendingPreview !== preview || preview.rasterToken !== token) {
+          return;
+        }
+        preview.rasterWidth = tex.width;
+        preview.rasterHeight = tex.height;
+        if (preview.imgElement.src !== tex.url) {
+          preview.imgElement.src = tex.url;
+        }
+      });
   };
 
   const getSettlementCounts = (): SettlementCounts => {
@@ -1761,6 +1918,9 @@ export function createParchmentLayer({
   };
 
   const getLandmarks = (): ParchmentLandmark[] => {
+    if (!landmarksDirty) {
+      return landmarksCache;
+    }
     const landmarks: ParchmentLandmark[] = [];
     for (const item of items.values()) {
       if (item.role === "structure" || item.role === "map") {
@@ -1775,7 +1935,9 @@ export function createParchmentLayer({
         });
       }
     }
-    return landmarks;
+    landmarksCache = landmarks;
+    landmarksDirty = false;
+    return landmarksCache;
   };
 
   /**
@@ -1808,7 +1970,9 @@ export function createParchmentLayer({
       item.insideStructureId = nextInsideId;
       item.element.dataset["inside"] = nextInsideId ? "true" : "false";
       if (item.badgeElement) {
-        item.badgeElement.hidden = Boolean(nextInsideId);
+        const nextHidden = Boolean(nextInsideId);
+        item.badgeElement.hidden = nextHidden;
+        item.lastBadgeHidden = nextHidden;
       }
       return true;
     }
@@ -1958,11 +2122,14 @@ export function createParchmentLayer({
     if (!badge || !item.npcRuntime) {
       return;
     }
-    if (item.insideStructureId) {
-      badge.hidden = true;
+    const isHidden = Boolean(item.insideStructureId);
+    if (item.lastBadgeHidden !== isHidden) {
+      badge.hidden = isHidden;
+      item.lastBadgeHidden = isHidden;
+    }
+    if (isHidden) {
       return;
     }
-    badge.hidden = false;
     const rt = item.npcRuntime;
     const prefix = rt.activeReaction
       ? "!"
@@ -1971,10 +2138,17 @@ export function createParchmentLayer({
         : rt.status === "completed"
           ? "✓"
           : "‖";
-    badge.textContent = `${prefix} ${formatNpcStepSummary(rt)}`;
-    badge.dataset["status"] = rt.activeReaction ? "reaction" : rt.status;
-    badge.style.left = `${box.left + box.width * 0.5}px`;
-    badge.style.top = `${box.top + box.height + 4}px`;
+    const nextText = `${prefix} ${formatNpcStepSummary(rt)}`;
+    if (item.lastBadgeText !== nextText) {
+      badge.textContent = nextText;
+      item.lastBadgeText = nextText;
+    }
+    const nextStatus = rt.activeReaction ? "reaction" : rt.status;
+    if (item.lastBadgeStatus !== nextStatus) {
+      badge.dataset["status"] = nextStatus;
+      item.lastBadgeStatus = nextStatus;
+    }
+    badge.style.transform = `translate3d(${(box.left + box.width * 0.5).toFixed(1)}px, ${(box.top + box.height + 4).toFixed(1)}px, 0) translateX(-50%)`;
   };
 
   const updateSelectedNpcTrail = (
@@ -1983,22 +2157,30 @@ export function createParchmentLayer({
     stageH: number,
   ): void => {
     if (!selected?.npcRuntime) {
-      npcTrailSvg.style.display = "none";
+      if (npcTrailSvg.style.display !== "none") {
+        npcTrailSvg.style.display = "none";
+      }
       return;
     }
-    const x1 = selected.centerX * stageW;
-    const y1 = selected.centerY * stageH;
-    const x2 = selected.npcRuntime.targetX * stageW;
-    const y2 = selected.npcRuntime.targetY * stageH;
+    const x1 = (selected.centerX * stageW).toFixed(1);
+    const y1 = (selected.centerY * stageH).toFixed(1);
+    const x2 = (selected.npcRuntime.targetX * stageW).toFixed(1);
+    const y2 = (selected.npcRuntime.targetY * stageH).toFixed(1);
 
-    npcTrailSvg.style.display = "block";
-    npcTrailSvg.setAttribute("viewBox", `0 0 ${Math.max(1, stageW)} ${Math.max(1, stageH)}`);
-    npcTrailLine.setAttribute("x1", String(x1));
-    npcTrailLine.setAttribute("y1", String(y1));
-    npcTrailLine.setAttribute("x2", String(x2));
-    npcTrailLine.setAttribute("y2", String(y2));
-    npcTrailTarget.setAttribute("cx", String(x2));
-    npcTrailTarget.setAttribute("cy", String(y2));
+    if (npcTrailSvg.style.display !== "block") {
+      npcTrailSvg.style.display = "block";
+    }
+    const vb = `0 0 ${Math.max(1, Math.round(stageW))} ${Math.max(1, Math.round(stageH))}`;
+    if (lastTrailViewBox !== vb) {
+      npcTrailSvg.setAttribute("viewBox", vb);
+      lastTrailViewBox = vb;
+    }
+    npcTrailLine.setAttribute("x1", x1);
+    npcTrailLine.setAttribute("y1", y1);
+    npcTrailLine.setAttribute("x2", x2);
+    npcTrailLine.setAttribute("y2", y2);
+    npcTrailTarget.setAttribute("cx", x2);
+    npcTrailTarget.setAttribute("cy", y2);
   };
 
   const stopAnimationLoopIfIdle = (): void => {
@@ -2027,6 +2209,7 @@ export function createParchmentLayer({
     let anyPlaying = false;
     let shouldEmit = false;
     let anyInteriorChanged = false;
+    let selectedStateChanged = false;
 
     for (const item of items.values()) {
       const rt = item.npcRuntime;
@@ -2038,6 +2221,7 @@ export function createParchmentLayer({
         continue;
       }
 
+      const prevPhase = rt.phase;
       const advanced = advanceNpcRuntime(
         rt,
         dtMs,
@@ -2045,13 +2229,26 @@ export function createParchmentLayer({
         item.centerY,
         landmarks,
       );
+      const moved =
+        Math.abs(advanced.x - item.centerX) > 1e-5 ||
+        Math.abs(advanced.y - item.centerY) > 1e-5;
       item.centerX = advanced.x;
       item.centerY = advanced.y;
       const interiorChanged = syncNpcInteriorState(item);
       if (interiorChanged) {
         anyInteriorChanged = true;
       }
-      layoutItem(item, stageW, stageH);
+      const phaseChanged = rt.phase !== prevPhase;
+      if (
+        moved ||
+        phaseChanged ||
+        advanced.stepChanged ||
+        advanced.statusChanged ||
+        advanced.reactionChanged ||
+        interiorChanged
+      ) {
+        layoutItem(item, stageW, stageH);
+      }
 
       if (advanced.completedStep) {
         awardNpcCompletedStep(
@@ -2068,6 +2265,11 @@ export function createParchmentLayer({
         interiorChanged
       ) {
         shouldEmit = true;
+        if (item.id === selectedId) {
+          selectedStateChanged = true;
+        }
+      } else if (phaseChanged && item.id === selectedId) {
+        selectedStateChanged = true;
       }
       if (rt.status === "playing") {
         anyPlaying = true;
@@ -2076,8 +2278,11 @@ export function createParchmentLayer({
 
     if (selectedId) {
       const selected = items.get(selectedId);
-      if (selected?.npcRuntime || (anyInteriorChanged && selected?.role === "structure")) {
+      if (selectedStateChanged || (anyInteriorChanged && selected?.role === "structure")) {
         updateSelectionOverlay();
+      } else if (selected?.npcRuntime) {
+        // Fast position-only sync during smooth movement frames (no sheet/frame/DOM rebuilds).
+        syncSelectionPosition(selected, stageW, stageH);
       }
     }
 
@@ -2548,15 +2753,16 @@ export function createParchmentLayer({
     const { width: stageW, height: stageH } = getStageSize();
     const box = getPreviewBox(preview, stageW, stageH);
 
-    preview.element.style.left = `${box.left}px`;
-    preview.element.style.top = `${box.top}px`;
+    preview.element.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
     preview.element.style.width = `${box.width}px`;
     preview.element.style.height = `${box.height}px`;
+    if (!resizeState) {
+      schedulePreviewRaster(preview, box.width, box.height);
+    }
 
     // Use selectionBox for the hand-inked preview frame + placement adjust handles only.
     selectionBox.hidden = false;
-    selectionBox.style.left = `${box.left}px`;
-    selectionBox.style.top = `${box.top}px`;
+    selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
     selectionBox.style.width = `${box.width}px`;
     selectionBox.style.height = `${box.height}px`;
     selectionBox.dataset["role"] = preview.role;
@@ -2588,7 +2794,10 @@ export function createParchmentLayer({
   };
 
   const openPreview = (
-    spec: Omit<PendingPreviewState, "element" | "imgElement">,
+    spec: Omit<
+      PendingPreviewState,
+      "element" | "imgElement" | "rasterWidth" | "rasterHeight" | "rasterToken"
+    >,
   ): void => {
     discardPendingPreview(true);
     dismissPendingRegion();
@@ -2619,6 +2828,9 @@ export function createParchmentLayer({
       ...spec,
       element,
       imgElement: img,
+      rasterWidth: 0,
+      rasterHeight: 0,
+      rasterToken: 0,
     };
     pendingPreview = state;
 
@@ -3106,8 +3318,9 @@ export function createParchmentLayer({
     const rt = item.npcRuntime;
     const isBusy = item.busyAction !== undefined || stepEditBusy;
 
-    if (npcSheetPortrait.src !== item.sanitized.dataUrl) {
-      npcSheetPortrait.src = item.sanitized.dataUrl;
+    const portraitUrl = getItemDisplayUrl(item);
+    if (npcSheetPortrait.src !== portraitUrl) {
+      npcSheetPortrait.src = portraitUrl;
     }
     npcSheetPortrait.alt = item.label;
 
@@ -3435,7 +3648,7 @@ export function createParchmentLayer({
 
       const portrait = document.createElement("img");
       portrait.className = "parchment-occupant-portrait";
-      portrait.src = npc.sanitized.dataUrl;
+      portrait.src = getItemDisplayUrl(npc);
       portrait.alt = npc.label;
       portrait.draggable = false;
 
@@ -3460,6 +3673,41 @@ export function createParchmentLayer({
     return occupants.length;
   };
 
+  /**
+   * Lightweight GPU-only position sync for selection box & NPC waypoint trail
+   * during continuous walking frames and item dragging (zero DOM/SVG rebuilds).
+   */
+  const syncSelectionPosition = (
+    selected: ParchmentItemState,
+    stageW: number,
+    stageH: number,
+  ): void => {
+    if (pendingPreview || selectionBox.hidden) {
+      return;
+    }
+    const box = computeItemBox(
+      {
+        role: selected.role,
+        centerX: selected.centerX,
+        centerY: selected.centerY,
+        scale: selected.scale,
+        aspectRatio: selected.sanitized.aspectRatio,
+        regionBounds: selected.regionBounds,
+      },
+      stageW,
+      stageH,
+    );
+    selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
+    const dockClearance = !occupantsRow.hidden ? 156 : 96;
+    const nextToolbarPos = box.top < dockClearance ? "bottom" : "top";
+    if (selectionBox.dataset["toolbarPosition"] !== nextToolbarPos) {
+      selectionBox.dataset["toolbarPosition"] = nextToolbarPos;
+    }
+    if (selected.role === "npc") {
+      updateSelectedNpcTrail(selected, stageW, stageH);
+    }
+  };
+
   const updateSelectionOverlay = (): void => {
     if (pendingPreview) {
       layoutPendingPreview();
@@ -3473,7 +3721,9 @@ export function createParchmentLayer({
       occupantsRow.hidden = true;
       npcInspector.hidden = true;
       setHandlesVisible(false);
-      npcTrailSvg.style.display = "none";
+      if (npcTrailSvg.style.display !== "none") {
+        npcTrailSvg.style.display = "none";
+      }
       return;
     }
 
@@ -3500,8 +3750,7 @@ export function createParchmentLayer({
     const dockClearance = occupantCount > 0 ? 156 : 96;
 
     selectionBox.hidden = false;
-    selectionBox.style.left = `${box.left}px`;
-    selectionBox.style.top = `${box.top}px`;
+    selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
     selectionBox.style.width = `${box.width}px`;
     selectionBox.style.height = `${box.height}px`;
     selectionBox.dataset["role"] = selected.role;
@@ -3630,17 +3879,24 @@ export function createParchmentLayer({
       if (rt) {
         npcPlayPauseBtn.hidden = false;
         npcPlayPauseBtn.disabled = isBusy;
-        if (rt.status === "playing") {
-          setCircleGlyph(npcPlayPauseBtn, ACTION_GLYPHS.pause, "#1f1208");
-          setInkTooltip(npcPlayPauseBtn, "Pause behavior loop", "top");
-        } else {
-          setCircleGlyph(npcPlayPauseBtn, ACTION_GLYPHS.play, "#1f1208");
-          setInkTooltip(
+        const desiredGlyph: "play" | "pause" = rt.status === "playing" ? "pause" : "play";
+        if (lastNpcPlayGlyph !== desiredGlyph) {
+          setCircleGlyph(
             npcPlayPauseBtn,
-            rt.status === "completed" ? "Replay behavior loop" : "Play behavior loop",
-            "top",
+            desiredGlyph === "pause" ? ACTION_GLYPHS.pause : ACTION_GLYPHS.play,
+            "#1f1208",
           );
+          lastNpcPlayGlyph = desiredGlyph;
         }
+        setInkTooltip(
+          npcPlayPauseBtn,
+          rt.status === "playing"
+            ? "Pause behavior loop"
+            : rt.status === "completed"
+              ? "Replay behavior loop"
+              : "Play behavior loop",
+          "top",
+        );
 
         npcStepBtn.hidden = false;
         npcStepBtn.disabled = isBusy;
@@ -3689,23 +3945,46 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
-    item.element.style.left = `${box.left}px`;
-    item.element.style.top = `${box.top}px`;
-    item.element.style.width = `${box.width}px`;
-    item.element.style.height = `${box.height}px`;
-    item.element.dataset["selected"] = item.id === selectedId ? "true" : "false";
-    item.element.dataset["role"] = item.role;
-    item.element.dataset["busy"] = item.busyAction ? "true" : "false";
-    item.element.dataset["inside"] = item.insideStructureId ? "true" : "false";
-    item.element.dataset["moving"] =
+    item.element.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
+    if (item.lastBoxW !== box.width || item.lastBoxH !== box.height) {
+      item.element.style.width = `${box.width}px`;
+      item.element.style.height = `${box.height}px`;
+      item.lastBoxW = box.width;
+      item.lastBoxH = box.height;
+      if (!resizeState) {
+        scheduleItemRaster(item, box.width, box.height);
+      }
+    } else if (!item.rasterUrl && !resizeState) {
+      scheduleItemRaster(item, box.width, box.height);
+    }
+
+    const nextSelected = item.id === selectedId ? "true" : "false";
+    if (item.element.dataset["selected"] !== nextSelected) {
+      item.element.dataset["selected"] = nextSelected;
+    }
+    if (item.element.dataset["role"] !== item.role) {
+      item.element.dataset["role"] = item.role;
+    }
+    const nextBusy = item.busyAction ? "true" : "false";
+    if (item.element.dataset["busy"] !== nextBusy) {
+      item.element.dataset["busy"] = nextBusy;
+    }
+    const nextInside = item.insideStructureId ? "true" : "false";
+    if (item.element.dataset["inside"] !== nextInside) {
+      item.element.dataset["inside"] = nextInside;
+    }
+    const nextMoving =
       item.npcRuntime?.status === "playing" && item.npcRuntime.phase === "moving"
         ? "true"
         : "false";
+    if (item.element.dataset["moving"] !== nextMoving) {
+      item.element.dataset["moving"] = nextMoving;
+    }
     updateNpcBadge(item, box);
   };
 
   const layout = (): void => {
-    const { width: stageW, height: stageH } = getStageSize();
+    const { width: stageW, height: stageH } = refreshStageSize();
     for (const item of items.values()) {
       layoutItem(item, stageW, stageH);
     }
@@ -3761,6 +4040,7 @@ export function createParchmentLayer({
     }
     item.role = role;
     item.order = nextOrderCounter++;
+    invalidateLandmarksCache();
     syncDomOrder();
     layout();
     emitChange();
@@ -3800,12 +4080,14 @@ export function createParchmentLayer({
     item.element.remove();
     item.badgeElement?.remove();
     items.delete(id);
+    invalidateLandmarksCache();
     for (const other of items.values()) {
       if (other.insideStructureId === id) {
         other.insideStructureId = undefined;
         other.element.dataset["inside"] = "false";
         if (other.badgeElement) {
           other.badgeElement.hidden = false;
+          other.lastBadgeHidden = false;
         }
       }
     }
@@ -3834,6 +4116,7 @@ export function createParchmentLayer({
       item.badgeElement?.remove();
     }
     items.clear();
+    invalidateLandmarksCache();
     selectedId = null;
     npcInspectorOpenItemId = null;
     editingStepIndex = null;
@@ -4200,6 +4483,10 @@ export function createParchmentLayer({
       });
       current.sanitized = prepared;
       current.cacheKey = result.data.cacheKey;
+      current.rasterUrl = undefined;
+      current.rasterWidth = 0;
+      current.rasterHeight = 0;
+      current.rasterToken += 1;
       current.imgElement.src = prepared.dataUrl;
       triggerInkRevealOnElement(current.element);
       if (!progression.sandboxMode) {
@@ -4294,9 +4581,14 @@ export function createParchmentLayer({
       current.label = formatStructureLabel(current.subject, nextTier);
       current.sanitized = prepared;
       current.cacheKey = result.data.cacheKey;
+      current.rasterUrl = undefined;
+      current.rasterWidth = 0;
+      current.rasterHeight = 0;
+      current.rasterToken += 1;
       current.imgElement.src = prepared.dataUrl;
       current.imgElement.alt = current.label;
       current.element.setAttribute("aria-label", `${roleBadgeText(current)}: ${current.label}`);
+      invalidateLandmarksCache();
 
       let housingGain = 0;
       if (current.role === "structure") {
@@ -4728,7 +5020,7 @@ export function createParchmentLayer({
       item.centerX = clamp(dragState.originCenterX + dx, 0.04, 0.96);
       item.centerY = clamp(dragState.originCenterY + dy, 0.04, 0.96);
       layoutItem(item, stageW, stageH);
-      updateSelectionOverlay();
+      syncSelectionPosition(item, stageW, stageH);
     });
 
     const endDrag = (event: PointerEvent): void => {
@@ -4753,7 +5045,9 @@ export function createParchmentLayer({
           syncNpcInteriorState(item);
           updateSelectionOverlay();
         } else if (item.role === "structure" || item.role === "map") {
+          invalidateLandmarksCache();
           retargetAllNpcRuntimes();
+          updateSelectionOverlay();
         }
       }
       emitChange();
@@ -4872,11 +5166,20 @@ export function createParchmentLayer({
         return;
       }
       const finishedTarget = resizeState.target;
+      const finishedItemId = resizeState.itemId;
       resizeState = undefined;
       if (handle.hasPointerCapture(event.pointerId)) {
         handle.releasePointerCapture(event.pointerId);
       }
-      if (finishedTarget === "item") {
+      const { width: stageW, height: stageH } = getStageSize();
+      if (finishedTarget === "preview" && pendingPreview) {
+        const box = getPreviewBox(pendingPreview, stageW, stageH);
+        schedulePreviewRaster(pendingPreview, box.width, box.height);
+      } else if (finishedTarget === "item") {
+        const resizedItem = finishedItemId ? items.get(finishedItemId) : undefined;
+        if (resizedItem) {
+          scheduleItemRaster(resizedItem, resizedItem.lastBoxW, resizedItem.lastBoxH);
+        }
         emitChange();
       }
     };
@@ -5649,10 +5952,20 @@ export function createParchmentLayer({
       badgeElement: undefined,
       element,
       imgElement: img,
+      rasterUrl: undefined,
+      rasterWidth: 0,
+      rasterHeight: 0,
+      rasterToken: 0,
+      lastBoxW: 0,
+      lastBoxH: 0,
+      lastBadgeText: "",
+      lastBadgeStatus: "",
+      lastBadgeHidden: undefined,
     };
     element.setAttribute("aria-label", `${roleBadgeText(state)}: ${label}`);
 
     items.set(id, state);
+    invalidateLandmarksCache();
     attachItemPointerHandlers(element, id);
     syncDomOrder();
     if (state.role === "structure" || state.role === "map") {
@@ -5711,6 +6024,7 @@ export function createParchmentLayer({
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
     discardPendingPreview(true);
+    svgRasterCache.dispose();
     listeners.clear();
     progressionListeners.clear();
     artLayer.removeEventListener("pointerdown", onArtLayerPointerDown);
