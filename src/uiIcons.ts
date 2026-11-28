@@ -2,6 +2,7 @@ export type InkIconId =
   | "res-ink"
   | "res-coins"
   | "res-supplies"
+  | "res-housing"
   | "tool-select"
   | "tool-draw"
   | "tool-erase"
@@ -51,6 +52,14 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     assetPath: "./assets/ink-icons/res-supplies.svg",
     prompt: `small wooden supply crate with tied wheat sheaf, ${ICON_STYLE_SUFFIX}`,
     fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 10.6 Q14 9.9 24.3 10.6" stroke-width="2.35"/><path d="M22.5 9.0 Q23.0 16.5 22.4 23.8" stroke-width="2.25"/><path d="M24.2 22.3 Q14 22.9 3.9 22.3" stroke-width="2.35"/><path d="M5.5 23.8 Q5.1 16.5 5.6 9.0" stroke-width="2.2"/><path d="M5.6 10.6 L22.4 22.2 M22.4 10.7 L5.8 22.1" stroke-width="1.65"/><path d="M9.4 10.2 Q11.3 5.0 13.6 3.9 M14.1 10.1 Q14.6 5.2 16.8 3.6 M18.0 10.2 Q19.4 6.4 21.0 4.9" stroke-width="1.85"/></svg>`,
+  },
+  {
+    id: "res-housing",
+    label: "Housing",
+    filename: "res-housing.svg",
+    assetPath: "./assets/ink-icons/res-housing.svg",
+    prompt: `small medieval cottage house exterior with pitched roof chimney and doorway, no people, ${BOLD_ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 13.4 Q14 4.2 24.6 13.2" stroke-width="2.4"/><path d="M18.4 6.1 L18.4 4.0 L21.4 4.0 L21.3 8.8" stroke-width="1.9"/><path d="M6.4 12.6 Q6.2 18.2 6.5 23.8 Q14 24.1 21.5 23.7 Q21.7 18.1 21.5 12.6" stroke-width="2.2"/><path d="M11.6 23.8 L11.7 17.0 Q14 15.6 16.3 17.0 L16.4 23.8" stroke-width="1.9"/></svg>`,
   },
   {
     id: "tool-select",

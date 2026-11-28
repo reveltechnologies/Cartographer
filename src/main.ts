@@ -1,5 +1,10 @@
 import "./style.css";
-import { compileNpcLoop, generateDrawing } from "./apiClient";
+import {
+  compileNpcLoop,
+  draftNpc,
+  evaluateStructure,
+  generateDrawing,
+} from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
 import { setupFullscreenControl } from "./fullscreen";
 import { buildInkPrompt } from "./inkStyle";
@@ -38,6 +43,8 @@ function boot(): void {
       });
     },
     compileLoop: (request) => compileNpcLoop(request),
+    evaluateStructure: (request) => evaluateStructure(request),
+    draftNpc: (request) => draftNpc(request),
   });
 
   let resizeFrame: number | undefined;

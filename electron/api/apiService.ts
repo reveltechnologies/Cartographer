@@ -15,8 +15,12 @@ import {
   type ApiStatusResult,
   type CompileNpcLoopRequest,
   type CompileNpcLoopResult,
+  type DraftNpcRequest,
+  type DraftNpcResult,
   type EspressoDrawRequest,
   type EspressoDrawResult,
+  type EvaluateStructureRequest,
+  type EvaluateStructureResult,
 } from "./types.js";
 
 export interface CartographerApiServiceOptions {
@@ -105,6 +109,28 @@ export class CartographerApiService {
   ): Promise<ApiResult<CompileNpcLoopResult>> {
     try {
       const data = await this.gemini.compileNpcLoop(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async evaluateStructure(
+    request: EvaluateStructureRequest,
+  ): Promise<ApiResult<EvaluateStructureResult>> {
+    try {
+      const data = await this.gemini.evaluateStructure(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async draftNpc(
+    request: DraftNpcRequest,
+  ): Promise<ApiResult<DraftNpcResult>> {
+    try {
+      const data = await this.gemini.draftNpc(request);
       return { ok: true, data };
     } catch (error) {
       return { ok: false, error: this.toSafeError(error, "gemini") };

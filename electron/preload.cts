@@ -4,8 +4,12 @@ import type {
   ApiStatusResult,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
+  DraftNpcRequest,
+  DraftNpcResult,
   EspressoDrawRequest,
   EspressoDrawResult,
+  EvaluateStructureRequest,
+  EvaluateStructureResult,
 } from "./api/types.js";
 
 const FULLSCREEN_CHANGED_CHANNEL = "window:fullscreen-changed";
@@ -45,5 +49,15 @@ contextBridge.exposeInMainWorld("cartographerApi", {
     request: CompileNpcLoopRequest,
   ): Promise<ApiResult<CompileNpcLoopResult>> {
     return ipcRenderer.invoke("api:compile-npc-loop", request);
+  },
+
+  evaluateStructure(
+    request: EvaluateStructureRequest,
+  ): Promise<ApiResult<EvaluateStructureResult>> {
+    return ipcRenderer.invoke("api:evaluate-structure", request);
+  },
+
+  draftNpc(request: DraftNpcRequest): Promise<ApiResult<DraftNpcResult>> {
+    return ipcRenderer.invoke("api:draft-npc", request);
   },
 });

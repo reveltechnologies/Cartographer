@@ -518,7 +518,7 @@ export function setupDevTestPanel({
   const unsubscribeParchment = parchmentLayer.subscribe(renderPlacedList);
   const unsubscribeProgression = parchmentLayer.subscribeProgression((snap) => {
     sandboxCheck.checked = snap.sandboxMode;
-    progressionMeta.textContent = `Ink ${snap.resources.ink} · Coins ${snap.resources.coins} · Supplies ${snap.resources.supplies} · Renown ${snap.renown} · Unlocked: ${snap.unlockedScales.join(", ")}`;
+    progressionMeta.textContent = `Ink ${snap.resources.ink} · Coins ${snap.resources.coins} · Supplies ${snap.resources.supplies} · Housing ${snap.housingUsed}/${snap.housingCapacity} · Renown ${snap.renown} · Unlocked: ${snap.unlockedScales.join(", ")}`;
   });
 
   sandboxCheck.addEventListener("change", () => {

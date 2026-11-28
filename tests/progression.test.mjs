@@ -6,8 +6,11 @@ import {
   createNpcRuntime,
 } from "../src/npcLoopEngine.ts";
 import {
+  checkHousingCapacity,
   checkPlacementCapacity,
   checkUpgradeEligibility,
+  computeFallbackNpcDraft,
+  computeFallbackStructureEconomy,
   computeNpcStepReward,
   computePlacementReward,
   computeUpgradeReward,
@@ -212,4 +215,82 @@ test("advanceNpcRuntime emits completedStep with matchedLandmarkId when an actin
   assert.ok(completed);
   assert.equal(completed.step.action, "trade");
   assert.equal(completed.matchedLandmarkId, "tavern-1");
+});
+
+test("Housing capacity blocks NPC creation when full, scales with structure size, and structure visitYield drives NPC rewards", () => {
+  const state = createInitialProgressionState();
+
+  // Blocked when housing is 0/0
+  const noHousing = checkHousingCapacity(state, 0, 0, 1);
+  assert.equal(noHousing.allowed, false);
+  if (!noHousing.allowed) {
+    assert.ok(noHousing.message.includes("0/0"));
+  }
+
+  // Blocked via checkPlacementCapacity when housingCapacity is full
+  const fullCheck = checkPlacementCapacity(state, "npc", {
+    structures: 1,
+    npcs: 2,
+    maps: 0,
+    highestStructureTier: 1,
+    housingUsed: 2,
+    housingCapacity: 2,
+  });
+  assert.equal(fullCheck.allowed, false);
+  if (!fullCheck.allowed) {
+    assert.ok(fullCheck.message.includes("2/2"));
+  }
+
+  // Allowed when a slot is open
+  const openCheck = checkPlacementCapacity(state, "npc", {
+    structures: 1,
+    npcs: 1,
+    maps: 0,
+    highestStructureTier: 1,
+    housingUsed: 1,
+    housingCapacity: 3,
+  });
+  assert.equal(openCheck.allowed, true);
+
+  // Larger tavern costs more, grants more housing, and yields more than a small tavern
+  const smallTavern = computeFallbackStructureEconomy({
+    subject: "tavern",
+    scale: "town",
+    tier: 1,
+    regionAreaRatio: 0.025,
+  });
+  const largeTavern = computeFallbackStructureEconomy({
+    subject: "tavern",
+    scale: "town",
+    tier: 1,
+    regionAreaRatio: 0.14,
+  });
+  const well = computeFallbackStructureEconomy({
+    subject: "stone well",
+    scale: "town",
+    tier: 1,
+    regionAreaRatio: 0.03,
+  });
+
+  assert.equal(smallTavern.sizeCategory, "small");
+  assert.equal(largeTavern.sizeCategory, "large");
+  assert.ok(largeTavern.cost.coins > smallTavern.cost.coins);
+  assert.ok(largeTavern.housingSlots > smallTavern.housingSlots);
+  assert.ok(largeTavern.visitYield.coins > smallTavern.visitYield.coins);
+  assert.equal(well.housingSlots, 0);
+
+  // NPC visiting a structure with evaluated visitYield earns that structure's yield
+  const visitReward = computeNpcStepReward("trade", 1, largeTavern.visitYield);
+  assert.ok(visitReward.resources.coins >= largeTavern.visitYield.coins);
+  assert.ok(visitReward.resources.supplies >= largeTavern.visitYield.supplies);
+
+  // Fallback NPC draft produces a clean loop referencing drawn landmarks
+  const draft = computeFallbackNpcDraft({
+    prompt: "tavern keeper",
+    landmarkNames: ["Tavern", "Stone Well"],
+  });
+  assert.equal(draft.housingCost, 1);
+  assert.ok(draft.cost.ink > 0 && draft.cost.coins > 0);
+  assert.ok(draft.loop.steps.length >= 2);
+  assert.equal(draft.loop.steps[0]?.target, "Tavern");
 });

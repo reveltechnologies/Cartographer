@@ -13,6 +13,7 @@ test("INK_UI_ICONS defines resource, fullscreen, and bottom dock tool icons with
     "res-ink",
     "res-coins",
     "res-supplies",
+    "res-housing",
     "tool-select",
     "tool-draw",
     "tool-erase",

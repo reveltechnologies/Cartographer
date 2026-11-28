@@ -331,6 +331,102 @@ test("GeminiNpcCompiler compiles structured NPC behavior loop via x-goog-api-key
   assert.equal(result.loop.reactions[0]?.priority, "high");
 });
 
+test("GeminiNpcCompiler evaluates structure economy and drafts NPCs via structured JSON", async () => {
+  let callIndex = 0;
+  const compiler = new GeminiNpcCompiler({
+    apiKey: "gem-eval-secret",
+    model: "gemini-3.8-flash",
+    fetchImpl: async (_url, init) => {
+      callIndex += 1;
+      assert.equal(new Headers(init?.headers).get("x-goog-api-key"), "gem-eval-secret");
+      if (callIndex === 1) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        cost: { ink: 18, coins: 26, supplies: 10 },
+                        housingSlots: 4,
+                        visitYield: { ink: 4, coins: 14, supplies: 5 },
+                        sizeCategory: "large",
+                        summary: "Large town tavern with guest rooms and lively ale trade.",
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      npcName: "Bram",
+                      role: "tavern keeper",
+                      appearance: "medieval tavern keeper wiping a wooden mug",
+                      cost: { ink: 8, coins: 14, supplies: 2 },
+                      housingCost: 1,
+                      summary: "Runs the tavern bar and fetches water.",
+                      loopMode: "repeat",
+                      tickScale: "game_minutes",
+                      steps: [
+                        {
+                          id: "s1",
+                          order: 1,
+                          action: "trade",
+                          target: "Tavern",
+                          summary: "Serve travelers",
+                          durationTicks: 10,
+                        },
+                      ],
+                      reactions: [],
+                      drawingPromptSuggestion: "medieval tavern keeper wiping a mug",
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const evalRes = await compiler.evaluateStructure({
+    subject: "tavern",
+    scale: "town",
+    tier: 1,
+    regionAreaRatio: 0.13,
+    widthPx: 360,
+    heightPx: 260,
+  });
+  assert.equal(evalRes.evaluation.housingSlots, 4);
+  assert.equal(evalRes.evaluation.cost.coins, 26);
+  assert.equal(evalRes.evaluation.visitYield.coins, 14);
+  assert.equal(evalRes.evaluation.sizeCategory, "large");
+
+  const draftRes = await compiler.draftNpc({
+    prompt: "tavern keeper",
+    scale: "town",
+    mapContext: "Drawn landmarks on parchment: Tavern",
+  });
+  assert.equal(draftRes.draft.npcName, "Bram");
+  assert.equal(draftRes.draft.housingCost, 1);
+  assert.equal(draftRes.draft.cost.coins, 14);
+  assert.equal(draftRes.draft.loop.steps[0]?.target, "Tavern");
+});
+
 test("HTTP server exposes health, F13 draw, and Gemini NPC endpoints without leaking keys", async () => {
   await withTempDir(async (dir) => {
     const service = new CartographerApiService({

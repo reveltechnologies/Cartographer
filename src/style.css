@@ -159,6 +159,59 @@ body {
   transition: opacity 110ms ease;
 }
 
+/* Keep Draw/Brush mode strictly focused on region selection & placement without grabbing placed items */
+.parchment-art-layer[data-tool="draw"] .parchment-item:not([data-preview="true"]) {
+  pointer-events: none;
+}
+
+/* Uncommitted preview gently breathes until Confirmed or Cancelled */
+@keyframes parchment-preview-breathe {
+  0%,
+  100% {
+    opacity: 0.86;
+  }
+  50% {
+    opacity: 0.66;
+  }
+}
+
+.parchment-preview-item {
+  cursor: move;
+  animation: parchment-preview-breathe 1.7s ease-in-out infinite;
+}
+
+/* Tactile calligraphic ink-reveal / drawing animation upon committing to parchment */
+@keyframes parchment-ink-reveal {
+  0% {
+    opacity: 0.2;
+    clip-path: polygon(0 0, 14% 0, 0 18%);
+    transform: scale(0.96);
+    filter: contrast(1.35);
+  }
+  42% {
+    opacity: 0.88;
+    clip-path: polygon(0 0, 100% 0, 72% 100%, 0 100%);
+    transform: scale(1.012);
+    filter: contrast(1.12);
+  }
+  78% {
+    opacity: 1;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    transform: scale(0.996);
+    filter: contrast(1.04);
+  }
+  100% {
+    opacity: 1;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    transform: scale(1);
+    filter: none;
+  }
+}
+
+.parchment-item[data-revealing="true"] .parchment-item-img {
+  animation: parchment-ink-reveal 900ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
+}
+
 .parchment-art-layer[data-tool="erase"] .parchment-item {
   cursor:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 21.5 L17 8 Q19 6.2 21.4 8.2 L26.4 13 Q28.2 15 26.2 17.2 L16.5 27 L9 27 L4 22.5 Z' fill='%23f4e2ce' stroke='%237c2210' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M10.5 14.8 L19.8 23.4' stroke='%237c2210' stroke-width='1.9' stroke-linecap='round'/%3E%3C/svg%3E")
@@ -344,6 +397,7 @@ body {
   gap: 6px;
   padding: 2px 1px;
   cursor: help;
+  transition: transform 160ms ease;
 }
 
 .parchment-res-counter:focus-visible {
@@ -357,6 +411,109 @@ body {
   letter-spacing: 0.01em;
   line-height: 1;
   color: #1a0e06;
+  transition: color 180ms ease;
+}
+
+.parchment-res-counter[data-full="true"] .parchment-res-value {
+  color: #7c2210;
+}
+
+@keyframes ledger-pulse-spend {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.22);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ledger-pulse-gain {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.24) translateY(-2px);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.parchment-res-counter[data-pulse="spend"] {
+  animation: ledger-pulse-spend 560ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.parchment-res-counter[data-pulse="spend"] .parchment-res-value {
+  color: #7c2210;
+}
+
+.parchment-res-counter[data-pulse="gain"] {
+  animation: ledger-pulse-gain 580ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.parchment-res-counter[data-pulse="gain"] .parchment-res-value {
+  color: #214a18;
+}
+
+.parchment-resource-fly-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 22;
+}
+
+@keyframes parchment-token-fly {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+  82% {
+    opacity: 0.96;
+    transform: translate(calc(-50% + var(--fly-dx)), calc(-50% + var(--fly-dy))) scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--fly-dx)), calc(-50% + var(--fly-dy))) scale(0.55);
+  }
+}
+
+.parchment-fly-token {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  background: rgba(242, 231, 203, 0.94);
+  color: #1f1208;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  animation: parchment-token-fly 740ms cubic-bezier(0.25, 0.82, 0.35, 1) forwards;
+}
+
+.parchment-fly-token[data-mode="spend"] {
+  color: #7c2210;
+  border-color: rgba(124, 34, 16, 0.55);
+}
+
+.parchment-fly-token[data-mode="gain"] {
+  color: #1f4818;
+  border-color: rgba(31, 72, 24, 0.5);
 }
 
 .parchment-ledger-sandbox {
@@ -1044,6 +1201,10 @@ body {
   touch-action: none;
 }
 
+.parchment-handle[hidden] {
+  display: none;
+}
+
 .parchment-handle:hover,
 .parchment-handle:focus-visible {
   background: #24160b;
@@ -1074,38 +1235,275 @@ body {
   cursor: nwse-resize;
 }
 
-.parchment-item-toolbar {
+/* Uncommitted Preview Confirm / Cancel Bar with Resource Icons */
+.parchment-confirm-card {
   position: absolute;
-  left: 50%;
-  bottom: calc(100% + 9px);
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  max-width: min(460px, 92vw);
-  padding: 6px 9px;
+  z-index: 20;
+  min-width: 248px;
+  max-width: min(336px, calc(100vw - 24px));
+  padding: 9px 12px;
   border-radius: 0;
   border: 1px solid rgba(36, 22, 11, 0.58);
   outline: 1px solid rgba(36, 22, 11, 0.16);
   outline-offset: -3px;
-  background: #efe3c6;
-  color: #22140a;
-  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.16);
+  background: rgba(242, 231, 203, 0.96);
+  color: #211308;
+  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.18);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
   pointer-events: auto;
-  white-space: nowrap;
 }
 
-.parchment-selection-box[data-toolbar-position="bottom"] .parchment-item-toolbar {
+.parchment-confirm-card[hidden] {
+  display: none;
+}
+
+.parchment-confirm-head {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.2);
+  text-align: center;
+}
+
+.parchment-confirm-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1c1007;
+}
+
+.parchment-confirm-meta {
+  font-size: 11px;
+  font-style: italic;
+  color: #53361a;
+  line-height: 1.3;
+}
+
+.parchment-confirm-economy {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.parchment-confirm-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 12px;
+}
+
+.parchment-confirm-chips[hidden] {
+  display: none;
+}
+
+.parchment-confirm-grants {
+  padding-top: 3px;
+  border-top: 1px dotted rgba(36, 22, 11, 0.26);
+}
+
+.parchment-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #1e1107;
+}
+
+.parchment-cost-chip[data-tone="deficit"] {
+  color: #7c2210;
+}
+
+.parchment-cost-chip[data-tone="gain"] {
+  color: #1f4818;
+}
+
+.parchment-cost-free {
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 700;
+  color: #2f5420;
+}
+
+.parchment-yield-prefix {
+  font-size: 10.5px;
+  font-style: italic;
+  color: #53361a;
+  margin-right: 2px;
+}
+
+.parchment-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding-top: 2px;
+}
+
+/* Circular Hand-Inked Action Buttons on Placed Objects (replaces CAD rectangular toolbox) */
+.parchment-action-dock {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.parchment-action-dock[hidden] {
+  display: none;
+}
+
+.parchment-selection-box[data-toolbar-position="bottom"] .parchment-action-dock {
   bottom: auto;
-  top: calc(100% + 9px);
+  top: calc(100% + 10px);
+  flex-direction: column-reverse;
 }
 
+.parchment-action-caption {
+  pointer-events: auto;
+  padding: 1px 8px;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.36);
+  background: rgba(239, 228, 200, 0.86);
+  color: #211308;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+}
+
+.parchment-action-ring {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.parchment-circle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.2);
+  outline-offset: -3.5px;
+  background: rgba(242, 231, 204, 0.95);
+  color: #1f1208;
+  box-shadow: 1.5px 2px 0 rgba(36, 22, 11, 0.22);
+  cursor: pointer;
+  transition:
+    transform 130ms cubic-bezier(0.22, 0.85, 0.35, 1),
+    background-color 130ms ease,
+    border-color 130ms ease,
+    box-shadow 130ms ease;
+}
+
+.parchment-circle-btn[hidden] {
+  display: none;
+}
+
+.parchment-circle-glyph {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.parchment-circle-btn:hover:not(:disabled),
+.parchment-circle-btn:focus-visible {
+  transform: translateY(-2px) scale(1.07);
+  background: #f6ebd1;
+  box-shadow: 2px 3.5px 0 rgba(36, 22, 11, 0.28);
+  outline: 1.5px solid rgba(36, 22, 11, 0.42);
+  outline-offset: -3.5px;
+}
+
+.parchment-circle-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.95);
+  box-shadow: 0.5px 1px 0 rgba(36, 22, 11, 0.2);
+}
+
+.parchment-circle-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  box-shadow: none;
+}
+
+.parchment-circle-btn[data-active="true"] {
+  background: #e5d2a4;
+  border-width: 2px;
+  box-shadow: inset 0 0 0 1.5px rgba(36, 22, 11, 0.28);
+}
+
+.parchment-circle-btn[data-variant="primary"] {
+  border-color: #1a0e06;
+  background: rgba(246, 236, 210, 0.98);
+}
+
+.parchment-circle-btn[data-variant="confirm"] {
+  width: 42px;
+  height: 42px;
+  border-color: #1e4219;
+  outline-color: rgba(30, 66, 25, 0.26);
+  background: rgba(235, 241, 217, 0.96);
+}
+
+.parchment-circle-btn[data-variant="confirm"]:hover:not(:disabled) {
+  background: #e2ebd0;
+}
+
+.parchment-circle-btn[data-variant="danger"] {
+  border-color: #7c2210;
+  outline-color: rgba(124, 34, 16, 0.24);
+  background: rgba(245, 228, 211, 0.96);
+}
+
+.parchment-circle-btn[data-variant="danger"]:hover:not(:disabled) {
+  background: #f3dcc6;
+}
+
+.parchment-confirm-btn,
+.parchment-cancel-btn {
+  width: 42px;
+  height: 42px;
+}
+
+/* Compact Floating NPC Loop Scroll Popover (opened via circular Loop button) */
 .parchment-npc-inspector {
-  width: min(330px, 86vw);
+  pointer-events: auto;
+  width: min(320px, 86vw);
   margin-top: 2px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(36, 22, 11, 0.24);
+  padding: 8px 10px;
+  border: 1px solid rgba(36, 22, 11, 0.58);
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  background: rgba(240, 229, 200, 0.96);
+  color: #211308;
+  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.16);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1116,6 +1514,11 @@ body {
 
 .parchment-npc-inspector[hidden] {
   display: none;
+}
+
+.parchment-prompt-size[data-full="true"] {
+  color: #7c2210;
+  font-weight: 700;
 }
 
 .parchment-npc-status-row {

@@ -4,7 +4,12 @@ import type {
   CompiledNpcLoop,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
+  DraftNpcRequest,
+  DraftNpcResult,
   EspressoDrawResult,
+  EvaluateStructureRequest,
+  EvaluateStructureResult,
+  StructureSizeCategory,
 } from "./apiTypes";
 import {
   formatStructureLabel,
@@ -30,17 +35,20 @@ import {
   type ParchmentLandmark,
 } from "./npcLoopEngine";
 import {
+  checkHousingCapacity,
   checkPlacementCapacity,
   checkUpgradeEligibility,
+  computeFallbackNpcDraft,
+  computeFallbackStructureEconomy,
   computeNpcStepReward,
   computePlacementReward,
   computeUpgradeReward,
   createInitialProgressionState,
   evaluateScaleUnlock,
   formatCostShort,
+  formatMissingResources,
   formatRewardShort,
   getActiveLimits,
-  getDrawCost,
   grantResources,
   isScaleUnlocked,
   NPC_SPAWN_COST,
@@ -61,7 +69,11 @@ import {
 } from "./regionFit";
 import { renderHandInkedFrame } from "./handInkedFrame";
 import { prepareSvgForParchment, type SanitizedSvg } from "./svgSanitizer";
-import { createInkIconElement, setInkIconSanitizer } from "./uiIcons";
+import {
+  createInkIconElement,
+  setInkIconSanitizer,
+  type InkIconId,
+} from "./uiIcons";
 
 export type ParchmentLayerRole = "map" | "structure" | "npc";
 export type ParchmentToolMode = "select" | "draw" | "erase";
@@ -79,9 +91,18 @@ export interface PlaceSvgInput {
   regionRect?: RectBox;
   centerX?: number;
   centerY?: number;
+  scale?: number;
   loop?: CompiledNpcLoop;
   loopInstruction?: string;
   autoPlayLoop?: boolean;
+  housingSlots?: number;
+  housingCost?: number;
+  visitYield?: ResourceBundle;
+  sizeCategory?: StructureSizeCategory;
+  economySummary?: string;
+  regionAreaRatio?: number;
+  playInkReveal?: boolean;
+  selectAfterPlace?: boolean;
 }
 
 export interface ParchmentItemSnapshot {
@@ -98,6 +119,11 @@ export interface ParchmentItemSnapshot {
   scale: number;
   intrinsicWidth: number;
   intrinsicHeight: number;
+  housingSlots?: number;
+  housingCost?: number;
+  visitYield?: ResourceBundle;
+  sizeCategory?: StructureSizeCategory;
+  economySummary?: string;
   busyAction?: "redraw" | "upgrade" | "compile";
   hasLoop?: boolean;
   loopStatus?: NpcLoopStatus;
@@ -120,8 +146,18 @@ export type ParchmentNpcLoopCompiler = (
   request: CompileNpcLoopRequest,
 ) => Promise<ApiResult<CompileNpcLoopResult>>;
 
+export type ParchmentStructureEvaluator = (
+  request: EvaluateStructureRequest,
+) => Promise<ApiResult<EvaluateStructureResult>>;
+
+export type ParchmentNpcDrafter = (
+  request: DraftNpcRequest,
+) => Promise<ApiResult<DraftNpcResult>>;
+
 export interface ProgressionSnapshot {
   resources: ResourceBundle;
+  housingUsed: number;
+  housingCapacity: number;
   unlockedScales: ReadonlyArray<MapScale>;
   activeScale: MapScale;
   highestScale: MapScale;
@@ -166,9 +202,44 @@ interface ParchmentItemState {
   regionBounds: { widthRatio: number; heightRatio: number } | undefined;
   /** Monotonic ordering within the same role (map < structure < npc). */
   order: number;
+  housingSlots: number;
+  housingCost: number;
+  visitYield: ResourceBundle | undefined;
+  sizeCategory: StructureSizeCategory | undefined;
+  economySummary: string | undefined;
+  regionAreaRatio: number;
   busyAction: "redraw" | "upgrade" | "compile" | undefined;
   npcRuntime: NpcRuntimeState | undefined;
   badgeElement: HTMLDivElement | undefined;
+  element: HTMLDivElement;
+  imgElement: HTMLImageElement;
+}
+
+interface PendingPreviewState {
+  kind: "structure" | "npc";
+  subject: string;
+  label: string;
+  npcRole: string | undefined;
+  role: ParchmentLayerRole;
+  scaleLevel: MapScale;
+  tier: number;
+  cacheKey: string | undefined;
+  rawSvg: string;
+  sanitized: SanitizedSvg;
+  centerX: number;
+  centerY: number;
+  scale: number;
+  regionBounds: { widthRatio: number; heightRatio: number } | undefined;
+  regionAreaRatio: number;
+  cost: ResourceBundle;
+  housingSlots: number;
+  housingCost: number;
+  visitYield: ResourceBundle | undefined;
+  sizeCategory: StructureSizeCategory | undefined;
+  summary: string | undefined;
+  source: "gemini" | "fallback";
+  loop: CompiledNpcLoop | undefined;
+  loopInstruction: string | undefined;
   element: HTMLDivElement;
   imgElement: HTMLImageElement;
 }
@@ -182,6 +253,8 @@ export interface ParchmentLayerOptions {
   stage: HTMLElement;
   generateItem?: ParchmentItemGenerator;
   compileLoop?: ParchmentNpcLoopCompiler;
+  evaluateStructure?: ParchmentStructureEvaluator;
+  draftNpc?: ParchmentNpcDrafter;
   initialScale?: MapScale;
   onChange?: ParchmentChangeListener;
 }
@@ -292,16 +365,6 @@ function formatApiError(error: ApiErrorPayload): string {
 
 function defaultRoleForScale(scale: MapScale): ParchmentLayerRole {
   return scale === "region" || scale === "continent" ? "map" : "structure";
-}
-
-function nextRoleCycle(role: ParchmentLayerRole): ParchmentLayerRole {
-  if (role === "structure") {
-    return "map";
-  }
-  if (role === "map") {
-    return "npc";
-  }
-  return "structure";
 }
 
 function roleBadgeText(item: ParchmentItemState): string {
@@ -428,6 +491,86 @@ function formatNpcStepSummary(runtime: NpcRuntimeState): string {
   return `${step.action} ${verb} ${runtime.resolvedTargetLabel}`;
 }
 
+const ACTION_GLYPHS = {
+  upgrade:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19 V5.5"/><path d="M6.8 10.6 Q12 5.2 17.2 10.6"/><path d="M8.5 15.8 Q12 13.0 15.5 15.8"/></svg>`,
+  redraw:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M19.2 11.2 A7.4 7.4 0 1 1 16.5 5.8"/><path d="M16.8 3.2 L17.3 6.9 L13.6 7.1"/></svg>`,
+  adjust:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5 L4.5 4.5 L9.5 4.5"/><path d="M19.5 14.5 L19.5 19.5 L14.5 19.5"/><path d="M5 5 L10 10"/><path d="M19 19 L14 14"/></svg>`,
+  erase:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5 Q12 12 17.5 17.5"/><path d="M17.5 6.5 Q12 12 6.5 17.5"/></svg>`,
+  play:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M8.2 5.8 Q13.6 8.9 18.4 12 Q13.6 15.1 8.2 18.2 Z"/></svg>`,
+  pause:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M9 6.2 L8.8 17.8"/><path d="M15.2 6.2 L15 17.8"/></svg>`,
+  step:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 12 Q10.5 11.7 15.5 12"/><path d="M11.8 7.5 L16.2 12 L11.8 16.5"/><path d="M18.8 6.8 L18.8 17.2"/></svg>`,
+  loop:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17.5 Q10 15.2 14.5 10.5 L18.5 6.5 Q17.4 4.8 15.5 4.5 L11.5 8.5 Q7 13 5 17.5 Z"/><path d="M4.5 19.5 Q12 20 19.5 18.6"/></svg>`,
+  confirm:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 12.6 Q8.4 15.6 10.2 17.6 Q14.2 11.8 19.2 6.4"/></svg>`,
+  cancel:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 6.4 Q12 12 17.6 17.6"/><path d="M17.6 6.4 Q12 12 6.4 17.6"/></svg>`,
+} as const;
+
+function makeGlyphImg(svgMarkup: string, inkColor = "#1f1208"): HTMLImageElement {
+  const img = document.createElement("img");
+  img.className = "parchment-circle-glyph";
+  img.alt = "";
+  img.draggable = false;
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    svgMarkup.replace(/currentColor/g, inkColor),
+  )}`;
+  return img;
+}
+
+function setCircleGlyph(
+  btn: HTMLButtonElement,
+  svgMarkup: string,
+  inkColor = "#1f1208",
+): void {
+  btn.replaceChildren(makeGlyphImg(svgMarkup, inkColor));
+}
+
+function createActionCircleButton(
+  glyphSvg: string,
+  ariaLabel: string,
+  tooltipText: string,
+  variant: "default" | "primary" | "confirm" | "danger" = "default",
+): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "parchment-circle-btn";
+  btn.dataset["variant"] = variant;
+  btn.setAttribute("aria-label", ariaLabel);
+  setInkTooltip(btn, tooltipText, "top");
+  const inkColor =
+    variant === "danger"
+      ? "#7c2210"
+      : variant === "confirm"
+        ? "#1e4219"
+        : "#1f1208";
+  btn.appendChild(makeGlyphImg(glyphSvg, inkColor));
+  return btn;
+}
+
+function createResourceChip(
+  iconId: InkIconId,
+  valueText: string,
+  tone: "normal" | "deficit" | "gain" = "normal",
+): HTMLSpanElement {
+  const chip = document.createElement("span");
+  chip.className = "parchment-cost-chip";
+  chip.dataset["tone"] = tone;
+  const icon = createInkIconElement(iconId, { size: 20, className: "parchment-cost-icon" });
+  const text = document.createElement("span");
+  text.className = "parchment-cost-val";
+  text.textContent = valueText;
+  chip.append(icon, text);
+  return chip;
+}
+
 function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   const snapshot: ParchmentItemSnapshot = {
     id: item.id,
@@ -441,12 +584,23 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
     scale: item.scale,
     intrinsicWidth: item.sanitized.intrinsicWidth,
     intrinsicHeight: item.sanitized.intrinsicHeight,
+    housingSlots: item.housingSlots,
+    housingCost: item.housingCost,
   };
   if (item.npcRole !== undefined) {
     snapshot.npcRole = item.npcRole;
   }
   if (item.cacheKey !== undefined) {
     snapshot.cacheKey = item.cacheKey;
+  }
+  if (item.visitYield !== undefined) {
+    snapshot.visitYield = { ...item.visitYield };
+  }
+  if (item.sizeCategory !== undefined) {
+    snapshot.sizeCategory = item.sizeCategory;
+  }
+  if (item.economySummary !== undefined) {
+    snapshot.economySummary = item.economySummary;
   }
   if (item.busyAction !== undefined) {
     snapshot.busyAction = item.busyAction;
@@ -463,6 +617,8 @@ export function createParchmentLayer({
   stage,
   generateItem,
   compileLoop,
+  evaluateStructure,
+  draftNpc,
   initialScale = "town",
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
@@ -495,6 +651,9 @@ export function createParchmentLayer({
   const rewardPopupsLayer = document.createElement("div");
   rewardPopupsLayer.className = "parchment-reward-popups";
 
+  const resourceFlyLayer = document.createElement("div");
+  resourceFlyLayer.className = "parchment-resource-fly-layer";
+
   setInkIconSanitizer((rawSvg) =>
     prepareSvgForParchment(rawSvg, {
       monochromeInk: true,
@@ -510,7 +669,7 @@ export function createParchmentLayer({
   resourceHud.setAttribute("aria-label", "Town resources");
 
   const makeResourceCounter = (
-    iconId: "res-ink" | "res-coins" | "res-supplies",
+    iconId: "res-ink" | "res-coins" | "res-supplies" | "res-housing",
     label: string,
   ): { root: HTMLDivElement; valueEl: HTMLSpanElement } => {
     const item = document.createElement("div");
@@ -520,15 +679,28 @@ export function createParchmentLayer({
     const icon = createInkIconElement(iconId, { size: 38, className: "parchment-res-icon" });
     const valueEl = document.createElement("span");
     valueEl.className = "parchment-res-value";
-    valueEl.textContent = "0";
+    valueEl.textContent = iconId === "res-housing" ? "0/0" : "0";
     item.append(icon, valueEl);
-    item.setAttribute("aria-label", `${label}: 0`);
+    item.setAttribute("aria-label", `${label}: ${valueEl.textContent}`);
     return { root: item, valueEl };
   };
 
   const inkCounter = makeResourceCounter("res-ink", "Ink");
   const coinsCounter = makeResourceCounter("res-coins", "Coins");
   const suppliesCounter = makeResourceCounter("res-supplies", "Supplies");
+  const housingCounter = makeResourceCounter("res-housing", "Housing");
+
+  const resourceCounterMap: Readonly<
+    Record<
+      "res-ink" | "res-coins" | "res-supplies" | "res-housing",
+      { root: HTMLDivElement; valueEl: HTMLSpanElement }
+    >
+  > = {
+    "res-ink": inkCounter,
+    "res-coins": coinsCounter,
+    "res-supplies": suppliesCounter,
+    "res-housing": housingCounter,
+  };
 
   const ledgerSandboxEl = document.createElement("span");
   ledgerSandboxEl.className = "parchment-ledger-sandbox";
@@ -540,6 +712,7 @@ export function createParchmentLayer({
     inkCounter.root,
     coinsCounter.root,
     suppliesCounter.root,
+    housingCounter.root,
     ledgerSandboxEl,
   );
 
@@ -597,89 +770,56 @@ export function createParchmentLayer({
 
   scalePopover.append(scalePopoverHead, scaleGroup, ledgerCapEl);
 
-  // --- Floating Ink NPC Creator Slip (opens above bottom dock) ---
+  // --- Simplified Single-Input Ink NPC Creator Slip (opens above bottom dock) ---
   const npcCreatorForm = document.createElement("form");
   npcCreatorForm.id = "parchment-npc-creator";
   npcCreatorForm.className = "parchment-npc-creator";
   npcCreatorForm.hidden = true;
-  npcCreatorForm.setAttribute("aria-label", "Place monochrome ink NPC");
+  npcCreatorForm.setAttribute("aria-label", "Recruit monochrome ink NPC");
 
   const creatorHead = document.createElement("div");
   creatorHead.className = "parchment-prompt-header";
   const creatorTitle = document.createElement("span");
   creatorTitle.className = "parchment-prompt-title";
-  creatorTitle.textContent = "Ink NPC";
+  creatorTitle.textContent = "Recruit NPC";
+  const creatorHousingHint = document.createElement("span");
+  creatorHousingHint.className = "parchment-prompt-size";
   const creatorCloseBtn = document.createElement("button");
   creatorCloseBtn.type = "button";
   creatorCloseBtn.className = "parchment-prompt-cancel";
   creatorCloseBtn.textContent = "×";
   creatorCloseBtn.setAttribute("aria-label", "Close NPC creator");
-  creatorHead.append(creatorTitle, creatorCloseBtn);
+  creatorHead.append(creatorTitle, creatorHousingHint, creatorCloseBtn);
+
+  const creatorInputRow = document.createElement("div");
+  creatorInputRow.className = "parchment-prompt-row";
+  const creatorPromptInput = document.createElement("input");
+  creatorPromptInput.type = "text";
+  creatorPromptInput.className = "parchment-prompt-input";
+  creatorPromptInput.placeholder = "Who joins your town? (e.g. tavern keeper, baker, guard...)";
+  creatorPromptInput.setAttribute("aria-label", "NPC to create");
+
+  const creatorSubmitBtn = document.createElement("button");
+  creatorSubmitBtn.type = "submit";
+  creatorSubmitBtn.className = "parchment-prompt-submit";
+  creatorSubmitBtn.textContent = "Draft";
+
+  creatorInputRow.append(creatorPromptInput, creatorSubmitBtn);
 
   const npcPresetChips = document.createElement("div");
   npcPresetChips.className = "parchment-prompt-chips";
-
-  const creatorNameRow = document.createElement("div");
-  creatorNameRow.className = "parchment-prompt-row";
-  const creatorNameInput = document.createElement("input");
-  creatorNameInput.type = "text";
-  creatorNameInput.className = "parchment-prompt-input";
-  creatorNameInput.placeholder = "Name (e.g. Bram)";
-  creatorNameInput.value = TOWN_NPC_PRESETS[0]!.name;
-  creatorNameInput.setAttribute("aria-label", "NPC name");
-
-  const creatorRoleInput = document.createElement("input");
-  creatorRoleInput.type = "text";
-  creatorRoleInput.className = "parchment-prompt-input";
-  creatorRoleInput.placeholder = "Role (e.g. tavern keeper)";
-  creatorRoleInput.value = TOWN_NPC_PRESETS[0]!.role;
-  creatorRoleInput.setAttribute("aria-label", "NPC role");
-  creatorNameRow.append(creatorNameInput, creatorRoleInput);
-
-  const creatorAppearanceInput = document.createElement("input");
-  creatorAppearanceInput.type = "text";
-  creatorAppearanceInput.className = "parchment-prompt-input";
-  creatorAppearanceInput.placeholder = "Ink portrait subject (e.g. tavern keeper wiping a mug)";
-  creatorAppearanceInput.value = TOWN_NPC_PRESETS[0]!.appearance;
-  creatorAppearanceInput.setAttribute("aria-label", "NPC drawing subject");
-
-  const creatorRoutineInput = document.createElement("textarea");
-  creatorRoutineInput.className = "parchment-npc-textarea";
-  creatorRoutineInput.rows = 2;
-  creatorRoutineInput.placeholder =
-    "Optional Gemini behavior loop (e.g. Sweep the tavern, fetch water at the well)...";
-  creatorRoutineInput.value = TOWN_NPC_PRESETS[0]!.defaultRoutine;
-  creatorRoutineInput.setAttribute("aria-label", "NPC behavior routine");
-
   for (const preset of TOWN_NPC_PRESETS) {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "parchment-prompt-chip";
     chip.textContent = preset.role;
     chip.addEventListener("click", () => {
-      creatorNameInput.value = preset.name;
-      creatorRoleInput.value = preset.role;
-      creatorAppearanceInput.value = preset.appearance;
-      creatorRoutineInput.value = preset.defaultRoutine;
+      creatorPromptInput.value = preset.role;
+      creatorPromptInput.focus();
       creatorErrorEl.hidden = true;
     });
     npcPresetChips.appendChild(chip);
   }
-
-  const creatorActions = document.createElement("div");
-  creatorActions.className = "parchment-prompt-row";
-
-  const creatorSubmitRunBtn = document.createElement("button");
-  creatorSubmitRunBtn.type = "submit";
-  creatorSubmitRunBtn.className = "parchment-prompt-submit";
-  creatorSubmitRunBtn.textContent = "Place & Run";
-
-  const creatorPlaceOnlyBtn = document.createElement("button");
-  creatorPlaceOnlyBtn.type = "button";
-  creatorPlaceOnlyBtn.className = "parchment-tool-btn";
-  creatorPlaceOnlyBtn.textContent = "Ink Only";
-
-  creatorActions.append(creatorSubmitRunBtn, creatorPlaceOnlyBtn);
 
   const creatorErrorEl = document.createElement("div");
   creatorErrorEl.className = "parchment-prompt-error";
@@ -687,11 +827,8 @@ export function createParchmentLayer({
 
   npcCreatorForm.append(
     creatorHead,
+    creatorInputRow,
     npcPresetChips,
-    creatorNameRow,
-    creatorAppearanceInput,
-    creatorRoutineInput,
-    creatorActions,
     creatorErrorEl,
   );
 
@@ -888,7 +1025,62 @@ export function createParchmentLayer({
 
   regionPromptBox.append(promptHeader, promptInputRow, suggestionRow, promptErrorEl);
 
-  // --- Placed Object Selection Box & Compact Action Menu ---
+  // --- Uncommitted Preview Confirm / Cancel Bar (resource icons + grants + circular confirm/cancel) ---
+  const previewConfirmCard = document.createElement("div");
+  previewConfirmCard.className = "parchment-confirm-card";
+  previewConfirmCard.hidden = true;
+  previewConfirmCard.setAttribute("role", "dialog");
+  previewConfirmCard.setAttribute("aria-label", "Confirm ink placement");
+
+  const previewCardHead = document.createElement("div");
+  previewCardHead.className = "parchment-confirm-head";
+  const previewTitleEl = document.createElement("span");
+  previewTitleEl.className = "parchment-confirm-title";
+  const previewMetaEl = document.createElement("span");
+  previewMetaEl.className = "parchment-confirm-meta";
+  previewCardHead.append(previewTitleEl, previewMetaEl);
+
+  const previewEconomyRows = document.createElement("div");
+  previewEconomyRows.className = "parchment-confirm-economy";
+
+  const previewCostRow = document.createElement("div");
+  previewCostRow.className = "parchment-confirm-chips";
+  const previewYieldRow = document.createElement("div");
+  previewYieldRow.className = "parchment-confirm-chips parchment-confirm-grants";
+  previewEconomyRows.append(previewCostRow, previewYieldRow);
+
+  const previewWarningEl = document.createElement("div");
+  previewWarningEl.className = "parchment-prompt-error";
+  previewWarningEl.hidden = true;
+
+  const previewActionRow = document.createElement("div");
+  previewActionRow.className = "parchment-confirm-actions";
+
+  const previewConfirmBtn = createActionCircleButton(
+    ACTION_GLYPHS.confirm,
+    "Confirm and ink onto parchment",
+    "Confirm & spend resources (Enter)",
+    "confirm",
+  );
+  previewConfirmBtn.classList.add("parchment-confirm-btn");
+
+  const previewCancelBtn = createActionCircleButton(
+    ACTION_GLYPHS.cancel,
+    "Cancel and discard preview",
+    "Cancel & discard uncommitted drawing (Esc)",
+    "danger",
+  );
+  previewCancelBtn.classList.add("parchment-cancel-btn");
+
+  previewActionRow.append(previewConfirmBtn, previewCancelBtn);
+  previewConfirmCard.append(
+    previewCardHead,
+    previewEconomyRows,
+    previewWarningEl,
+    previewActionRow,
+  );
+
+  // --- Placed Object Selection Frame & Circular Ink Action Ring (no CAD rectangular toolbox) ---
   const selectionBox = document.createElement("div");
   selectionBox.className = "parchment-selection-box";
   selectionBox.hidden = true;
@@ -902,77 +1094,84 @@ export function createParchmentLayer({
   busyBadge.hidden = true;
   selectionBox.append(selectionFrameSvg, busyBadge);
 
-  const toolbar = document.createElement("div");
-  toolbar.className = "parchment-item-toolbar";
+  const actionDock = document.createElement("div");
+  actionDock.className = "parchment-action-dock";
 
-  const toolbarMainRow = document.createElement("div");
-  toolbarMainRow.className = "parchment-toolbar-row";
+  const actionCaption = document.createElement("div");
+  actionCaption.className = "parchment-action-caption";
 
-  const roleBtn = document.createElement("button");
-  roleBtn.type = "button";
-  roleBtn.className = "parchment-tool-btn parchment-tool-role";
-  setInkTooltip(roleBtn, "Switch layer role (Structure / Map / NPC)", "top");
+  const actionRing = document.createElement("div");
+  actionRing.className = "parchment-action-ring";
+  actionRing.setAttribute("role", "toolbar");
+  actionRing.setAttribute("aria-label", "Object actions");
 
-  const labelEl = document.createElement("span");
-  labelEl.className = "parchment-tool-label";
+  const upgradeBtn = createActionCircleButton(
+    ACTION_GLYPHS.upgrade,
+    "Upgrade structure",
+    "Upgrade structure tier",
+    "primary",
+  );
+  upgradeBtn.dataset["action"] = "upgrade";
 
-  const redrawBtn = document.createElement("button");
-  redrawBtn.type = "button";
-  redrawBtn.className = "parchment-tool-btn parchment-tool-primary";
-  redrawBtn.textContent = "Redraw";
-  setInkTooltip(redrawBtn, "Regenerate ink drawing in this footprint", "top");
+  const redrawBtn = createActionCircleButton(
+    ACTION_GLYPHS.redraw,
+    "Redraw ink artwork",
+    "Redraw ink artwork",
+    "default",
+  );
+  redrawBtn.dataset["action"] = "redraw";
 
-  const upgradeBtn = document.createElement("button");
-  upgradeBtn.type = "button";
-  upgradeBtn.className = "parchment-tool-btn parchment-tool-primary";
-  upgradeBtn.textContent = "Upgrade";
-  setInkTooltip(upgradeBtn, "Upgrade structure tier & redraw", "top");
+  const adjustBtn = createActionCircleButton(
+    ACTION_GLYPHS.adjust,
+    "Adjust size",
+    "Toggle corner adjust handles",
+    "default",
+  );
+  adjustBtn.dataset["action"] = "adjust";
 
-  const removeBtn = document.createElement("button");
-  removeBtn.type = "button";
-  removeBtn.className = "parchment-tool-btn parchment-tool-danger";
-  removeBtn.textContent = "Remove";
-  setInkTooltip(removeBtn, "Remove from parchment (Delete)", "top");
+  const npcPlayPauseBtn = createActionCircleButton(
+    ACTION_GLYPHS.pause,
+    "Pause or play NPC loop",
+    "Play / Pause NPC behavior loop",
+    "primary",
+  );
+  npcPlayPauseBtn.dataset["action"] = "npc-play";
 
-  toolbarMainRow.append(roleBtn, labelEl, redrawBtn, upgradeBtn, removeBtn);
+  const npcStepBtn = createActionCircleButton(
+    ACTION_GLYPHS.step,
+    "Step NPC loop",
+    "Step NPC to next behavior action",
+    "default",
+  );
+  npcStepBtn.dataset["action"] = "npc-step";
 
-  const toolbarSubRow = document.createElement("div");
-  toolbarSubRow.className = "parchment-toolbar-row parchment-toolbar-subrow";
+  const npcLoopPopoverBtn = createActionCircleButton(
+    ACTION_GLYPHS.loop,
+    "Inspect or edit NPC loop",
+    "Inspect / recompile Gemini behavior loop",
+    "default",
+  );
+  npcLoopPopoverBtn.dataset["action"] = "npc-loop";
 
-  const zoomOutBtn = document.createElement("button");
-  zoomOutBtn.type = "button";
-  zoomOutBtn.className = "parchment-tool-btn";
-  zoomOutBtn.textContent = "−";
-  setInkTooltip(zoomOutBtn, "Scale down (−)", "top");
-  zoomOutBtn.setAttribute("aria-label", "Scale down");
+  const removeBtn = createActionCircleButton(
+    ACTION_GLYPHS.erase,
+    "Erase object",
+    "Erase from parchment (Delete)",
+    "danger",
+  );
+  removeBtn.dataset["action"] = "erase";
 
-  const scaleReadout = document.createElement("span");
-  scaleReadout.className = "parchment-tool-scale";
+  actionRing.append(
+    upgradeBtn,
+    npcPlayPauseBtn,
+    npcStepBtn,
+    npcLoopPopoverBtn,
+    redrawBtn,
+    adjustBtn,
+    removeBtn,
+  );
 
-  const zoomInBtn = document.createElement("button");
-  zoomInBtn.type = "button";
-  zoomInBtn.className = "parchment-tool-btn";
-  zoomInBtn.textContent = "+";
-  setInkTooltip(zoomInBtn, "Scale up (+)", "top");
-  zoomInBtn.setAttribute("aria-label", "Scale up");
-
-  const backBtn = document.createElement("button");
-  backBtn.type = "button";
-  backBtn.className = "parchment-tool-btn";
-  backBtn.textContent = "↓";
-  setInkTooltip(backBtn, "Send backward within layer", "top");
-  backBtn.setAttribute("aria-label", "Send backward");
-
-  const frontBtn = document.createElement("button");
-  frontBtn.type = "button";
-  frontBtn.className = "parchment-tool-btn";
-  frontBtn.textContent = "↑";
-  setInkTooltip(frontBtn, "Bring forward within layer", "top");
-  frontBtn.setAttribute("aria-label", "Bring forward");
-
-  toolbarSubRow.append(zoomOutBtn, scaleReadout, zoomInBtn, backBtn, frontBtn);
-
-  // --- Compact NPC Behavior Loop Inspector (shown inside toolbar when an NPC is selected) ---
+  // --- Compact Floating NPC Loop Scroll Popover (opened only when user clicks Loop button) ---
   const npcInspector = document.createElement("div");
   npcInspector.className = "parchment-npc-inspector";
   npcInspector.hidden = true;
@@ -985,42 +1184,18 @@ export function createParchmentLayer({
   npcStepDetail.className = "parchment-npc-step-detail";
   npcStatusRow.append(npcStepReadout, npcStepDetail);
 
-  const npcControlsRow = document.createElement("div");
-  npcControlsRow.className = "parchment-toolbar-row";
-
-  const npcPlayPauseBtn = document.createElement("button");
-  npcPlayPauseBtn.type = "button";
-  npcPlayPauseBtn.className = "parchment-tool-btn parchment-tool-primary";
-  npcPlayPauseBtn.textContent = "▸ Play";
-  setInkTooltip(npcPlayPauseBtn, "Play or pause this NPC's behavior loop", "top");
-
-  const npcStepBtn = document.createElement("button");
-  npcStepBtn.type = "button";
-  npcStepBtn.className = "parchment-tool-btn";
-  npcStepBtn.textContent = "Step →";
-  setInkTooltip(npcStepBtn, "Advance this NPC to its next behavior step", "top");
-
-  const npcEditLoopToggleBtn = document.createElement("button");
-  npcEditLoopToggleBtn.type = "button";
-  npcEditLoopToggleBtn.className = "parchment-tool-btn";
-  npcEditLoopToggleBtn.textContent = "Edit Loop";
-  setInkTooltip(npcEditLoopToggleBtn, "Write or recompile a Gemini behavior loop", "top");
-
-  npcControlsRow.append(npcPlayPauseBtn, npcStepBtn, npcEditLoopToggleBtn);
-
   const npcReactionsRow = document.createElement("div");
   npcReactionsRow.className = "parchment-prompt-chips parchment-npc-reactions";
   npcReactionsRow.hidden = true;
 
   const npcCompileForm = document.createElement("form");
   npcCompileForm.className = "parchment-npc-compile-form";
-  npcCompileForm.hidden = true;
 
   const npcCompileInput = document.createElement("textarea");
   npcCompileInput.className = "parchment-npc-textarea";
   npcCompileInput.rows = 2;
   npcCompileInput.placeholder =
-    "Describe this NPC's town loop (e.g. Patrol between Town Gate, Blacksmith, and Tavern)...";
+    "Script this NPC's town loop (e.g. Tend the tavern, fetch water at the well)...";
   npcCompileInput.setAttribute("aria-label", "Selected NPC behavior instruction");
 
   const npcCompileBtnRow = document.createElement("div");
@@ -1034,20 +1209,15 @@ export function createParchmentLayer({
   const npcCompileCancelBtn = document.createElement("button");
   npcCompileCancelBtn.type = "button";
   npcCompileCancelBtn.className = "parchment-tool-btn";
-  npcCompileCancelBtn.textContent = "Hide";
+  npcCompileCancelBtn.textContent = "Close";
 
   npcCompileBtnRow.append(npcCompileSubmitBtn, npcCompileCancelBtn);
   npcCompileForm.append(npcCompileInput, npcCompileBtnRow);
 
-  npcInspector.append(
-    npcStatusRow,
-    npcControlsRow,
-    npcReactionsRow,
-    npcCompileForm,
-  );
+  npcInspector.append(npcStatusRow, npcReactionsRow, npcCompileForm);
 
-  toolbar.append(toolbarMainRow, toolbarSubRow, npcInspector);
-  selectionBox.appendChild(toolbar);
+  actionDock.append(actionCaption, actionRing, npcInspector);
+  selectionBox.appendChild(actionDock);
 
   const handles: Record<HandleCorner, HTMLButtonElement> = {
     nw: document.createElement("button"),
@@ -1061,7 +1231,8 @@ export function createParchmentLayer({
     handle.type = "button";
     handle.className = `parchment-handle parchment-handle-${corner}`;
     handle.dataset["corner"] = corner;
-    handle.setAttribute("aria-label", `Resize from ${corner} corner`);
+    handle.setAttribute("aria-label", `Adjust from ${corner} corner`);
+    handle.hidden = true;
     selectionBox.appendChild(handle);
   }
 
@@ -1069,9 +1240,11 @@ export function createParchmentLayer({
     npcTrailSvg,
     npcBadgesLayer,
     rewardPopupsLayer,
+    resourceFlyLayer,
     regionMarquee,
     regionWarning,
     regionPromptBox,
+    previewConfirmCard,
     selectionBox,
   );
 
@@ -1100,6 +1273,7 @@ export function createParchmentLayer({
   let activeScale: MapScale = initialScale;
   let activeTool: ParchmentToolMode = "draw";
   let selectedId: string | null = null;
+  let adjustingItemId: string | null = null;
   let nextIdCounter = 1;
   let nextOrderCounter = 1;
   let statusResetTimer: number | undefined;
@@ -1107,7 +1281,7 @@ export function createParchmentLayer({
   let npcCreatorOpen = false;
   let npcCreatorBusy = false;
   let scalePopoverOpen = false;
-  let npcEditFormItemId: string | null = null;
+  let npcInspectorOpenItemId: string | null = null;
   let animationFrameId: number | undefined;
   let lastFrameTimestamp: number | undefined;
 
@@ -1117,6 +1291,8 @@ export function createParchmentLayer({
         generating: boolean;
       }
     | undefined;
+
+  let pendingPreview: PendingPreviewState | undefined;
 
   const getStageSize = (): { width: number; height: number } => {
     const rect = stage.getBoundingClientRect();
@@ -1131,19 +1307,30 @@ export function createParchmentLayer({
     let npcs = 0;
     let maps = 0;
     let highestStructureTier = 0;
+    let housingUsed = 0;
+    let housingCapacity = 0;
     for (const item of items.values()) {
       if (item.role === "structure") {
         structures += 1;
+        housingCapacity += Math.max(0, item.housingSlots);
         if (item.tier > highestStructureTier) {
           highestStructureTier = item.tier;
         }
       } else if (item.role === "npc") {
         npcs += 1;
+        housingUsed += Math.max(1, item.housingCost);
       } else {
         maps += 1;
       }
     }
-    return { structures, npcs, maps, highestStructureTier };
+    return {
+      structures,
+      npcs,
+      maps,
+      highestStructureTier,
+      housingUsed,
+      housingCapacity,
+    };
   };
 
   const getProgression = (): ProgressionSnapshot => {
@@ -1151,6 +1338,8 @@ export function createParchmentLayer({
     const limits = getActiveLimits(progression);
     return {
       resources: { ...progression.resources },
+      housingUsed: counts.housingUsed ?? counts.npcs,
+      housingCapacity: counts.housingCapacity ?? 0,
       unlockedScales: [...progression.unlockedScales],
       activeScale,
       highestScale: limits.highestScale,
@@ -1162,6 +1351,120 @@ export function createParchmentLayer({
       stepsCompleted: progression.stepsCompleted,
       sandboxMode: progression.sandboxMode,
     };
+  };
+
+  const triggerLedgerPulse = (
+    iconId: "res-ink" | "res-coins" | "res-supplies" | "res-housing",
+    mode: "spend" | "gain",
+  ): void => {
+    const counter = resourceCounterMap[iconId].root;
+    delete counter.dataset["pulse"];
+    // Force reflow so rapid consecutive pulses replay cleanly.
+    void counter.offsetWidth;
+    counter.dataset["pulse"] = mode;
+    window.setTimeout(() => {
+      if (counter.dataset["pulse"] === mode) {
+        delete counter.dataset["pulse"];
+      }
+    }, 620);
+  };
+
+  const animateResourceTokenToLedger = (
+    fromCenterX: number,
+    fromCenterY: number,
+    iconId: "res-ink" | "res-coins" | "res-supplies" | "res-housing",
+    text: string,
+    mode: "spend" | "gain",
+    delayMs = 0,
+  ): void => {
+    const stageRect = stage.getBoundingClientRect();
+    const targetRect = resourceCounterMap[iconId].root.getBoundingClientRect();
+    const startX = fromCenterX * (stageRect.width || window.innerWidth);
+    const startY = fromCenterY * (stageRect.height || window.innerHeight);
+    const endX =
+      targetRect.width > 0
+        ? targetRect.left - stageRect.left + targetRect.width * 0.5
+        : 48;
+    const endY =
+      targetRect.height > 0
+        ? targetRect.top - stageRect.top + targetRect.height * 0.5
+        : 24;
+
+    const token = document.createElement("div");
+    token.className = "parchment-fly-token";
+    token.dataset["mode"] = mode;
+    token.style.left = `${startX}px`;
+    token.style.top = `${startY}px`;
+    token.style.setProperty("--fly-dx", `${(endX - startX).toFixed(1)}px`);
+    token.style.setProperty("--fly-dy", `${(endY - startY).toFixed(1)}px`);
+    token.style.animationDelay = `${delayMs}ms`;
+
+    const icon = createInkIconElement(iconId, { size: 20 });
+    const label = document.createElement("span");
+    label.textContent = text;
+    token.append(icon, label);
+    resourceFlyLayer.appendChild(token);
+
+    window.setTimeout(() => {
+      triggerLedgerPulse(iconId, mode);
+    }, delayMs + 340);
+
+    window.setTimeout(() => {
+      token.remove();
+    }, delayMs + 820);
+  };
+
+  const animateResourceBundleToLedger = (
+    fromCenterX: number,
+    fromCenterY: number,
+    bundle: Readonly<ResourceBundle>,
+    mode: "spend" | "gain",
+    housingDelta = 0,
+  ): void => {
+    const sign = mode === "spend" ? "−" : "+";
+    let step = 0;
+    const entries: Array<{
+      id: "res-ink" | "res-coins" | "res-supplies" | "res-housing";
+      val: number;
+    }> = [
+      { id: "res-ink", val: bundle.ink },
+      { id: "res-coins", val: bundle.coins },
+      { id: "res-supplies", val: bundle.supplies },
+    ];
+    for (const entry of entries) {
+      if (entry.val > 0) {
+        animateResourceTokenToLedger(
+          fromCenterX,
+          fromCenterY,
+          entry.id,
+          `${sign}${entry.val}`,
+          mode,
+          step * 80,
+        );
+        step += 1;
+      }
+    }
+    if (housingDelta !== 0) {
+      const hMode = housingDelta > 0 ? "gain" : "spend";
+      const hSign = housingDelta > 0 ? "+" : "−";
+      animateResourceTokenToLedger(
+        fromCenterX,
+        fromCenterY,
+        "res-housing",
+        `${hSign}${Math.abs(housingDelta)}`,
+        hMode,
+        step * 80,
+      );
+    }
+  };
+
+  const triggerInkRevealOnElement = (element: HTMLElement): void => {
+    delete element.dataset["revealing"];
+    void element.offsetWidth;
+    element.dataset["revealing"] = "true";
+    window.setTimeout(() => {
+      delete element.dataset["revealing"];
+    }, 980);
   };
 
   const spawnFloatingReward = (
@@ -1198,7 +1501,7 @@ export function createParchmentLayer({
     coinsCounter.root.setAttribute("aria-label", `Coins: ${snapshot.resources.coins}`);
     setInkTooltip(
       coinsCounter.root,
-      `Coins (${snapshot.resources.coins}) — earned from NPC loops, spent on construction & upgrades`,
+      `Coins (${snapshot.resources.coins}) — earned when NPCs work at structures, spent on construction & upgrades`,
       "bottom",
     );
 
@@ -1206,11 +1509,27 @@ export function createParchmentLayer({
     suppliesCounter.root.setAttribute("aria-label", `Supplies: ${snapshot.resources.supplies}`);
     setInkTooltip(
       suppliesCounter.root,
-      `Supplies (${snapshot.resources.supplies}) — earned from placements & gathering, spent on upgrades & charters`,
+      `Supplies (${snapshot.resources.supplies}) — earned from workshops & gathering, spent on larger structures & upgrades`,
       "bottom",
     );
 
-    ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · ${snapshot.counts.npcs}/${snapshot.maxNpcs} NPC · T≤${snapshot.maxTier}`;
+    const housingText = `${snapshot.housingUsed}/${snapshot.housingCapacity}`;
+    const housingFull =
+      !snapshot.sandboxMode &&
+      (snapshot.housingCapacity === 0 ||
+        snapshot.housingUsed >= snapshot.housingCapacity);
+    housingCounter.valueEl.textContent = housingText;
+    housingCounter.root.dataset["full"] = housingFull ? "true" : "false";
+    housingCounter.root.setAttribute("aria-label", `Housing: ${housingText}`);
+    setInkTooltip(
+      housingCounter.root,
+      snapshot.housingCapacity === 0
+        ? "Housing (0/0) — draw a tavern, cottage, or workshop to grant housing slots for NPCs"
+        : `Housing (${housingText} slots) — structures grant housing (larger buildings grant more); each NPC needs a slot`,
+      "bottom",
+    );
+
+    ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText} · T≤${snapshot.maxTier}`;
     ledgerCapEl.title = `Settlement renown: ${snapshot.renown} · Completed NPC steps: ${snapshot.stepsCompleted}`;
     ledgerSandboxEl.hidden = !snapshot.sandboxMode;
 
@@ -1223,21 +1542,22 @@ export function createParchmentLayer({
     scaleToggleBtn.dataset["unlockable"] = anyUnlockable ? "true" : "false";
     setInkTooltip(
       scaleToggleBtn,
-      `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · ${counts.npcs}/${snapshot.maxNpcs} NPC · T≤${snapshot.maxTier}${anyUnlockable ? " · New scale ready!" : ""}`,
+      `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText} · T≤${snapshot.maxTier}${anyUnlockable ? " · New scale ready!" : ""}`,
       "top",
     );
 
-    const npcCostLabel = progression.sandboxMode
-      ? "Free"
-      : formatCostShort(NPC_SPAWN_COST);
-    setInkTooltip(addNpcBtn, `Place Ink NPC (4) · ${npcCostLabel}`, "top");
-    if (!npcCreatorBusy) {
-      creatorSubmitRunBtn.textContent = progression.sandboxMode
-        ? "Place & Run"
-        : `Place & Run (${npcCostLabel})`;
-      creatorPlaceOnlyBtn.textContent = progression.sandboxMode
-        ? "Ink Only"
-        : `Ink Only (${npcCostLabel})`;
+    setInkTooltip(
+      addNpcBtn,
+      `Recruit Ink NPC (4) · Housing ${housingText}`,
+      "top",
+    );
+    creatorHousingHint.textContent = snapshot.sandboxMode
+      ? "Sandbox"
+      : `Housing ${housingText}`;
+    creatorHousingHint.dataset["full"] = housingFull ? "true" : "false";
+
+    if (pendingPreview) {
+      updatePreviewConfirmCard();
     }
 
     for (const listener of progressionListeners) {
@@ -1253,13 +1573,18 @@ export function createParchmentLayer({
     const matchedItem = matchedLandmarkId ? items.get(matchedLandmarkId) : undefined;
     const structureTier =
       matchedItem && matchedItem.role === "structure" ? matchedItem.tier : 1;
-    const reward = computeNpcStepReward(action, structureTier);
+    const structureYield =
+      matchedItem && matchedItem.role === "structure"
+        ? matchedItem.visitYield
+        : undefined;
+    const reward = computeNpcStepReward(action, structureTier, structureYield);
     grantResources(progression, reward.resources, reward.renown);
     progression.stepsCompleted += 1;
 
     const rewardText = formatRewardShort(reward.resources);
     if (rewardText) {
       spawnFloatingReward(item.centerX, item.centerY, rewardText);
+      animateResourceBundleToLedger(item.centerX, item.centerY, reward.resources, "gain");
     }
     syncScaleUi();
     emitProgressionChange();
@@ -1321,8 +1646,21 @@ export function createParchmentLayer({
         setScalePopoverOpen(false);
       }
       dismissPendingRegion();
-      creatorErrorEl.hidden = true;
-      creatorNameInput.focus();
+      discardPendingPreview();
+      const counts = getSettlementCounts();
+      const housingCheck = checkHousingCapacity(
+        progression,
+        counts.housingUsed ?? counts.npcs,
+        counts.housingCapacity ?? 0,
+        1,
+      );
+      if (!housingCheck.allowed) {
+        creatorErrorEl.textContent = housingCheck.message;
+        creatorErrorEl.hidden = false;
+      } else {
+        creatorErrorEl.hidden = true;
+      }
+      creatorPromptInput.focus();
     }
   };
 
@@ -1339,9 +1677,16 @@ export function createParchmentLayer({
   const setTool = (nextTool: ParchmentToolMode): void => {
     activeTool = nextTool;
     syncToolUi();
-    if (nextTool === "erase") {
+    if (nextTool === "draw") {
+      // Draw mode focuses purely on region selection & placement without editing placed objects.
+      selectItem(null);
+      if (scalePopoverOpen) {
+        setScalePopoverOpen(false);
+      }
+    } else if (nextTool === "erase") {
       selectItem(null);
       dismissPendingRegion();
+      discardPendingPreview();
       if (npcCreatorOpen && !npcCreatorBusy) {
         setNpcCreatorOpen(false);
       }
@@ -1644,10 +1989,9 @@ export function createParchmentLayer({
       }
     }
 
-    const drawCostText = progression.sandboxMode
-      ? "Free"
-      : formatCostShort(getDrawCost(activeScale));
-    promptTitle.textContent = `Draw (${meta.label} scale · ${drawCostText})`;
+    promptTitle.textContent = progression.sandboxMode
+      ? `Draw (${meta.label} · Sandbox)`
+      : `Draw (${meta.label} scale)`;
     promptInput.placeholder = meta.placeholder;
     suggestionRow.hidden = activeScale !== "town";
   };
@@ -1783,11 +2127,475 @@ export function createParchmentLayer({
     }
   };
 
+  const setHandlesVisible = (visible: boolean): void => {
+    for (const corner of ["nw", "ne", "sw", "se"] as const) {
+      handles[corner].hidden = !visible;
+    }
+  };
+
+  const getPreviewBox = (
+    preview: PendingPreviewState,
+    stageW: number,
+    stageH: number,
+  ): RectBox =>
+    computeItemBox(
+      {
+        role: preview.role,
+        centerX: preview.centerX,
+        centerY: preview.centerY,
+        scale: preview.scale,
+        aspectRatio: preview.sanitized.aspectRatio,
+        regionBounds: preview.regionBounds,
+      },
+      stageW,
+      stageH,
+    );
+
+  const updatePreviewConfirmCard = (): void => {
+    const preview = pendingPreview;
+    if (!preview) {
+      previewConfirmCard.hidden = true;
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const box = getPreviewBox(preview, stageW, stageH);
+
+    previewTitleEl.textContent = preview.label;
+    if (preview.kind === "npc") {
+      const stepCount = preview.loop?.steps.length ?? 0;
+      previewMetaEl.textContent =
+        stepCount > 0
+          ? `${preview.npcRole ?? "Townsfolk"} · ${stepCount}-step loop`
+          : preview.npcRole ?? "Townsfolk";
+    } else {
+      const sizeWord = preview.sizeCategory
+        ? `${preview.sizeCategory.charAt(0).toUpperCase()}${preview.sizeCategory.slice(1)}`
+        : "Town";
+      previewMetaEl.textContent = preview.summary || `${sizeWord} ${preview.scaleLevel}`;
+    }
+
+    previewCostRow.replaceChildren();
+    let affordable = true;
+    let housingBlockedReason: string | undefined;
+
+    if (progression.sandboxMode) {
+      const freeTag = document.createElement("span");
+      freeTag.className = "parchment-cost-free";
+      freeTag.textContent = "Free (Sandbox)";
+      previewCostRow.appendChild(freeTag);
+    } else {
+      const costEntries: Array<{
+        id: "res-ink" | "res-coins" | "res-supplies";
+        cost: number;
+        have: number;
+      }> = [
+        { id: "res-ink", cost: preview.cost.ink, have: progression.resources.ink },
+        { id: "res-coins", cost: preview.cost.coins, have: progression.resources.coins },
+        {
+          id: "res-supplies",
+          cost: preview.cost.supplies,
+          have: progression.resources.supplies,
+        },
+      ];
+      for (const entry of costEntries) {
+        if (entry.cost <= 0) {
+          continue;
+        }
+        const lacks = entry.have < entry.cost;
+        if (lacks) {
+          affordable = false;
+        }
+        previewCostRow.appendChild(
+          createResourceChip(
+            entry.id,
+            `−${entry.cost}`,
+            lacks ? "deficit" : "normal",
+          ),
+        );
+      }
+      if (previewCostRow.childElementCount === 0) {
+        const freeTag = document.createElement("span");
+        freeTag.className = "parchment-cost-free";
+        freeTag.textContent = "Free";
+        previewCostRow.appendChild(freeTag);
+      }
+    }
+
+    if (preview.kind === "npc") {
+      const counts = getSettlementCounts();
+      const housingCheck = checkHousingCapacity(
+        progression,
+        counts.housingUsed ?? counts.npcs,
+        counts.housingCapacity ?? 0,
+        preview.housingCost,
+      );
+      if (!housingCheck.allowed) {
+        housingBlockedReason = housingCheck.message;
+      }
+      previewCostRow.appendChild(
+        createResourceChip(
+          "res-housing",
+          `−${preview.housingCost}`,
+          housingBlockedReason ? "deficit" : "normal",
+        ),
+      );
+    }
+
+    previewYieldRow.replaceChildren();
+    if (preview.kind === "structure") {
+      if (preview.housingSlots > 0) {
+        const hChip = createResourceChip(
+          "res-housing",
+          `+${preview.housingSlots}`,
+          "gain",
+        );
+        setInkTooltip(hChip, `Grants +${preview.housingSlots} housing slots for NPCs`, "top");
+        previewYieldRow.appendChild(hChip);
+      }
+      if (preview.visitYield) {
+        const yieldEntries: Array<{
+          id: "res-ink" | "res-coins" | "res-supplies";
+          val: number;
+        }> = [
+          { id: "res-ink", val: preview.visitYield.ink },
+          { id: "res-coins", val: preview.visitYield.coins },
+          { id: "res-supplies", val: preview.visitYield.supplies },
+        ];
+        const hasAnyYield = yieldEntries.some((e) => e.val > 0);
+        if (hasAnyYield) {
+          const yieldLabel = document.createElement("span");
+          yieldLabel.className = "parchment-yield-prefix";
+          yieldLabel.textContent = "Yield";
+          previewYieldRow.appendChild(yieldLabel);
+          for (const e of yieldEntries) {
+            if (e.val > 0) {
+              const chip = createResourceChip(e.id, `+${e.val}`, "gain");
+              setInkTooltip(chip, "Generated when NPCs work at or visit this structure", "top");
+              previewYieldRow.appendChild(chip);
+            }
+          }
+        }
+      }
+    }
+    previewYieldRow.hidden = previewYieldRow.childElementCount === 0;
+
+    if (housingBlockedReason) {
+      previewWarningEl.textContent = housingBlockedReason;
+      previewWarningEl.hidden = false;
+      previewConfirmBtn.disabled = true;
+      setInkTooltip(previewConfirmBtn, housingBlockedReason, "top");
+    } else if (!affordable) {
+      const deficit = formatMissingResources(progression.resources, preview.cost);
+      const msg = `Need ${deficit} more to confirm.`;
+      previewWarningEl.textContent = msg;
+      previewWarningEl.hidden = false;
+      previewConfirmBtn.disabled = true;
+      setInkTooltip(previewConfirmBtn, msg, "top");
+    } else {
+      previewWarningEl.hidden = true;
+      previewConfirmBtn.disabled = false;
+      setInkTooltip(previewConfirmBtn, "Confirm & ink onto parchment (Enter)", "top");
+    }
+
+    previewConfirmCard.hidden = false;
+    positionFloatingNearRect(
+      previewConfirmCard,
+      box,
+      290,
+      previewYieldRow.hidden ? 116 : 148,
+    );
+  };
+
+  const layoutPendingPreview = (): void => {
+    const preview = pendingPreview;
+    if (!preview) {
+      previewConfirmCard.hidden = true;
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const box = getPreviewBox(preview, stageW, stageH);
+
+    preview.element.style.left = `${box.left}px`;
+    preview.element.style.top = `${box.top}px`;
+    preview.element.style.width = `${box.width}px`;
+    preview.element.style.height = `${box.height}px`;
+
+    // Use selectionBox for the hand-inked preview frame + placement adjust handles only.
+    selectionBox.hidden = false;
+    selectionBox.style.left = `${box.left}px`;
+    selectionBox.style.top = `${box.top}px`;
+    selectionBox.style.width = `${box.width}px`;
+    selectionBox.style.height = `${box.height}px`;
+    selectionBox.dataset["role"] = preview.role;
+    selectionBox.dataset["mode"] = "preview";
+    renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
+      variant: "marquee",
+      seed: 47,
+    });
+    actionDock.hidden = true;
+    busyBadge.hidden = true;
+    setHandlesVisible(true);
+    npcTrailSvg.style.display = "none";
+
+    updatePreviewConfirmCard();
+  };
+
+  const discardPendingPreview = (quiet = true): void => {
+    if (!pendingPreview) {
+      return;
+    }
+    pendingPreview.element.remove();
+    pendingPreview = undefined;
+    previewConfirmCard.hidden = true;
+    delete selectionBox.dataset["mode"];
+    updateSelectionOverlay();
+    if (!quiet) {
+      showStatusMessage("Discarded uncommitted ink preview.", "info", 2000);
+    }
+  };
+
+  const openPreview = (
+    spec: Omit<PendingPreviewState, "element" | "imgElement">,
+  ): void => {
+    discardPendingPreview(true);
+    dismissPendingRegion();
+    selectItem(null);
+    if (npcCreatorOpen && !npcCreatorBusy) {
+      setNpcCreatorOpen(false);
+    }
+    if (scalePopoverOpen) {
+      setScalePopoverOpen(false);
+    }
+
+    const element = document.createElement("div");
+    element.className = "parchment-item parchment-preview-item";
+    element.dataset["preview"] = "true";
+    element.dataset["role"] = spec.role;
+    element.setAttribute("role", "img");
+    element.setAttribute("aria-label", `Preview: ${spec.label}`);
+
+    const img = document.createElement("img");
+    img.className = "parchment-item-img";
+    img.src = spec.sanitized.dataUrl;
+    img.alt = spec.label;
+    img.draggable = false;
+    element.appendChild(img);
+    artLayer.appendChild(element);
+
+    const state: PendingPreviewState = {
+      ...spec,
+      element,
+      imgElement: img,
+    };
+    pendingPreview = state;
+
+    // Allow dragging the uncommitted preview gently into place before confirming.
+    let previewDrag:
+      | {
+          pointerId: number;
+          startClientX: number;
+          startClientY: number;
+          originCenterX: number;
+          originCenterY: number;
+        }
+      | undefined;
+
+    element.addEventListener("pointerdown", (event: PointerEvent) => {
+      if (event.button !== 0 || pendingPreview !== state) {
+        return;
+      }
+      event.stopPropagation();
+      previewDrag = {
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        originCenterX: state.centerX,
+        originCenterY: state.centerY,
+      };
+      element.dataset["dragging"] = "true";
+      element.setPointerCapture(event.pointerId);
+    });
+
+    element.addEventListener("pointermove", (event: PointerEvent) => {
+      if (!previewDrag || previewDrag.pointerId !== event.pointerId || pendingPreview !== state) {
+        return;
+      }
+      const { width: stageW, height: stageH } = getStageSize();
+      const dx = (event.clientX - previewDrag.startClientX) / Math.max(stageW, 1);
+      const dy = (event.clientY - previewDrag.startClientY) / Math.max(stageH, 1);
+      state.centerX = clamp(previewDrag.originCenterX + dx, 0.06, 0.94);
+      state.centerY = clamp(previewDrag.originCenterY + dy, 0.08, 0.92);
+      layoutPendingPreview();
+    });
+
+    const endPreviewDrag = (event: PointerEvent): void => {
+      if (!previewDrag || previewDrag.pointerId !== event.pointerId) {
+        return;
+      }
+      previewDrag = undefined;
+      delete element.dataset["dragging"];
+      if (element.hasPointerCapture(event.pointerId)) {
+        element.releasePointerCapture(event.pointerId);
+      }
+    };
+    element.addEventListener("pointerup", endPreviewDrag);
+    element.addEventListener("pointercancel", endPreviewDrag);
+
+    layoutPendingPreview();
+    showStatusMessage(
+      `Previewing "${state.label}" — confirm to ink or cancel to discard.`,
+      "info",
+      4200,
+    );
+  };
+
+  const confirmPendingPreview = (): void => {
+    const preview = pendingPreview;
+    if (!preview) {
+      return;
+    }
+    const counts = getSettlementCounts();
+
+    if (preview.kind === "npc") {
+      const capCheck = checkPlacementCapacity(
+        progression,
+        "npc",
+        counts,
+        preview.housingCost,
+      );
+      if (!capCheck.allowed) {
+        updatePreviewConfirmCard();
+        showStatusMessage(capCheck.message, "warning", 5200);
+        return;
+      }
+    } else {
+      const capCheck = checkPlacementCapacity(progression, preview.role, counts);
+      if (!capCheck.allowed) {
+        showStatusMessage(capCheck.message, "warning", 5200);
+        return;
+      }
+    }
+
+    const spent = spendResources(progression, preview.cost);
+    if (!spent.ok) {
+      updatePreviewConfirmCard();
+      showStatusMessage(spent.message, "warning", 5200);
+      return;
+    }
+
+    const { width: stageW, height: stageH } = getStageSize();
+    const finalRegionRect: RectBox | undefined = preview.regionBounds
+      ? {
+          left:
+            preview.centerX * stageW -
+            preview.regionBounds.widthRatio * stageW * 0.5,
+          top:
+            preview.centerY * stageH -
+            preview.regionBounds.heightRatio * stageH * 0.5,
+          width: preview.regionBounds.widthRatio * stageW,
+          height: preview.regionBounds.heightRatio * stageH,
+        }
+      : undefined;
+
+    // Remove uncommitted preview before committing the real parchment item.
+    preview.element.remove();
+    pendingPreview = undefined;
+    previewConfirmCard.hidden = true;
+    delete selectionBox.dataset["mode"];
+
+    const placed = placeSvg({
+      svg: preview.rawSvg,
+      subject: preview.subject,
+      label: preview.label,
+      ...(preview.npcRole !== undefined ? { npcRole: preview.npcRole } : {}),
+      role: preview.role,
+      scaleLevel: preview.scaleLevel,
+      tier: preview.tier,
+      ...(preview.cacheKey !== undefined ? { cacheKey: preview.cacheKey } : {}),
+      monochromeInk: true,
+      ...(finalRegionRect !== undefined
+        ? { regionRect: finalRegionRect }
+        : { centerX: preview.centerX, centerY: preview.centerY }),
+      scale: preview.scale,
+      housingSlots: preview.housingSlots,
+      housingCost: preview.housingCost,
+      ...(preview.visitYield !== undefined ? { visitYield: preview.visitYield } : {}),
+      ...(preview.sizeCategory !== undefined ? { sizeCategory: preview.sizeCategory } : {}),
+      ...(preview.summary !== undefined ? { economySummary: preview.summary } : {}),
+      regionAreaRatio: preview.regionAreaRatio,
+      ...(preview.loop !== undefined ? { loop: preview.loop } : {}),
+      ...(preview.loopInstruction !== undefined
+        ? { loopInstruction: preview.loopInstruction }
+        : {}),
+      autoPlayLoop: preview.kind === "npc",
+      playInkReveal: true,
+      selectAfterPlace: false,
+    });
+
+    // Animate deducted resource icons into the top-left ledger + housing delta.
+    if (!progression.sandboxMode) {
+      animateResourceBundleToLedger(
+        placed.centerX,
+        placed.centerY,
+        preview.cost,
+        "spend",
+        preview.kind === "npc" ? -preview.housingCost : preview.housingSlots,
+      );
+    } else if (preview.housingSlots > 0) {
+      animateResourceTokenToLedger(
+        placed.centerX,
+        placed.centerY,
+        "res-housing",
+        `+${preview.housingSlots}`,
+        "gain",
+      );
+    }
+
+    const reward = computePlacementReward(preview.role, preview.scaleLevel);
+    grantResources(progression, { ink: 0, coins: 0, supplies: 0 }, reward.renown);
+    if (preview.kind === "structure" && preview.housingSlots > 0) {
+      spawnFloatingReward(
+        placed.centerX,
+        placed.centerY,
+        `+${preview.housingSlots} Housing`,
+      );
+    }
+
+    syncScaleUi();
+    emitProgressionChange();
+    showStatusMessage(
+      preview.kind === "npc"
+        ? `Inked "${placed.label}" onto parchment (${preview.loop?.steps.length ?? 0}-step loop active).`
+        : `Inked "${placed.label}" onto parchment${preview.housingSlots > 0 ? ` (+${preview.housingSlots} housing)` : ""}.`,
+      "info",
+      3400,
+    );
+  };
+
+  previewConfirmBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    confirmPendingPreview();
+  });
+  previewCancelBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    discardPendingPreview(false);
+  });
+  previewConfirmCard.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+  });
+
   const updateSelectionOverlay = (): void => {
+    if (pendingPreview) {
+      layoutPendingPreview();
+      return;
+    }
+
     const selected = selectedId ? items.get(selectedId) : undefined;
     if (!selected) {
       selectionBox.hidden = true;
+      actionDock.hidden = true;
       npcInspector.hidden = true;
+      setHandlesVisible(false);
       npcTrailSvg.style.display = "none";
       return;
     }
@@ -1807,7 +2615,8 @@ export function createParchmentLayer({
     );
 
     const isNpc = selected.role === "npc";
-    const toolbarClearance = isNpc ? 210 : 78;
+    const showNpcPopover = isNpc && npcInspectorOpenItemId === selected.id;
+    const dockClearance = showNpcPopover ? 225 : 88;
 
     selectionBox.hidden = false;
     selectionBox.style.left = `${box.left}px`;
@@ -1815,19 +2624,52 @@ export function createParchmentLayer({
     selectionBox.style.width = `${box.width}px`;
     selectionBox.style.height = `${box.height}px`;
     selectionBox.dataset["role"] = selected.role;
+    selectionBox.dataset["mode"] =
+      adjustingItemId === selected.id ? "adjust" : "select";
     selectionBox.dataset["toolbarPosition"] =
-      box.top < toolbarClearance ? "bottom" : "top";
+      box.top < dockClearance ? "bottom" : "top";
     renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
       variant: "selection",
       seed: hashSeedFromId(selected.id),
     });
 
-    roleBtn.textContent = roleBadgeText(selected);
-    labelEl.textContent = selected.label;
-    labelEl.title = isNpc
-      ? `${selected.label} (${selected.npcRole ?? "town NPC"})`
-      : `${selected.label} (${selected.scaleLevel} scale, tier ${selected.tier})`;
-    scaleReadout.textContent = `${Math.round(selected.scale * 100)}%`;
+    actionDock.hidden = false;
+    // Only show 4-corner adjust handles when user explicitly toggles Adjust mode.
+    setHandlesVisible(adjustingItemId === selected.id);
+    adjustBtn.dataset["active"] = adjustingItemId === selected.id ? "true" : "false";
+
+    // Subtle hand-inked caption above the circular buttons
+    if (isNpc) {
+      actionCaption.textContent = selected.npcRole
+        ? `${selected.label} · ${selected.npcRole}`
+        : selected.label;
+      setInkTooltip(
+        actionCaption,
+        selected.npcRuntime
+          ? formatNpcStepSummary(selected.npcRuntime)
+          : "Click the quill seal to compile a Gemini loop",
+        "top",
+      );
+    } else {
+      const parts = [selected.label];
+      if (selected.housingSlots > 0) {
+        parts.push(`+${selected.housingSlots} housing`);
+      }
+      actionCaption.textContent = parts.join(" · ");
+      const yieldStr = selected.visitYield
+        ? formatRewardShort(selected.visitYield)
+        : "";
+      setInkTooltip(
+        actionCaption,
+        [
+          selected.economySummary || `${selected.scaleLevel} · T${selected.tier}`,
+          yieldStr ? `NPC visit yield: ${yieldStr}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        "top",
+      );
+    }
 
     const isBusy = selected.busyAction !== undefined;
     const canGenerate = generateItem !== undefined;
@@ -1835,47 +2677,54 @@ export function createParchmentLayer({
     const nextTier = Math.min(MAX_STRUCTURE_TIER, selected.tier + 1);
     const upgradeCheck = checkUpgradeEligibility(progression, nextTier);
 
+    // Structure / Map circular buttons
     const redrawCostLabel = progression.sandboxMode
-      ? ""
-      : ` (${formatCostShort(REDRAW_COST)})`;
+      ? "Free"
+      : formatCostShort(REDRAW_COST);
     redrawBtn.hidden = !canGenerate;
     redrawBtn.disabled = isBusy;
-    redrawBtn.textContent =
-      selected.busyAction === "redraw" ? "Redrawing…" : `Redraw${redrawCostLabel}`;
+    setInkTooltip(
+      redrawBtn,
+      selected.busyAction === "redraw"
+        ? "Redrawing ink artwork…"
+        : `Redraw (${redrawCostLabel})`,
+      "top",
+    );
 
-    // Upgrade applies to town structures & maps; NPCs use the behavior loop inspector instead.
     upgradeBtn.hidden = !canGenerate || isNpc;
     upgradeBtn.disabled = isBusy || atMaxTier;
     if (selected.busyAction === "upgrade") {
-      upgradeBtn.textContent = "Upgrading…";
+      setInkTooltip(upgradeBtn, `Upgrading to Tier ${nextTier}…`, "top");
     } else if (atMaxTier) {
-      upgradeBtn.textContent = `Max (T${MAX_STRUCTURE_TIER})`;
+      setInkTooltip(upgradeBtn, `Max Tier (T${MAX_STRUCTURE_TIER})`, "top");
     } else if (progression.sandboxMode) {
-      upgradeBtn.textContent = `Upgrade → T${nextTier}`;
+      setInkTooltip(upgradeBtn, `Upgrade → T${nextTier} (Free)`, "top");
     } else {
-      const limits = getActiveLimits(progression);
-      if (nextTier > limits.maxTier) {
-        upgradeBtn.textContent = `T${nextTier} (locked)`;
-        setInkTooltip(
-          upgradeBtn,
-          upgradeCheck.allowed
-            ? `Upgrade to Tier ${nextTier}`
-            : upgradeCheck.message,
-          "top",
-        );
-      } else {
-        upgradeBtn.textContent = `Upgrade → T${nextTier} (${formatCostShort(upgradeCheck.cost)})`;
-        setInkTooltip(
-          upgradeBtn,
-          upgradeCheck.allowed
-            ? `Upgrade structure to Tier ${nextTier}`
-            : upgradeCheck.message,
-          "top",
-        );
-      }
+      setInkTooltip(
+        upgradeBtn,
+        upgradeCheck.allowed
+          ? `Upgrade → T${nextTier} (${formatCostShort(upgradeCheck.cost)})`
+          : upgradeCheck.message,
+        "top",
+      );
     }
 
+    adjustBtn.hidden = isNpc;
+    adjustBtn.disabled = isBusy;
+    setInkTooltip(
+      adjustBtn,
+      adjustingItemId === selected.id
+        ? "Done adjusting size"
+        : "Adjust placement size",
+      "top",
+    );
+
     removeBtn.disabled = isBusy;
+    setInkTooltip(
+      removeBtn,
+      isNpc ? "Dismiss & erase NPC (frees housing)" : "Erase structure (Delete)",
+      "top",
+    );
 
     if (selected.busyAction) {
       busyBadge.hidden = false;
@@ -1889,81 +2738,96 @@ export function createParchmentLayer({
       busyBadge.hidden = true;
     }
 
+    // NPC circular buttons & optional floating loop scroll popover
     if (isNpc) {
-      npcInspector.hidden = false;
       const rt = selected.npcRuntime;
       if (rt) {
-        const currentStep = getCurrentNpcStep(rt);
-        const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
-        if (rt.activeReaction) {
-          npcStepReadout.textContent = `Reaction [${rt.activeReaction.priority}]: ${rt.activeReaction.trigger}`;
-          npcStepDetail.textContent = rt.activeReaction.response;
-        } else {
-          const stateWord =
-            rt.status === "completed"
-              ? "completed"
-              : rt.status === "paused"
-                ? "paused"
-                : rt.phase;
-          npcStepReadout.textContent = `Step ${stepPos} (${stateWord}) · ${currentStep.action} @ ${rt.resolvedTargetLabel}`;
-          npcStepDetail.textContent = `${currentStep.summary} (${rt.loop.loopMode})`;
-        }
-
         npcPlayPauseBtn.hidden = false;
         npcPlayPauseBtn.disabled = isBusy;
-        npcPlayPauseBtn.textContent =
-          rt.status === "playing"
-            ? "‖ Pause"
-            : rt.status === "completed"
-              ? "↻ Replay"
-              : "▸ Play";
+        if (rt.status === "playing") {
+          setCircleGlyph(npcPlayPauseBtn, ACTION_GLYPHS.pause, "#1f1208");
+          setInkTooltip(npcPlayPauseBtn, "Pause behavior loop", "top");
+        } else {
+          setCircleGlyph(npcPlayPauseBtn, ACTION_GLYPHS.play, "#1f1208");
+          setInkTooltip(
+            npcPlayPauseBtn,
+            rt.status === "completed" ? "Replay behavior loop" : "Play behavior loop",
+            "top",
+          );
+        }
 
         npcStepBtn.hidden = false;
         npcStepBtn.disabled = isBusy;
-
-        npcReactionsRow.replaceChildren();
-        if (rt.loop.reactions.length > 0) {
-          npcReactionsRow.hidden = false;
-          rt.loop.reactions.forEach((reaction, idx) => {
-            const chip = document.createElement("button");
-            chip.type = "button";
-            chip.className = "parchment-prompt-chip";
-            chip.textContent = `› ${reaction.trigger}`;
-            chip.title = reaction.response;
-            chip.disabled = isBusy;
-            chip.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              triggerReactionForNpc(selected.id, idx);
-            });
-            npcReactionsRow.appendChild(chip);
-          });
-        } else {
-          npcReactionsRow.hidden = true;
-        }
+        setInkTooltip(npcStepBtn, "Advance NPC one step", "top");
       } else {
-        npcStepReadout.textContent = "No behavior loop compiled yet";
-        npcStepDetail.textContent =
-          "Click Edit Loop to script a Gemini routine for this NPC.";
         npcPlayPauseBtn.hidden = true;
         npcStepBtn.hidden = true;
-        npcReactionsRow.hidden = true;
       }
 
       const canCompile = compileLoop !== undefined;
-      npcEditLoopToggleBtn.hidden = !canCompile;
-      npcEditLoopToggleBtn.disabled = isBusy;
-      const showCompileForm = canCompile && npcEditFormItemId === selected.id;
-      npcCompileForm.hidden = !showCompileForm;
-      npcEditLoopToggleBtn.textContent = showCompileForm
-        ? "Close Editor"
-        : rt
-          ? "Edit Loop"
-          : "Compile Loop";
-      npcCompileSubmitBtn.disabled = isBusy;
-      npcCompileInput.disabled = isBusy;
+      npcLoopPopoverBtn.hidden = !canCompile && !rt;
+      npcLoopPopoverBtn.disabled = isBusy;
+      npcLoopPopoverBtn.dataset["active"] = showNpcPopover ? "true" : "false";
+      setInkTooltip(
+        npcLoopPopoverBtn,
+        showNpcPopover
+          ? "Hide behavior scroll"
+          : "Inspect or script Gemini behavior loop",
+        "top",
+      );
+
+      npcInspector.hidden = !showNpcPopover;
+      if (showNpcPopover) {
+        if (rt) {
+          const currentStep = getCurrentNpcStep(rt);
+          const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
+          if (rt.activeReaction) {
+            npcStepReadout.textContent = `Reaction [${rt.activeReaction.priority}]: ${rt.activeReaction.trigger}`;
+            npcStepDetail.textContent = rt.activeReaction.response;
+          } else {
+            const stateWord =
+              rt.status === "completed"
+                ? "completed"
+                : rt.status === "paused"
+                  ? "paused"
+                  : rt.phase;
+            npcStepReadout.textContent = `Step ${stepPos} (${stateWord}) · ${currentStep.action} @ ${rt.resolvedTargetLabel}`;
+            npcStepDetail.textContent = `${currentStep.summary} (${rt.loop.loopMode})`;
+          }
+
+          npcReactionsRow.replaceChildren();
+          if (rt.loop.reactions.length > 0) {
+            npcReactionsRow.hidden = false;
+            rt.loop.reactions.forEach((reaction, idx) => {
+              const chip = document.createElement("button");
+              chip.type = "button";
+              chip.className = "parchment-prompt-chip";
+              chip.textContent = `› ${reaction.trigger}`;
+              chip.title = reaction.response;
+              chip.disabled = isBusy;
+              chip.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                triggerReactionForNpc(selected.id, idx);
+              });
+              npcReactionsRow.appendChild(chip);
+            });
+          } else {
+            npcReactionsRow.hidden = true;
+          }
+        } else {
+          npcStepReadout.textContent = "No behavior loop yet";
+          npcStepDetail.textContent = "Describe a routine below for Gemini to compile.";
+          npcReactionsRow.hidden = true;
+        }
+        npcCompileForm.hidden = !canCompile;
+        npcCompileSubmitBtn.disabled = isBusy;
+        npcCompileInput.disabled = isBusy;
+      }
     } else {
+      npcPlayPauseBtn.hidden = true;
+      npcStepBtn.hidden = true;
+      npcLoopPopoverBtn.hidden = true;
       npcInspector.hidden = true;
-      npcCompileForm.hidden = true;
     }
 
     updateSelectedNpcTrail(selected, stageW, stageH);
@@ -2011,7 +2875,8 @@ export function createParchmentLayer({
       dismissPendingRegion();
     }
     if (next !== selectedId) {
-      npcEditFormItemId = null;
+      npcInspectorOpenItemId = null;
+      adjustingItemId = null;
     }
     if (selectedId === next) {
       updateSelectionOverlay();
@@ -2082,7 +2947,8 @@ export function createParchmentLayer({
     items.delete(id);
     if (selectedId === id) {
       selectedId = null;
-      npcEditFormItemId = null;
+      npcInspectorOpenItemId = null;
+      adjustingItemId = null;
     }
     retargetAllNpcRuntimes();
     stopAnimationLoopIfIdle();
@@ -2101,8 +2967,10 @@ export function createParchmentLayer({
     }
     items.clear();
     selectedId = null;
-    npcEditFormItemId = null;
+    npcInspectorOpenItemId = null;
+    adjustingItemId = null;
     dismissPendingRegion();
+    discardPendingPreview(true);
     stopAnimationLoopIfIdle();
     syncScaleUi();
     updateSelectionOverlay();
@@ -2299,7 +3167,7 @@ export function createParchmentLayer({
       }
 
       current.busyAction = undefined;
-      npcEditFormItemId = null;
+      npcInspectorOpenItemId = null;
       attachNpcLoop(current.id, result.data.loop, trimmed, true);
       return true;
     } catch (error) {
@@ -2445,6 +3313,10 @@ export function createParchmentLayer({
       current.sanitized = prepared;
       current.cacheKey = result.data.cacheKey;
       current.imgElement.src = prepared.dataUrl;
+      triggerInkRevealOnElement(current.element);
+      if (!progression.sandboxMode) {
+        animateResourceBundleToLedger(current.centerX, current.centerY, REDRAW_COST, "spend");
+      }
       showStatusMessage(`Redrew "${current.label}" cleanly onto parchment.`, "info", 3000);
     } catch (error) {
       refundResources(progression, REDRAW_COST);
@@ -2494,13 +3366,25 @@ export function createParchmentLayer({
     );
 
     try {
-      const result = await generateItem({
-        subject: item.subject,
-        scale: item.scaleLevel,
-        tier: nextTier,
-        role: item.role,
-        bypassCache: false,
-      });
+      const mapContext = getMapContext();
+      const [result, evalRes] = await Promise.all([
+        generateItem({
+          subject: item.subject,
+          scale: item.scaleLevel,
+          tier: nextTier,
+          role: item.role,
+          bypassCache: false,
+        }),
+        item.role === "structure" && evaluateStructure
+          ? evaluateStructure({
+              subject: item.subject,
+              scale: item.scaleLevel,
+              tier: nextTier,
+              regionAreaRatio: item.regionAreaRatio,
+              ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
+            }).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
 
       const current = items.get(id);
       if (!current) {
@@ -2525,9 +3409,52 @@ export function createParchmentLayer({
       current.imgElement.alt = current.label;
       current.element.setAttribute("aria-label", `${roleBadgeText(current)}: ${current.label}`);
 
+      let housingGain = 0;
+      if (current.role === "structure") {
+        const prevHousing = current.housingSlots;
+        const evalSpec =
+          evalRes && evalRes.ok
+            ? evalRes.data.evaluation
+            : computeFallbackStructureEconomy({
+                subject: current.subject,
+                scale: current.scaleLevel,
+                tier: nextTier,
+                regionAreaRatio: current.regionAreaRatio,
+                role: "structure",
+              });
+        current.housingSlots = Math.max(prevHousing, evalSpec.housingSlots);
+        current.visitYield = evalSpec.visitYield;
+        current.sizeCategory = evalSpec.sizeCategory;
+        current.economySummary = evalSpec.summary;
+        housingGain = Math.max(0, current.housingSlots - prevHousing);
+      }
+
+      triggerInkRevealOnElement(current.element);
+      if (!progression.sandboxMode) {
+        animateResourceBundleToLedger(
+          current.centerX,
+          current.centerY,
+          eligibility.cost,
+          "spend",
+          housingGain,
+        );
+      } else if (housingGain > 0) {
+        animateResourceTokenToLedger(
+          current.centerX,
+          current.centerY,
+          "res-housing",
+          `+${housingGain}`,
+          "gain",
+        );
+      }
+
       const reward = computeUpgradeReward(nextTier);
       grantResources(progression, reward.resources, reward.renown);
-      const rewardText = formatRewardShort(reward.resources);
+      const rewardParts = [
+        formatRewardShort(reward.resources),
+        housingGain > 0 ? `+${housingGain} Housing` : "",
+      ].filter(Boolean);
+      const rewardText = rewardParts.join(" · ");
       if (rewardText) {
         spawnFloatingReward(current.centerX, current.centerY, rewardText);
       }
@@ -2566,10 +3493,11 @@ export function createParchmentLayer({
       }
     | undefined;
 
-  // --- Corner resize state ---
+  // --- Corner resize state (active only during placement preview or explicit Adjust mode) ---
   let resizeState:
     | {
-        itemId: string;
+        target: "preview" | "item";
+        itemId: string | undefined;
         pointerId: number;
         corner: HandleCorner;
         startDist: number;
@@ -2707,18 +3635,13 @@ export function createParchmentLayer({
       return;
     }
 
-    const drawCost = getDrawCost(activeScale);
-    const spend = spendResources(progression, drawCost);
-    if (!spend.ok) {
-      promptErrorEl.textContent = spend.message;
-      promptErrorEl.hidden = false;
-      renderMarquee(pendingRegion.rect, "invalid", "Low funds");
-      showStatusMessage(spend.message, "warning", 5200);
-      return;
-    }
-    emitProgressionChange();
-
     const targetRect = pendingRegion.rect;
+    const { width: stageW, height: stageH } = getStageSize();
+    const regionAreaRatio =
+      (targetRect.width * targetRect.height) /
+      Math.max(1, stageW * stageH);
+
+    // Do NOT deduct resources upfront — evaluate dynamically via Gemini and preview with Confirm/Cancel!
     pendingRegion.generating = true;
     clearPromptInlineError();
     promptInput.disabled = true;
@@ -2726,22 +3649,34 @@ export function createParchmentLayer({
     regionPromptBox.hidden = true;
     renderMarquee(targetRect, "generating", `Inking "${subject}"…`);
     showStatusMessage(
-      `Drawing "${subject}" in monochrome ink (${activeScale} scale)…`,
+      `Sketching "${subject}" & appraising town value (${activeScale} scale)…`,
       "info",
     );
 
     try {
-      const result = await generateItem({
-        subject,
-        scale: activeScale,
-        tier: MIN_STRUCTURE_TIER,
-        role: targetRole,
-        bypassCache: false,
-      });
+      const mapContext = getMapContext();
+      const [result, evalResult] = await Promise.all([
+        generateItem({
+          subject,
+          scale: activeScale,
+          tier: MIN_STRUCTURE_TIER,
+          role: targetRole,
+          bypassCache: false,
+        }),
+        evaluateStructure
+          ? evaluateStructure({
+              subject,
+              scale: activeScale,
+              tier: MIN_STRUCTURE_TIER,
+              regionAreaRatio,
+              widthPx: Math.round(targetRect.width),
+              heightPx: Math.round(targetRect.height),
+              ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
+            }).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
 
       if (!result.ok) {
-        refundResources(progression, drawCost);
-        emitProgressionChange();
         if (pendingRegion) {
           pendingRegion.generating = false;
           promptInput.disabled = false;
@@ -2756,36 +3691,64 @@ export function createParchmentLayer({
         return;
       }
 
+      const evaluation =
+        evalResult && evalResult.ok
+          ? evalResult.data.evaluation
+          : computeFallbackStructureEconomy({
+              subject,
+              scale: activeScale,
+              tier: MIN_STRUCTURE_TIER,
+              regionAreaRatio,
+              role: targetRole === "map" ? "map" : "structure",
+            });
+      const source: "gemini" | "fallback" =
+        evalResult && evalResult.ok ? "gemini" : "fallback";
+
+      const prepared = prepareSvgForParchment(result.data.svg, {
+        monochromeInk: true,
+      });
+      const centerX = clamp(
+        (targetRect.left + targetRect.width * 0.5) / Math.max(stageW, 1),
+        0.04,
+        0.96,
+      );
+      const centerY = clamp(
+        (targetRect.top + targetRect.height * 0.5) / Math.max(stageH, 1),
+        0.04,
+        0.96,
+      );
+
       dismissPendingRegion();
-      const placed = placeSvg({
-        svg: result.data.svg,
+      openPreview({
+        kind: "structure",
         subject,
         label: formatStructureLabel(subject, MIN_STRUCTURE_TIER),
+        npcRole: undefined,
         role: targetRole,
         scaleLevel: activeScale,
         tier: MIN_STRUCTURE_TIER,
         cacheKey: result.data.cacheKey,
-        monochromeInk: true,
-        regionRect: targetRect,
+        rawSvg: result.data.svg,
+        sanitized: prepared,
+        centerX,
+        centerY,
+        scale: 1,
+        regionBounds: {
+          widthRatio: Math.max(36, targetRect.width) / Math.max(stageW, 1),
+          heightRatio: Math.max(36, targetRect.height) / Math.max(stageH, 1),
+        },
+        regionAreaRatio,
+        cost: evaluation.cost,
+        housingSlots: targetRole === "structure" ? evaluation.housingSlots : 0,
+        housingCost: 0,
+        visitYield: evaluation.visitYield,
+        sizeCategory: evaluation.sizeCategory,
+        summary: evaluation.summary,
+        source,
+        loop: undefined,
+        loopInstruction: undefined,
       });
-
-      const reward = computePlacementReward(targetRole, activeScale);
-      grantResources(progression, reward.resources, reward.renown);
-      const rewardText = formatRewardShort(reward.resources);
-      if (rewardText) {
-        spawnFloatingReward(placed.centerX, placed.centerY, rewardText);
-      }
-      syncScaleUi();
-      emitProgressionChange();
-
-      showStatusMessage(
-        `Placed "${formatStructureLabel(subject, MIN_STRUCTURE_TIER)}" (${rewardText || `+${reward.renown} Renown`}).`,
-        "info",
-        3200,
-      );
     } catch (error) {
-      refundResources(progression, drawCost);
-      emitProgressionChange();
       const msg = error instanceof Error ? error.message : "Failed to generate drawing.";
       if (pendingRegion) {
         pendingRegion.generating = false;
@@ -2814,6 +3777,11 @@ export function createParchmentLayer({
   ): void => {
     element.addEventListener("pointerdown", (event: PointerEvent) => {
       if (event.button !== 0) {
+        return;
+      }
+      // Keep Draw/Brush mode focused purely on region selection & placement;
+      // do not accidentally grab or select placed objects mid-draw.
+      if (activeTool === "draw" || pendingPreview) {
         return;
       }
       event.stopPropagation();
@@ -2919,16 +3887,41 @@ export function createParchmentLayer({
   for (const corner of ["nw", "ne", "sw", "se"] as const) {
     const handle = handles[corner];
     handle.addEventListener("pointerdown", (event: PointerEvent) => {
-      if (event.button !== 0 || !selectedId) {
+      if (event.button !== 0) {
         return;
       }
       event.stopPropagation();
       event.preventDefault();
+
+      const stageRect = stage.getBoundingClientRect();
+      if (pendingPreview) {
+        const centerClientX = stageRect.left + pendingPreview.centerX * stageRect.width;
+        const centerClientY = stageRect.top + pendingPreview.centerY * stageRect.height;
+        const startDist = Math.max(
+          16,
+          Math.hypot(event.clientX - centerClientX, event.clientY - centerClientY),
+        );
+        resizeState = {
+          target: "preview",
+          itemId: undefined,
+          pointerId: event.pointerId,
+          corner,
+          startDist,
+          originScale: pendingPreview.scale,
+          centerClientX,
+          centerClientY,
+        };
+        handle.setPointerCapture(event.pointerId);
+        return;
+      }
+
+      if (!selectedId || adjustingItemId !== selectedId) {
+        return;
+      }
       const item = items.get(selectedId);
       if (!item) {
         return;
       }
-      const stageRect = stage.getBoundingClientRect();
       const centerClientX = stageRect.left + item.centerX * stageRect.width;
       const centerClientY = stageRect.top + item.centerY * stageRect.height;
       const startDist = Math.max(
@@ -2937,6 +3930,7 @@ export function createParchmentLayer({
       );
 
       resizeState = {
+        target: "item",
         itemId: item.id,
         pointerId: event.pointerId,
         corner,
@@ -2952,10 +3946,6 @@ export function createParchmentLayer({
       if (!resizeState || resizeState.corner !== corner || resizeState.pointerId !== event.pointerId) {
         return;
       }
-      const item = items.get(resizeState.itemId);
-      if (!item) {
-        return;
-      }
       const dist = Math.max(
         12,
         Math.hypot(
@@ -2964,6 +3954,17 @@ export function createParchmentLayer({
         ),
       );
       const ratio = dist / resizeState.startDist;
+
+      if (resizeState.target === "preview" && pendingPreview) {
+        pendingPreview.scale = clamp(resizeState.originScale * ratio, MIN_SCALE, MAX_SCALE);
+        layoutPendingPreview();
+        return;
+      }
+
+      const item = resizeState.itemId ? items.get(resizeState.itemId) : undefined;
+      if (!item) {
+        return;
+      }
       item.scale = clamp(resizeState.originScale * ratio, MIN_SCALE, MAX_SCALE);
       const { width: stageW, height: stageH } = getStageSize();
       layoutItem(item, stageW, stageH);
@@ -2974,30 +3975,21 @@ export function createParchmentLayer({
       if (!resizeState || resizeState.corner !== corner || resizeState.pointerId !== event.pointerId) {
         return;
       }
+      const finishedTarget = resizeState.target;
       resizeState = undefined;
       if (handle.hasPointerCapture(event.pointerId)) {
         handle.releasePointerCapture(event.pointerId);
       }
-      emitChange();
+      if (finishedTarget === "item") {
+        emitChange();
+      }
     };
 
     handle.addEventListener("pointerup", endResize);
     handle.addEventListener("pointercancel", endResize);
   }
 
-  // Toolbar button handlers
-  roleBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (!selectedId) {
-      return;
-    }
-    const item = items.get(selectedId);
-    if (!item) {
-      return;
-    }
-    setItemRole(item.id, nextRoleCycle(item.role));
-  });
-
+  // Circular Ink Action Ring button handlers
   redrawBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (selectedId) {
@@ -3012,50 +4004,26 @@ export function createParchmentLayer({
     }
   });
 
-  zoomOutBtn.addEventListener("click", (event) => {
+  adjustBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!selectedId) {
       return;
     }
-    const item = items.get(selectedId);
-    if (item) {
-      scaleItem(item.id, item.scale / 1.15);
-    }
-  });
-
-  zoomInBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (!selectedId) {
-      return;
-    }
-    const item = items.get(selectedId);
-    if (item) {
-      scaleItem(item.id, item.scale * 1.15);
-    }
-  });
-
-  backBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (selectedId) {
-      sendBackward(selectedId);
-    }
-  });
-
-  frontBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (selectedId) {
-      bringForward(selectedId);
-    }
+    adjustingItemId = adjustingItemId === selectedId ? null : selectedId;
+    updateSelectionOverlay();
   });
 
   removeBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (selectedId) {
+      const target = items.get(selectedId);
+      const label = target?.label ?? "object";
       removeItem(selectedId);
+      showStatusMessage(`Erased "${label}".`, "info", 2200);
     }
   });
 
-  // --- NPC Inspector & Top-Left Creator Event Handlers ---
+  // --- NPC Circular Action Ring & Simplified Creator Event Handlers ---
   npcPlayPauseBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (selectedId) {
@@ -3070,7 +4038,7 @@ export function createParchmentLayer({
     }
   });
 
-  npcEditLoopToggleBtn.addEventListener("click", (event) => {
+  npcLoopPopoverBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!selectedId) {
       return;
@@ -3079,23 +4047,23 @@ export function createParchmentLayer({
     if (!item) {
       return;
     }
-    if (npcEditFormItemId === selectedId) {
-      npcEditFormItemId = null;
+    if (npcInspectorOpenItemId === selectedId) {
+      npcInspectorOpenItemId = null;
     } else {
-      npcEditFormItemId = selectedId;
+      npcInspectorOpenItemId = selectedId;
       npcCompileInput.value =
         item.npcRuntime?.instruction ||
         TOWN_NPC_PRESETS[0]!.defaultRoutine;
     }
     updateSelectionOverlay();
-    if (npcEditFormItemId === selectedId) {
+    if (npcInspectorOpenItemId === selectedId) {
       npcCompileInput.focus();
     }
   });
 
   npcCompileCancelBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    npcEditFormItemId = null;
+    npcInspectorOpenItemId = null;
     updateSelectionOverlay();
   });
 
@@ -3108,7 +4076,7 @@ export function createParchmentLayer({
     void compileLoopForNpc(selectedId, npcCompileInput.value);
   });
 
-  npcInspector.addEventListener("pointerdown", (event) => {
+  actionDock.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
   });
 
@@ -3121,57 +4089,148 @@ export function createParchmentLayer({
     setNpcCreatorOpen(false);
   });
 
-  const submitNpcCreator = async (includeLoop: boolean): Promise<void> => {
+  const submitNpcCreator = async (): Promise<void> => {
     if (npcCreatorBusy) {
       return;
     }
-    const name = creatorNameInput.value.trim();
-    const npcRole = creatorRoleInput.value.trim();
-    const appearance = creatorAppearanceInput.value.trim() || npcRole;
-    if (!appearance) {
-      creatorErrorEl.textContent = "Enter an NPC role or portrait description.";
+    const promptText = creatorPromptInput.value.trim();
+    if (!promptText) {
+      creatorErrorEl.textContent = "Describe who you want to recruit (e.g. tavern keeper, baker, guard).";
       creatorErrorEl.hidden = false;
-      creatorRoleInput.focus();
+      creatorPromptInput.focus();
+      return;
+    }
+
+    if (!generateItem) {
+      creatorErrorEl.textContent = "Drawing API is not connected.";
+      creatorErrorEl.hidden = false;
+      return;
+    }
+
+    // Block immediately with a clear housing message if no housing slot is available.
+    const counts = getSettlementCounts();
+    const capCheck = checkPlacementCapacity(progression, "npc", counts, 1);
+    if (!capCheck.allowed) {
+      creatorErrorEl.textContent = capCheck.message;
+      creatorErrorEl.hidden = false;
+      showStatusMessage(capCheck.message, "warning", 5200);
       return;
     }
 
     npcCreatorBusy = true;
     creatorErrorEl.hidden = true;
-    creatorSubmitRunBtn.disabled = true;
-    creatorPlaceOnlyBtn.disabled = true;
-    creatorSubmitRunBtn.textContent = includeLoop ? "Inking & Compiling…" : "Inking…";
+    creatorPromptInput.disabled = true;
+    creatorSubmitBtn.disabled = true;
+    creatorSubmitBtn.textContent = "Drafting…";
+    showStatusMessage(`Appraising "${promptText}" & drafting Gemini routine…`, "info");
 
     try {
-      const placed = await spawnNpc({
-        name: name || formatStructureLabel(npcRole || appearance, 1),
-        npcRole: npcRole || appearance,
-        appearance,
-        ...(includeLoop ? { instruction: creatorRoutineInput.value.trim() } : {}),
-        autoPlayLoop: includeLoop,
-      });
-      if (placed) {
-        npcCreatorBusy = false;
-        setNpcCreatorOpen(false);
-      } else {
-        creatorErrorEl.textContent =
-          "Could not place NPC. Check the status bar for details.";
+      const mapContext = getMapContext();
+      const landmarkNames = getLandmarks().map((l) => l.label);
+
+      const draftRes = draftNpc
+        ? await draftNpc({
+            prompt: promptText,
+            scale: activeScale,
+            ...(mapContext !== undefined ? { mapContext } : {}),
+          }).catch(() => undefined)
+        : undefined;
+
+      const draft =
+        draftRes && draftRes.ok
+          ? draftRes.data.draft
+          : computeFallbackNpcDraft({ prompt: promptText, landmarkNames });
+      const source: "gemini" | "fallback" =
+        draftRes && draftRes.ok ? "gemini" : "fallback";
+
+      // Re-verify housing if Gemini gave a custom housingCost (e.g. retinue = 2).
+      const housingRecheck = checkHousingCapacity(
+        progression,
+        counts.housingUsed ?? counts.npcs,
+        counts.housingCapacity ?? 0,
+        draft.housingCost,
+      );
+      if (!housingRecheck.allowed) {
+        creatorErrorEl.textContent = housingRecheck.message;
         creatorErrorEl.hidden = false;
+        showStatusMessage(housingRecheck.message, "warning", 5200);
+        return;
       }
+
+      creatorSubmitBtn.textContent = "Inking…";
+      showStatusMessage(`Sketching ink portrait for "${draft.npcName}" (${draft.role})…`, "info");
+
+      const drawRes = await generateItem({
+        subject: draft.appearance,
+        scale: "town",
+        tier: MIN_STRUCTURE_TIER,
+        role: "npc",
+        bypassCache: false,
+      });
+
+      if (!drawRes.ok) {
+        const msg = formatApiError(drawRes.error);
+        creatorErrorEl.textContent = msg;
+        creatorErrorEl.hidden = false;
+        showStatusMessage(msg, "warning", 5200);
+        return;
+      }
+
+      const prepared = prepareSvgForParchment(drawRes.data.svg, {
+        monochromeInk: true,
+      });
+      const existingNpcCount = Array.from(items.values()).filter(
+        (existing) => existing.role === "npc",
+      ).length;
+      const defaultCenter = defaultPlacementCenter("npc", existingNpcCount);
+
+      npcCreatorBusy = false;
+      creatorPromptInput.value = "";
+      setNpcCreatorOpen(false);
+
+      openPreview({
+        kind: "npc",
+        subject: draft.appearance,
+        label: draft.npcName,
+        npcRole: draft.role,
+        role: "npc",
+        scaleLevel: "town",
+        tier: MIN_STRUCTURE_TIER,
+        cacheKey: drawRes.data.cacheKey,
+        rawSvg: drawRes.data.svg,
+        sanitized: prepared,
+        centerX: defaultCenter.centerX,
+        centerY: defaultCenter.centerY,
+        scale: 1,
+        regionBounds: undefined,
+        regionAreaRatio: 0.025,
+        cost: draft.cost,
+        housingSlots: 0,
+        housingCost: draft.housingCost,
+        visitYield: undefined,
+        sizeCategory: undefined,
+        summary: draft.loop.summary,
+        source,
+        loop: draft.loop,
+        loopInstruction: draft.loop.summary,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Failed to draft NPC.";
+      creatorErrorEl.textContent = msg;
+      creatorErrorEl.hidden = false;
+      showStatusMessage(msg, "warning", 5200);
     } finally {
       npcCreatorBusy = false;
-      creatorSubmitRunBtn.disabled = false;
-      creatorPlaceOnlyBtn.disabled = false;
+      creatorPromptInput.disabled = false;
+      creatorSubmitBtn.disabled = false;
+      creatorSubmitBtn.textContent = "Draft";
       emitProgressionChange();
     }
   };
 
   npcCreatorForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    void submitNpcCreator(true);
-  });
-
-  creatorPlaceOnlyBtn.addEventListener("click", () => {
-    void submitNpcCreator(false);
+    void submitNpcCreator();
   });
 
   globalPlayBtn.addEventListener("click", (event) => {
@@ -3201,6 +4260,10 @@ export function createParchmentLayer({
       return;
     }
     if (pendingRegion?.generating) {
+      return;
+    }
+    if (pendingPreview) {
+      // Keep uncommitted preview visible until user explicitly clicks Confirm or Cancel.
       return;
     }
 
@@ -3317,11 +4380,16 @@ export function createParchmentLayer({
   artLayer.addEventListener("pointerup", endRegionDrag);
   artLayer.addEventListener("pointercancel", endRegionDrag);
 
-  // Keyboard shortcuts for tools, selection & dismiss (strictly preserving F fullscreen & inputs).
+  // Keyboard shortcuts for tools, preview confirm/cancel, selection & dismiss (strictly preserving F fullscreen & inputs).
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       const devPanel = document.getElementById("dev-api-panel");
       if (devPanel && devPanel.hidden !== true) {
+        return;
+      }
+      if (pendingPreview) {
+        event.preventDefault();
+        discardPendingPreview(false);
         return;
       }
       if (scalePopoverOpen) {
@@ -3339,6 +4407,18 @@ export function createParchmentLayer({
         dismissPendingRegion();
         return;
       }
+      if (npcInspectorOpenItemId) {
+        event.preventDefault();
+        npcInspectorOpenItemId = null;
+        updateSelectionOverlay();
+        return;
+      }
+      if (adjustingItemId) {
+        event.preventDefault();
+        adjustingItemId = null;
+        updateSelectionOverlay();
+        return;
+      }
       if (selectedId) {
         event.preventDefault();
         selectItem(null);
@@ -3352,6 +4432,12 @@ export function createParchmentLayer({
       event.altKey ||
       isEditableTarget(event.target)
     ) {
+      return;
+    }
+
+    if (event.key === "Enter" && pendingPreview && !previewConfirmBtn.disabled) {
+      event.preventDefault();
+      confirmPendingPreview();
       return;
     }
 
@@ -3442,6 +4528,7 @@ export function createParchmentLayer({
     let centerX: number;
     let centerY: number;
     let regionBounds: { widthRatio: number; heightRatio: number } | undefined;
+    let regionAreaRatio = input.regionAreaRatio ?? 0.06;
 
     if (input.regionRect) {
       centerX = clamp(
@@ -3454,10 +4541,12 @@ export function createParchmentLayer({
         0.04,
         0.96,
       );
-      regionBounds = {
-        widthRatio: Math.max(36, input.regionRect.width) / Math.max(stageW, 1),
-        heightRatio: Math.max(36, input.regionRect.height) / Math.max(stageH, 1),
-      };
+      const widthRatio = Math.max(36, input.regionRect.width) / Math.max(stageW, 1);
+      const heightRatio = Math.max(36, input.regionRect.height) / Math.max(stageH, 1);
+      regionBounds = { widthRatio, heightRatio };
+      if (input.regionAreaRatio === undefined) {
+        regionAreaRatio = widthRatio * heightRatio;
+      }
     } else if (input.centerX !== undefined && input.centerY !== undefined) {
       centerX = clamp(input.centerX, 0.06, 0.94);
       centerY = clamp(input.centerY, 0.1, 0.9);
@@ -3469,6 +4558,31 @@ export function createParchmentLayer({
       centerX = defaults.centerX;
       centerY = defaults.centerY;
     }
+
+    const fallbackEcon =
+      input.role === "structure" &&
+      (input.housingSlots === undefined || input.visitYield === undefined)
+        ? computeFallbackStructureEconomy({
+            subject,
+            scale: scaleLevel,
+            tier,
+            regionAreaRatio,
+            role: "structure",
+          })
+        : undefined;
+
+    const housingSlots =
+      input.role === "structure"
+        ? (input.housingSlots ?? fallbackEcon?.housingSlots ?? 1)
+        : 0;
+    const housingCost =
+      input.role === "npc" ? (input.housingCost ?? 1) : 0;
+    const visitYield =
+      input.role === "structure"
+        ? (input.visitYield ?? fallbackEcon?.visitYield)
+        : undefined;
+    const sizeCategory = input.sizeCategory ?? fallbackEcon?.sizeCategory;
+    const economySummary = input.economySummary ?? fallbackEcon?.summary;
 
     const element = document.createElement("div");
     element.className = "parchment-item";
@@ -3508,9 +4622,15 @@ export function createParchmentLayer({
       sanitized,
       centerX,
       centerY,
-      scale: 1,
+      scale: clamp(input.scale ?? 1, MIN_SCALE, MAX_SCALE),
       regionBounds,
       order: nextOrderCounter++,
+      housingSlots,
+      housingCost,
+      visitYield,
+      sizeCategory,
+      economySummary,
+      regionAreaRatio,
       busyAction: undefined,
       npcRuntime,
       badgeElement: undefined,
@@ -3525,7 +4645,13 @@ export function createParchmentLayer({
     if (state.role === "structure" || state.role === "map") {
       retargetAllNpcRuntimes();
     }
-    selectedId = id;
+    if (input.playInkReveal) {
+      triggerInkRevealOnElement(element);
+    }
+    const shouldSelect = input.selectAfterPlace ?? activeTool === "select";
+    selectedId = shouldSelect ? id : null;
+    adjustingItemId = null;
+    npcInspectorOpenItemId = null;
     syncScaleUi();
     layout();
     if (npcRuntime?.status === "playing") {
@@ -3565,6 +4691,7 @@ export function createParchmentLayer({
     }
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
+    discardPendingPreview(true);
     listeners.clear();
     progressionListeners.clear();
     artLayer.removeEventListener("pointerdown", onArtLayerPointerDown);

@@ -3,8 +3,12 @@ import type {
   ApiStatusResult,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
+  DraftNpcRequest,
+  DraftNpcResult,
   EspressoDrawRequest,
   EspressoDrawResult,
+  EvaluateStructureRequest,
+  EvaluateStructureResult,
 } from "./apiTypes";
 
 export interface CartographerWindowApi {
@@ -21,6 +25,10 @@ export interface CartographerApiBridge {
   compileNpcLoop(
     request: CompileNpcLoopRequest,
   ): Promise<ApiResult<CompileNpcLoopResult>>;
+  evaluateStructure(
+    request: EvaluateStructureRequest,
+  ): Promise<ApiResult<EvaluateStructureResult>>;
+  draftNpc(request: DraftNpcRequest): Promise<ApiResult<DraftNpcResult>>;
 }
 
 declare global {

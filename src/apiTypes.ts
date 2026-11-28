@@ -98,6 +98,59 @@ export interface CompileNpcLoopResult {
   compiledAt: string;
 }
 
+export interface EconomyResourceBundle {
+  ink: number;
+  coins: number;
+  supplies: number;
+}
+
+export type StructureSizeCategory = "small" | "medium" | "large" | "grand";
+
+export interface StructureEconomySpec {
+  cost: EconomyResourceBundle;
+  housingSlots: number;
+  visitYield: EconomyResourceBundle;
+  sizeCategory: StructureSizeCategory;
+  summary: string;
+}
+
+export interface EvaluateStructureRequest {
+  subject: string;
+  scale: "town" | "district" | "region" | "continent";
+  tier: number;
+  regionAreaRatio: number;
+  widthPx?: number;
+  heightPx?: number;
+  existingLandmarks?: string;
+}
+
+export interface EvaluateStructureResult {
+  evaluation: StructureEconomySpec;
+  model: string;
+  evaluatedAt: string;
+}
+
+export interface DraftNpcRequest {
+  prompt: string;
+  scale?: "town" | "district" | "region" | "continent";
+  mapContext?: string;
+}
+
+export interface DraftedNpcSpec {
+  npcName: string;
+  role: string;
+  appearance: string;
+  cost: EconomyResourceBundle;
+  housingCost: number;
+  loop: CompiledNpcLoop;
+}
+
+export interface DraftNpcResult {
+  draft: DraftedNpcSpec;
+  model: string;
+  draftedAt: string;
+}
+
 export interface SvgCacheStats {
   memoryEntries: number;
   diskEntries: number;

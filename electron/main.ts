@@ -4,7 +4,12 @@ import { app, BrowserWindow, ipcMain, Menu } from "electron";
 import { CartographerApiService } from "./api/apiService.js";
 import { loadServerConfig } from "./api/env.js";
 import { startApiHttpServer, type ApiHttpServerHandle } from "./api/httpServer.js";
-import type { CompileNpcLoopRequest, EspressoDrawRequest } from "./api/types.js";
+import type {
+  CompileNpcLoopRequest,
+  DraftNpcRequest,
+  EspressoDrawRequest,
+  EvaluateStructureRequest,
+} from "./api/types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
@@ -96,6 +101,58 @@ function registerIpcHandlers(service: CartographerApiService): void {
       request.mapContext = body["mapContext"];
     }
     return service.compileNpcLoop(request);
+  });
+
+  ipcMain.handle("api:evaluate-structure", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const rawScale = body["scale"];
+    const scale: EvaluateStructureRequest["scale"] =
+      rawScale === "district" || rawScale === "region" || rawScale === "continent"
+        ? rawScale
+        : "town";
+    const request: EvaluateStructureRequest = {
+      subject: typeof body["subject"] === "string" ? body["subject"] : "",
+      scale,
+      tier:
+        typeof body["tier"] === "number" && Number.isFinite(body["tier"])
+          ? body["tier"]
+          : 1,
+      regionAreaRatio:
+        typeof body["regionAreaRatio"] === "number" &&
+        Number.isFinite(body["regionAreaRatio"])
+          ? body["regionAreaRatio"]
+          : 0.06,
+    };
+    if (typeof body["widthPx"] === "number" && Number.isFinite(body["widthPx"])) {
+      request.widthPx = body["widthPx"];
+    }
+    if (typeof body["heightPx"] === "number" && Number.isFinite(body["heightPx"])) {
+      request.heightPx = body["heightPx"];
+    }
+    if (typeof body["existingLandmarks"] === "string") {
+      request.existingLandmarks = body["existingLandmarks"];
+    }
+    return service.evaluateStructure(request);
+  });
+
+  ipcMain.handle("api:draft-npc", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const request: DraftNpcRequest = {
+      prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
+    };
+    const rawScale = body["scale"];
+    if (
+      rawScale === "town" ||
+      rawScale === "district" ||
+      rawScale === "region" ||
+      rawScale === "continent"
+    ) {
+      request.scale = rawScale;
+    }
+    if (typeof body["mapContext"] === "string") {
+      request.mapContext = body["mapContext"];
+    }
+    return service.draftNpc(request);
   });
 }
 

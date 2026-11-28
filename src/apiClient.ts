@@ -4,8 +4,12 @@ import type {
   ApiStatusResult,
   CompileNpcLoopRequest,
   CompileNpcLoopResult,
+  DraftNpcRequest,
+  DraftNpcResult,
   EspressoDrawRequest,
   EspressoDrawResult,
+  EvaluateStructureRequest,
+  EvaluateStructureResult,
 } from "./apiTypes";
 
 export type ApiTransport = "ipc" | "http";
@@ -132,6 +136,30 @@ export function compileNpcLoop(
     return window.cartographerApi.compileNpcLoop(request);
   }
   return fetchApiJson<CompileNpcLoopResult>("/api/gemini/compile-npc-loop", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function evaluateStructure(
+  request: EvaluateStructureRequest,
+): Promise<ApiResult<EvaluateStructureResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.evaluateStructure(request);
+  }
+  return fetchApiJson<EvaluateStructureResult>("/api/gemini/evaluate-structure", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function draftNpc(
+  request: DraftNpcRequest,
+): Promise<ApiResult<DraftNpcResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.draftNpc(request);
+  }
+  return fetchApiJson<DraftNpcResult>("/api/gemini/draft-npc", {
     method: "POST",
     body: JSON.stringify(request),
   });

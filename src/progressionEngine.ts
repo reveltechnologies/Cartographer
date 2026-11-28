@@ -1,4 +1,9 @@
-import type { NpcActionType } from "./apiTypes";
+import type {
+  DraftedNpcSpec,
+  NpcActionType,
+  StructureEconomySpec,
+  StructureSizeCategory,
+} from "./apiTypes";
 import type { MapScale } from "./inkStyle";
 
 const MAX_STRUCTURE_TIER = 5;
@@ -14,6 +19,8 @@ export interface SettlementCounts {
   npcs: number;
   maps: number;
   highestStructureTier: number;
+  housingUsed?: number;
+  housingCapacity?: number;
 }
 
 export interface ScaleRule {
@@ -418,10 +425,240 @@ export function unlockMapScale(
   return { ok: true, alreadyUnlocked: false };
 }
 
+export function checkHousingCapacity(
+  state: Readonly<ProgressionState>,
+  housingUsed: number,
+  housingCapacity: number,
+  neededSlots = 1,
+): { allowed: true } | { allowed: false; message: string } {
+  if (state.sandboxMode) {
+    return { allowed: true };
+  }
+  const safeUsed = Math.max(0, Math.round(housingUsed));
+  const safeCap = Math.max(0, Math.round(housingCapacity));
+  const safeNeed = Math.max(1, Math.round(neededSlots));
+  if (safeUsed + safeNeed <= safeCap) {
+    return { allowed: true };
+  }
+  if (safeCap === 0) {
+    return {
+      allowed: false,
+      message:
+        "No housing slots available (0/0). Draw a tavern, cottage, or workshop first to house NPCs.",
+    };
+  }
+  return {
+    allowed: false,
+    message: `Housing full (${safeUsed}/${safeCap}). Draw a larger dwelling or upgrade a building for more housing.`,
+  };
+}
+
+export function classifyRegionSize(regionAreaRatio: number): StructureSizeCategory {
+  const safe = Number.isFinite(regionAreaRatio) ? regionAreaRatio : 0.06;
+  if (safe >= 0.16) {
+    return "grand";
+  }
+  if (safe >= 0.085) {
+    return "large";
+  }
+  if (safe >= 0.038) {
+    return "medium";
+  }
+  return "small";
+}
+
+const NON_HABITABLE_LANDMARK_RE =
+  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier)\b/i;
+
+const HIGH_HOUSING_RE =
+  /\b(tavern|inn|lodge|manor|hall|guildhall|castle|keep|citadel|house|cottage|homestead|barracks|abbey|hostel|villa)\b/i;
+
+const CRAFT_SUPPLY_RE =
+  /\b(blacksmith|smithy|forge|bakery|baker|mill|windmill|watermill|farm|granary|carpenter|sawmill|tannery|butcher|weaver|potter|mine|quarry|woodcutter|warehouse|stables?)\b/i;
+
+const TRADE_COIN_RE =
+  /\b(tavern|inn|market|stall|bazaar|shop|merchant|bank|guild|harbor|port|dock|brewery|alehouse|jeweler|tailor)\b/i;
+
+const INK_LORE_RE =
+  /\b(library|chapel|church|abbey|temple|shrine|tower|watchtower|gate|academy|scribe|alchemist|apothecary|lighthouse|observatory)\b/i;
+
+/**
+ * Deterministic, size-and-scale-aware fallback structure economy evaluator used
+ * whenever Gemini is offline, unconfigured, or returns an error.
+ */
+export function computeFallbackStructureEconomy(input: {
+  subject: string;
+  scale: MapScale;
+  tier?: number;
+  regionAreaRatio?: number;
+  role?: "map" | "structure";
+}): StructureEconomySpec {
+  const subject = input.subject.trim() || "structure";
+  const tier = Math.max(1, Math.min(MAX_STRUCTURE_TIER, Math.round(input.tier ?? 1)));
+  const areaRatio = Number.isFinite(input.regionAreaRatio)
+    ? Math.max(0.01, Math.min(0.6, input.regionAreaRatio!))
+    : 0.06;
+  const sizeCategory = classifyRegionSize(areaRatio);
+
+  const sizeMultiplier =
+    sizeCategory === "grand"
+      ? 1.75
+      : sizeCategory === "large"
+        ? 1.4
+        : sizeCategory === "medium"
+          ? 1.15
+          : 0.9;
+
+  const baseScaleCost = SCALE_RULES[input.scale].drawCost;
+  const tierFactor = 1 + (tier - 1) * 0.45;
+  const cost: ResourceBundle = {
+    ink: Math.max(5, Math.round(baseScaleCost.ink * sizeMultiplier * tierFactor)),
+    coins: Math.max(
+      5,
+      Math.round(Math.max(8, baseScaleCost.coins) * sizeMultiplier * tierFactor),
+    ),
+    supplies:
+      baseScaleCost.supplies > 0 || sizeCategory === "large" || sizeCategory === "grand" || tier > 1
+        ? Math.max(
+            4,
+            Math.round(
+              Math.max(4, baseScaleCost.supplies) * sizeMultiplier * tierFactor,
+            ),
+          )
+        : 0,
+  };
+
+  let housingSlots = 0;
+  if (input.role !== "map" && !NON_HABITABLE_LANDMARK_RE.test(subject)) {
+    const baseHousing = HIGH_HOUSING_RE.test(subject) ? 2 : 1;
+    const sizeBonus =
+      sizeCategory === "grand"
+        ? 3
+        : sizeCategory === "large"
+          ? 2
+          : sizeCategory === "medium"
+            ? 1
+            : 0;
+    housingSlots = Math.min(8, baseHousing + sizeBonus + (tier - 1));
+  }
+
+  const yieldScale = sizeMultiplier * (1 + (tier - 1) * 0.35 + SCALE_RULES[input.scale].order * 0.25);
+  let baseInk = 3;
+  let baseCoins = 5;
+  let baseSupplies = 4;
+
+  if (TRADE_COIN_RE.test(subject)) {
+    baseCoins += 5;
+    baseInk += 1;
+  }
+  if (CRAFT_SUPPLY_RE.test(subject)) {
+    baseSupplies += 5;
+    baseCoins += 2;
+  }
+  if (INK_LORE_RE.test(subject)) {
+    baseInk += 4;
+    baseCoins += 1;
+  }
+
+  const visitYield: ResourceBundle = {
+    ink: Math.max(1, Math.round(baseInk * yieldScale)),
+    coins: Math.max(2, Math.round(baseCoins * yieldScale)),
+    supplies: Math.max(1, Math.round(baseSupplies * yieldScale)),
+  };
+
+  const sizeLabel = sizeCategory.charAt(0).toUpperCase() + sizeCategory.slice(1);
+  const housingText =
+    housingSlots > 0 ? `+${housingSlots} housing` : "landmark (0 housing)";
+
+  return {
+    cost,
+    housingSlots,
+    visitYield,
+    sizeCategory,
+    summary: `${sizeLabel} ${subject} · ${housingText}`,
+  };
+}
+
+/**
+ * Deterministic fallback NPC draft used when Gemini is offline or unavailable.
+ */
+export function computeFallbackNpcDraft(input: {
+  prompt: string;
+  landmarkNames?: ReadonlyArray<string>;
+}): DraftedNpcSpec {
+  const clean = input.prompt.trim().replace(/\s+/g, " ") || "town villager";
+  const words = clean.split(" ");
+  const role = clean.length <= 32 ? clean : words.slice(0, 4).join(" ");
+  const roleTitle = role.charAt(0).toUpperCase() + role.slice(1);
+  const isSkilled =
+    /\b(blacksmith|alchemist|knight|mage|wizard|captain|merchant|master|scholar|jeweler|armorer|apothecary)\b/i.test(
+      clean,
+    );
+
+  const targets =
+    input.landmarkNames && input.landmarkNames.length > 0
+      ? input.landmarkNames.slice(0, 3)
+      : ["Town Square", "Tavern", "Stone Well"];
+  const primaryTarget = targets[0] ?? "Town Square";
+  const secondaryTarget = targets[1] ?? targets[0] ?? "Market Stall";
+
+  const primaryAction: NpcActionType = /\b(guard|watch|knight|patrol|scout)\b/i.test(clean)
+    ? "patrol"
+    : /\b(smith|baker|carpenter|crafter|weaver|brewer|alchemist)\b/i.test(clean)
+      ? "craft"
+      : /\b(merchant|trader|tavern|innkeeper|keeper|peddler)\b/i.test(clean)
+        ? "trade"
+        : "gather";
+
+  return {
+    npcName: roleTitle.split(" ")[0] || "Alden",
+    role,
+    appearance: `medieval ${role}`,
+    cost: isSkilled
+      ? { ink: 10, coins: 22, supplies: 4 }
+      : { ...NPC_SPAWN_COST },
+    housingCost: 1,
+    loop: {
+      npcName: roleTitle.split(" ")[0] || "Alden",
+      role,
+      summary: `${roleTitle} tends duties between ${primaryTarget} and ${secondaryTarget}.`,
+      loopMode: "repeat",
+      tickScale: "game_minutes",
+      steps: [
+        {
+          id: "step_1",
+          order: 1,
+          action: primaryAction,
+          target: primaryTarget,
+          summary: `Work at ${primaryTarget}`,
+          durationTicks: 8,
+        },
+        {
+          id: "step_2",
+          order: 2,
+          action: "interact",
+          target: secondaryTarget,
+          summary: `Visit ${secondaryTarget}`,
+          durationTicks: 6,
+        },
+      ],
+      reactions: [
+        {
+          trigger: "New visitor",
+          response: `Greet travelers near ${primaryTarget}`,
+          priority: "normal",
+        },
+      ],
+      drawingPromptSuggestion: `medieval ${role}`,
+    },
+  };
+}
+
 export function checkPlacementCapacity(
   state: Readonly<ProgressionState>,
   role: "map" | "structure" | "npc",
   counts: Readonly<SettlementCounts>,
+  neededHousingSlots = 1,
 ): { allowed: true } | { allowed: false; message: string } {
   if (state.sandboxMode || role === "map") {
     return { allowed: true };
@@ -438,11 +675,25 @@ export function checkPlacementCapacity(
       message: `${SCALE_RULES[limits.highestScale].label} structure capacity reached (${counts.structures}/${limits.maxStructures}).${expandHint}`,
     };
   }
-  if (role === "npc" && counts.npcs >= limits.maxNpcs) {
-    return {
-      allowed: false,
-      message: `${SCALE_RULES[limits.highestScale].label} NPC capacity reached (${counts.npcs}/${limits.maxNpcs}).${expandHint}`,
-    };
+  if (role === "npc") {
+    if (counts.housingCapacity !== undefined) {
+      const housingUsed = counts.housingUsed ?? counts.npcs;
+      const housingCheck = checkHousingCapacity(
+        state,
+        housingUsed,
+        counts.housingCapacity,
+        neededHousingSlots,
+      );
+      if (!housingCheck.allowed) {
+        return housingCheck;
+      }
+    }
+    if (counts.npcs >= limits.maxNpcs) {
+      return {
+        allowed: false,
+        message: `${SCALE_RULES[limits.highestScale].label} NPC capacity reached (${counts.npcs}/${limits.maxNpcs}).${expandHint}`,
+      };
+    }
   }
   return { allowed: true };
 }
@@ -450,10 +701,11 @@ export function checkPlacementCapacity(
 export function checkUpgradeEligibility(
   state: Readonly<ProgressionState>,
   targetTier: number,
+  customCost?: Readonly<ResourceBundle>,
 ):
   | { allowed: true; cost: ResourceBundle }
   | { allowed: false; message: string; cost: ResourceBundle } {
-  const cost = getUpgradeCost(targetTier);
+  const cost = customCost ? { ...customCost } : getUpgradeCost(targetTier);
   const limits = getActiveLimits(state);
   if (!state.sandboxMode && targetTier > limits.maxTier) {
     const requiredScale = MAP_SCALE_ORDER.find(
@@ -478,13 +730,34 @@ export function checkUpgradeEligibility(
 
 /**
  * Computes resources earned when an NPC completes a behavior loop step.
- * Visiting upgraded structures boosts the payout so town upgrades feel tangible.
+ * When the matched structure carries a Gemini-evaluated visitYield, blends that
+ * structure's footprint/tier yield directly into the payout.
  */
 export function computeNpcStepReward(
   action: NpcActionType,
   matchedStructureTier = 1,
+  structureVisitYield?: Readonly<ResourceBundle>,
 ): ActivityReward {
   const tierBonus = Math.max(0, matchedStructureTier - 1);
+
+  if (structureVisitYield) {
+    const actionBonusInk = action === "patrol" || action === "guard" ? 2 : 0;
+    const actionBonusCoins = action === "trade" || action === "interact" ? 3 : 0;
+    const actionBonusSupplies = action === "gather" || action === "craft" ? 3 : 0;
+    return {
+      resources: {
+        ink: Math.max(0, Math.round(structureVisitYield.ink + actionBonusInk)),
+        coins: Math.max(0, Math.round(structureVisitYield.coins + actionBonusCoins)),
+        supplies: Math.max(
+          0,
+          Math.round(structureVisitYield.supplies + actionBonusSupplies),
+        ),
+      },
+      renown: 2 + tierBonus,
+      reason: action,
+    };
+  }
+
   let ink = 3;
   let coins = 5;
   let supplies = 3;

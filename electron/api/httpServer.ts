@@ -4,8 +4,10 @@ import type { CartographerApiService } from "./apiService.js";
 import type {
   ApiErrorPayload,
   CompileNpcLoopRequest,
+  DraftNpcRequest,
   DrawingKind,
   EspressoDrawRequest,
+  EvaluateStructureRequest,
 } from "./types.js";
 
 const MAX_BODY_BYTES = 128 * 1024;
@@ -167,6 +169,57 @@ function parseNpcLoopRequest(body: Record<string, unknown>): CompileNpcLoopReque
   return req;
 }
 
+function parseMapScale(
+  value: unknown,
+): "town" | "district" | "region" | "continent" {
+  if (
+    value === "town" ||
+    value === "district" ||
+    value === "region" ||
+    value === "continent"
+  ) {
+    return value;
+  }
+  return "town";
+}
+
+function parseEvaluateStructureRequest(
+  body: Record<string, unknown>,
+): EvaluateStructureRequest {
+  const req: EvaluateStructureRequest = {
+    subject: typeof body["subject"] === "string" ? body["subject"] : "",
+    scale: parseMapScale(body["scale"]),
+    tier: typeof body["tier"] === "number" && Number.isFinite(body["tier"]) ? body["tier"] : 1,
+    regionAreaRatio:
+      typeof body["regionAreaRatio"] === "number" && Number.isFinite(body["regionAreaRatio"])
+        ? body["regionAreaRatio"]
+        : 0.06,
+  };
+  if (typeof body["widthPx"] === "number" && Number.isFinite(body["widthPx"])) {
+    req.widthPx = body["widthPx"];
+  }
+  if (typeof body["heightPx"] === "number" && Number.isFinite(body["heightPx"])) {
+    req.heightPx = body["heightPx"];
+  }
+  if (typeof body["existingLandmarks"] === "string") {
+    req.existingLandmarks = body["existingLandmarks"];
+  }
+  return req;
+}
+
+function parseDraftNpcRequest(body: Record<string, unknown>): DraftNpcRequest {
+  const req: DraftNpcRequest = {
+    prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
+  };
+  if (body["scale"] !== undefined) {
+    req.scale = parseMapScale(body["scale"]);
+  }
+  if (typeof body["mapContext"] === "string") {
+    req.mapContext = body["mapContext"];
+  }
+  return req;
+}
+
 function isErrorPayload(value: unknown): value is ApiErrorPayload {
   return (
     isRecord(value) &&
@@ -247,6 +300,58 @@ async function handleRequest(
           provider: "server",
           retryable: false,
           message: "Failed to handle NPC loop compilation request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/evaluate-structure") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.evaluateStructure(
+        parseEvaluateStructureRequest(body),
+      );
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle structure evaluation request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/draft-npc") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.draftNpc(parseDraftNpcRequest(body));
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle NPC drafting request.",
         });
       }
     }
