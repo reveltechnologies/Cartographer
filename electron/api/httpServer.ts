@@ -8,6 +8,9 @@ import type {
   DrawingKind,
   EspressoDrawRequest,
   EvaluateStructureRequest,
+  NormalizeNpcStepRequest,
+  NpcActionType,
+  NpcLoopStep,
 } from "./types.js";
 
 const MAX_BODY_BYTES = 128 * 1024;
@@ -220,6 +223,87 @@ function parseDraftNpcRequest(body: Record<string, unknown>): DraftNpcRequest {
   return req;
 }
 
+const VALID_NPC_ACTIONS: ReadonlySet<NpcActionType> = new Set([
+  "move_to",
+  "patrol",
+  "gather",
+  "craft",
+  "trade",
+  "interact",
+  "guard",
+  "wait",
+  "rest",
+  "custom",
+]);
+
+function parseNpcAction(value: unknown): NpcActionType | undefined {
+  if (typeof value === "string" && VALID_NPC_ACTIONS.has(value as NpcActionType)) {
+    return value as NpcActionType;
+  }
+  return undefined;
+}
+
+function parseOptionalStep(value: unknown): NpcLoopStep | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const action = parseNpcAction(value["action"]) ?? "custom";
+  const target = typeof value["target"] === "string" ? value["target"] : "town";
+  const summary =
+    typeof value["summary"] === "string" ? value["summary"] : `${action} at ${target}`;
+  const durationTicks =
+    typeof value["durationTicks"] === "number" && Number.isFinite(value["durationTicks"])
+      ? Math.max(1, Math.round(value["durationTicks"]))
+      : 6;
+  const order =
+    typeof value["order"] === "number" && Number.isFinite(value["order"])
+      ? Math.max(1, Math.round(value["order"]))
+      : 1;
+  const step: NpcLoopStep = {
+    id: typeof value["id"] === "string" && value["id"] ? value["id"] : `step_${order}`,
+    order,
+    action,
+    target,
+    summary,
+    durationTicks,
+  };
+  if (typeof value["entersInterior"] === "boolean") {
+    step.entersInterior = value["entersInterior"];
+  }
+  return step;
+}
+
+function parseNormalizeNpcStepRequest(
+  body: Record<string, unknown>,
+): NormalizeNpcStepRequest {
+  const req: NormalizeNpcStepRequest = {
+    npcName: typeof body["npcName"] === "string" ? body["npcName"] : "Villager",
+    role: typeof body["role"] === "string" ? body["role"] : "townsfolk",
+    stepIndex:
+      typeof body["stepIndex"] === "number" && Number.isFinite(body["stepIndex"])
+        ? Math.max(0, Math.round(body["stepIndex"]))
+        : 0,
+  };
+  const currentStep = parseOptionalStep(body["currentStep"]);
+  if (currentStep) {
+    req.currentStep = currentStep;
+  }
+  if (typeof body["editText"] === "string") {
+    req.editText = body["editText"];
+  }
+  const presetAction = parseNpcAction(body["presetAction"]);
+  if (presetAction) {
+    req.presetAction = presetAction;
+  }
+  if (typeof body["presetTarget"] === "string") {
+    req.presetTarget = body["presetTarget"];
+  }
+  if (typeof body["mapContext"] === "string") {
+    req.mapContext = body["mapContext"];
+  }
+  return req;
+}
+
 function isErrorPayload(value: unknown): value is ApiErrorPayload {
   return (
     isRecord(value) &&
@@ -352,6 +436,33 @@ async function handleRequest(
           provider: "server",
           retryable: false,
           message: "Failed to handle NPC drafting request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/normalize-npc-step") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.normalizeNpcStep(
+        parseNormalizeNpcStepRequest(body),
+      );
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle NPC step normalization request.",
         });
       }
     }

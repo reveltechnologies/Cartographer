@@ -9,6 +9,9 @@ import type {
   EspressoDrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  NormalizeNpcStepRequest,
+  NormalizeNpcStepResult,
+  NpcActionType,
   StructureSizeCategory,
 } from "./apiTypes";
 import {
@@ -22,16 +25,24 @@ import {
   type MapScale,
 } from "./inkStyle";
 import {
+  addNpcLoopStep,
   advanceNpcRuntime,
+  buildFallbackNormalizedStep,
   buildMapContextFromLandmarks,
   createNpcRuntime,
+  detectOverlappingFrontItems,
   getCurrentNpcStep,
+  getNumberedLandmarkNames,
+  removeNpcLoopStep,
   restartNpcRuntime,
   retargetNpcRuntime,
+  shouldStepEnterInterior,
   stepNpcToNext,
   triggerNpcReaction,
+  updateNpcLoopStep,
   type NpcLoopStatus,
   type NpcRuntimeState,
+  type OverlapItemBox,
   type ParchmentLandmark,
 } from "./npcLoopEngine";
 import {
@@ -44,12 +55,14 @@ import {
   computePlacementReward,
   computeUpgradeReward,
   createInitialProgressionState,
+  doesStructureConcealInside,
   evaluateScaleUnlock,
   formatCostShort,
   formatMissingResources,
   formatRewardShort,
   getActiveLimits,
   grantResources,
+  isNonWorkingNpcRole,
   isScaleUnlocked,
   NPC_SPAWN_COST,
   REDRAW_COST,
@@ -99,6 +112,9 @@ export interface PlaceSvgInput {
   housingCost?: number;
   visitYield?: ResourceBundle;
   sizeCategory?: StructureSizeCategory;
+  concealsInside?: boolean;
+  canWork?: boolean;
+  grantsWorkYield?: boolean;
   economySummary?: string;
   regionAreaRatio?: number;
   playInkReveal?: boolean;
@@ -123,6 +139,10 @@ export interface ParchmentItemSnapshot {
   housingCost?: number;
   visitYield?: ResourceBundle;
   sizeCategory?: StructureSizeCategory;
+  concealsInside?: boolean;
+  canWork?: boolean;
+  grantsWorkYield?: boolean;
+  insideStructureId?: string;
   economySummary?: string;
   busyAction?: "redraw" | "upgrade" | "compile";
   hasLoop?: boolean;
@@ -153,6 +173,10 @@ export type ParchmentStructureEvaluator = (
 export type ParchmentNpcDrafter = (
   request: DraftNpcRequest,
 ) => Promise<ApiResult<DraftNpcResult>>;
+
+export type ParchmentNpcStepNormalizer = (
+  request: NormalizeNpcStepRequest,
+) => Promise<ApiResult<NormalizeNpcStepResult>>;
 
 export interface ProgressionSnapshot {
   resources: ResourceBundle;
@@ -206,6 +230,10 @@ interface ParchmentItemState {
   housingCost: number;
   visitYield: ResourceBundle | undefined;
   sizeCategory: StructureSizeCategory | undefined;
+  concealsInside: boolean;
+  canWork: boolean;
+  grantsWorkYield: boolean;
+  insideStructureId: string | undefined;
   economySummary: string | undefined;
   regionAreaRatio: number;
   busyAction: "redraw" | "upgrade" | "compile" | undefined;
@@ -236,6 +264,9 @@ interface PendingPreviewState {
   housingCost: number;
   visitYield: ResourceBundle | undefined;
   sizeCategory: StructureSizeCategory | undefined;
+  concealsInside: boolean;
+  canWork: boolean;
+  grantsWorkYield: boolean;
   summary: string | undefined;
   source: "gemini" | "fallback";
   loop: CompiledNpcLoop | undefined;
@@ -255,6 +286,7 @@ export interface ParchmentLayerOptions {
   compileLoop?: ParchmentNpcLoopCompiler;
   evaluateStructure?: ParchmentStructureEvaluator;
   draftNpc?: ParchmentNpcDrafter;
+  normalizeStep?: ParchmentNpcStepNormalizer;
   initialScale?: MapScale;
   onChange?: ParchmentChangeListener;
 }
@@ -571,6 +603,21 @@ function createResourceChip(
   return chip;
 }
 
+const STRUCTURED_ACTION_OPTIONS: ReadonlyArray<{
+  value: NpcActionType;
+  label: string;
+}> = [
+  { value: "move_to", label: "Walk to" },
+  { value: "interact", label: "Interact" },
+  { value: "trade", label: "Trade" },
+  { value: "craft", label: "Craft" },
+  { value: "gather", label: "Gather" },
+  { value: "patrol", label: "Patrol" },
+  { value: "guard", label: "Guard" },
+  { value: "wait", label: "Stay / Wait" },
+  { value: "rest", label: "Rest" },
+];
+
 function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   const snapshot: ParchmentItemSnapshot = {
     id: item.id,
@@ -586,6 +633,9 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
     intrinsicHeight: item.sanitized.intrinsicHeight,
     housingSlots: item.housingSlots,
     housingCost: item.housingCost,
+    concealsInside: item.concealsInside,
+    canWork: item.canWork,
+    grantsWorkYield: item.grantsWorkYield,
   };
   if (item.npcRole !== undefined) {
     snapshot.npcRole = item.npcRole;
@@ -598,6 +648,9 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   }
   if (item.sizeCategory !== undefined) {
     snapshot.sizeCategory = item.sizeCategory;
+  }
+  if (item.insideStructureId !== undefined) {
+    snapshot.insideStructureId = item.insideStructureId;
   }
   if (item.economySummary !== undefined) {
     snapshot.economySummary = item.economySummary;
@@ -619,6 +672,7 @@ export function createParchmentLayer({
   compileLoop,
   evaluateStructure,
   draftNpc,
+  normalizeStep,
   initialScale = "town",
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
@@ -812,7 +866,15 @@ export function createParchmentLayer({
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "parchment-prompt-chip";
-    chip.textContent = preset.role;
+    chip.textContent =
+      preset.canWork === false ? `${preset.role} ♪` : preset.role;
+    if (preset.canWork === false) {
+      setInkTooltip(
+        chip,
+        "Playful non-working NPC — wanders, sings & jokes (never generates building yields)",
+        "top",
+      );
+    }
     chip.addEventListener("click", () => {
       creatorPromptInput.value = preset.role;
       creatorPromptInput.focus();
@@ -1171,22 +1233,60 @@ export function createParchmentLayer({
     removeBtn,
   );
 
-  // --- Compact Floating NPC Loop Scroll Popover (opened only when user clicks Loop button) ---
+  // --- Compact Head/Portrait Indicators for NPCs Inside a Selected Building ---
+  const occupantsRow = document.createElement("div");
+  occupantsRow.className = "parchment-occupants-row";
+  occupantsRow.setAttribute("aria-label", "NPCs inside this building");
+  occupantsRow.hidden = true;
+
+  // --- Gamified Hand-Inked Ladder To-Do Loop Popover (opened when user clicks Loop seal) ---
   const npcInspector = document.createElement("div");
   npcInspector.className = "parchment-npc-inspector";
   npcInspector.hidden = true;
 
-  const npcStatusRow = document.createElement("div");
-  npcStatusRow.className = "parchment-npc-status-row";
+  const npcLadderHead = document.createElement("div");
+  npcLadderHead.className = "parchment-ladder-head";
+  const npcLadderTitleGroup = document.createElement("div");
+  npcLadderTitleGroup.className = "parchment-ladder-title-group";
   const npcStepReadout = document.createElement("div");
   npcStepReadout.className = "parchment-npc-step-text";
+  const npcRoleTraitBadge = document.createElement("span");
+  npcRoleTraitBadge.className = "parchment-npc-trait-badge";
+  npcLadderTitleGroup.append(npcStepReadout, npcRoleTraitBadge);
+
+  const npcLadderControls = document.createElement("div");
+  npcLadderControls.className = "parchment-ladder-head-actions";
+  const npcLoopModeBtn = document.createElement("button");
+  npcLoopModeBtn.type = "button";
+  npcLoopModeBtn.className = "parchment-ladder-mode-btn";
+  setInkTooltip(npcLoopModeBtn, "Cycle loop mode (Repeat / Ping-Pong / Once)", "top");
+  const npcLadderCloseBtn = document.createElement("button");
+  npcLadderCloseBtn.type = "button";
+  npcLadderCloseBtn.className = "parchment-prompt-cancel";
+  npcLadderCloseBtn.textContent = "×";
+  npcLadderCloseBtn.setAttribute("aria-label", "Close behavior ladder");
+  npcLadderControls.append(npcLoopModeBtn, npcLadderCloseBtn);
+  npcLadderHead.append(npcLadderTitleGroup, npcLadderControls);
+
   const npcStepDetail = document.createElement("div");
   npcStepDetail.className = "parchment-npc-step-detail";
-  npcStatusRow.append(npcStepReadout, npcStepDetail);
+
+  const npcLadderList = document.createElement("ol");
+  npcLadderList.className = "parchment-loop-ladder";
+  npcLadderList.setAttribute("aria-label", "NPC behavior to-do ladder");
+
+  const npcAddStepContainer = document.createElement("div");
+  npcAddStepContainer.className = "parchment-ladder-add-host";
 
   const npcReactionsRow = document.createElement("div");
   npcReactionsRow.className = "parchment-prompt-chips parchment-npc-reactions";
   npcReactionsRow.hidden = true;
+
+  const npcRedraftDetails = document.createElement("details");
+  npcRedraftDetails.className = "parchment-loop-redraft";
+  const npcRedraftSummary = document.createElement("summary");
+  npcRedraftSummary.className = "parchment-loop-redraft-summary";
+  npcRedraftSummary.textContent = "Re-draft full loop with Gemini";
 
   const npcCompileForm = document.createElement("form");
   npcCompileForm.className = "parchment-npc-compile-form";
@@ -1206,17 +1306,20 @@ export function createParchmentLayer({
   npcCompileSubmitBtn.className = "parchment-prompt-submit";
   npcCompileSubmitBtn.textContent = "Compile & Run";
 
-  const npcCompileCancelBtn = document.createElement("button");
-  npcCompileCancelBtn.type = "button";
-  npcCompileCancelBtn.className = "parchment-tool-btn";
-  npcCompileCancelBtn.textContent = "Close";
-
-  npcCompileBtnRow.append(npcCompileSubmitBtn, npcCompileCancelBtn);
+  npcCompileBtnRow.append(npcCompileSubmitBtn);
   npcCompileForm.append(npcCompileInput, npcCompileBtnRow);
+  npcRedraftDetails.append(npcRedraftSummary, npcCompileForm);
 
-  npcInspector.append(npcStatusRow, npcReactionsRow, npcCompileForm);
+  npcInspector.append(
+    npcLadderHead,
+    npcStepDetail,
+    npcLadderList,
+    npcAddStepContainer,
+    npcReactionsRow,
+    npcRedraftDetails,
+  );
 
-  actionDock.append(actionCaption, actionRing, npcInspector);
+  actionDock.append(actionCaption, actionRing, occupantsRow);
   selectionBox.appendChild(actionDock);
 
   const handles: Record<HandleCorner, HTMLButtonElement> = {
@@ -1246,6 +1349,7 @@ export function createParchmentLayer({
     regionPromptBox,
     previewConfirmCard,
     selectionBox,
+    npcInspector,
   );
 
   // Insert directly after #parchment-canvas so DOM order is:
@@ -1282,8 +1386,14 @@ export function createParchmentLayer({
   let npcCreatorBusy = false;
   let scalePopoverOpen = false;
   let npcInspectorOpenItemId: string | null = null;
+  let editingStepIndex: number | null = null;
+  let addingStepOpen = false;
+  let stepEditBusy = false;
+  let lastLadderRenderKey = "";
   let animationFrameId: number | undefined;
   let lastFrameTimestamp: number | undefined;
+  let activeOverlapPairs = new Set<string>();
+  const overlapFlashTimers = new Map<string, number>();
 
   let pendingRegion:
     | {
@@ -1570,6 +1680,13 @@ export function createParchmentLayer({
     action: NpcRuntimeState["loop"]["steps"][number]["action"],
     matchedLandmarkId: string | undefined,
   ): void => {
+    // Non-working / playful NPCs (e.g. Joker, Bard) NEVER generate economic yields
+    // from buildings or loop steps, even when visiting or standing on a structure.
+    if (!item.canWork || !item.grantsWorkYield) {
+      progression.stepsCompleted += 1;
+      return;
+    }
+
     const matchedItem = matchedLandmarkId ? items.get(matchedLandmarkId) : undefined;
     const structureTier =
       matchedItem && matchedItem.role === "structure" ? matchedItem.tier : 1;
@@ -1577,7 +1694,18 @@ export function createParchmentLayer({
       matchedItem && matchedItem.role === "structure"
         ? matchedItem.visitYield
         : undefined;
-    const reward = computeNpcStepReward(action, structureTier, structureYield);
+    const reward = computeNpcStepReward(action, structureTier, structureYield, {
+      canWork: item.canWork,
+      grantsWorkYield: item.grantsWorkYield,
+    });
+    if (
+      reward.resources.ink <= 0 &&
+      reward.resources.coins <= 0 &&
+      reward.resources.supplies <= 0 &&
+      reward.renown <= 0
+    ) {
+      return;
+    }
     grantResources(progression, reward.resources, reward.renown);
     progression.stepsCompleted += 1;
 
@@ -1601,10 +1729,116 @@ export function createParchmentLayer({
           role: item.role,
           centerX: item.centerX,
           centerY: item.centerY,
+          concealsInside: item.concealsInside,
         });
       }
     }
     return landmarks;
+  };
+
+  /**
+   * Synchronizes whether an NPC is currently concealed inside a roofed building.
+   * Returns true if the NPC entered or exited an interior.
+   */
+  const syncNpcInteriorState = (item: ParchmentItemState): boolean => {
+    if (item.role !== "npc" || !item.npcRuntime) {
+      if (item.insideStructureId !== undefined) {
+        item.insideStructureId = undefined;
+        item.element.dataset["inside"] = "false";
+        return true;
+      }
+      return false;
+    }
+
+    let nextInsideId: string | undefined;
+    const rt = item.npcRuntime;
+    if (dragState?.itemId !== item.id && rt.phase === "acting" && rt.matchedLandmarkId) {
+      const target = items.get(rt.matchedLandmarkId);
+      if (target && target.role === "structure" && target.concealsInside) {
+        const step = getCurrentNpcStep(rt);
+        if (shouldStepEnterInterior(step, target.concealsInside)) {
+          nextInsideId = target.id;
+        }
+      }
+    }
+
+    if (item.insideStructureId !== nextInsideId) {
+      item.insideStructureId = nextInsideId;
+      item.element.dataset["inside"] = nextInsideId ? "true" : "false";
+      if (item.badgeElement) {
+        item.badgeElement.hidden = Boolean(nextInsideId);
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const flashOverlapFrontOutline = (itemId: string): void => {
+    const item = items.get(itemId);
+    if (!item || item.insideStructureId) {
+      return;
+    }
+    const existingTimer = overlapFlashTimers.get(itemId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    item.element.classList.remove("is-overlap-front");
+    void item.element.offsetWidth;
+    item.element.classList.add("is-overlap-front");
+
+    const timer = window.setTimeout(() => {
+      item.element.classList.remove("is-overlap-front");
+      overlapFlashTimers.delete(itemId);
+    }, 840);
+    overlapFlashTimers.set(itemId, timer);
+  };
+
+  const syncOverlapDepthFeedback = (forceFrontItemId?: string): void => {
+    const { width: stageW, height: stageH } = getStageSize();
+    const boxes: OverlapItemBox[] = [];
+    for (const item of items.values()) {
+      const box = computeItemBox(
+        {
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        stageW,
+        stageH,
+      );
+      boxes.push({
+        id: item.id,
+        role: item.role,
+        order: item.order,
+        x: box.left,
+        y: box.top,
+        width: box.width,
+        height: box.height,
+        visible: !item.insideStructureId,
+      });
+    }
+
+    const hits = detectOverlappingFrontItems(boxes);
+    const nextPairs = new Set<string>();
+    const toFlash = new Set<string>();
+    for (const hit of hits) {
+      nextPairs.add(hit.pairKey);
+      if (
+        !activeOverlapPairs.has(hit.pairKey) ||
+        (forceFrontItemId !== undefined &&
+          (hit.frontId === forceFrontItemId || hit.backId === forceFrontItemId))
+      ) {
+        toFlash.add(hit.frontId);
+      }
+    }
+    activeOverlapPairs = nextPairs;
+
+    for (const frontId of toFlash) {
+      flashOverlapFrontOutline(frontId);
+    }
   };
 
   const getMapContext = (): string | undefined =>
@@ -1750,6 +1984,11 @@ export function createParchmentLayer({
     if (!badge || !item.npcRuntime) {
       return;
     }
+    if (item.insideStructureId) {
+      badge.hidden = true;
+      return;
+    }
+    badge.hidden = false;
     const rt = item.npcRuntime;
     const prefix = rt.activeReaction
       ? "!"
@@ -1813,6 +2052,7 @@ export function createParchmentLayer({
     const landmarks = getLandmarks();
     let anyPlaying = false;
     let shouldEmit = false;
+    let anyInteriorChanged = false;
 
     for (const item of items.values()) {
       const rt = item.npcRuntime;
@@ -1833,6 +2073,10 @@ export function createParchmentLayer({
       );
       item.centerX = advanced.x;
       item.centerY = advanced.y;
+      const interiorChanged = syncNpcInteriorState(item);
+      if (interiorChanged) {
+        anyInteriorChanged = true;
+      }
       layoutItem(item, stageW, stageH);
 
       if (advanced.completedStep) {
@@ -1843,7 +2087,12 @@ export function createParchmentLayer({
         );
       }
 
-      if (advanced.stepChanged || advanced.statusChanged || advanced.reactionChanged) {
+      if (
+        advanced.stepChanged ||
+        advanced.statusChanged ||
+        advanced.reactionChanged ||
+        interiorChanged
+      ) {
         shouldEmit = true;
       }
       if (rt.status === "playing") {
@@ -1851,9 +2100,11 @@ export function createParchmentLayer({
       }
     }
 
+    syncOverlapDepthFeedback();
+
     if (selectedId) {
       const selected = items.get(selectedId);
-      if (selected?.npcRuntime) {
+      if (selected?.npcRuntime || (anyInteriorChanged && selected?.role === "structure")) {
         updateSelectionOverlay();
       }
     }
@@ -2242,7 +2493,17 @@ export function createParchmentLayer({
     }
 
     previewYieldRow.replaceChildren();
-    if (preview.kind === "structure") {
+    if (preview.kind === "npc" && (!preview.canWork || !preview.grantsWorkYield)) {
+      const playfulBadge = document.createElement("span");
+      playfulBadge.className = "parchment-playful-tag";
+      playfulBadge.textContent = "♪ Playful · no economic yield";
+      setInkTooltip(
+        playfulBadge,
+        "Whimsical NPC — wanders, jokes & entertains without triggering building yields",
+        "top",
+      );
+      previewYieldRow.appendChild(playfulBadge);
+    } else if (preview.kind === "structure") {
       if (preview.housingSlots > 0) {
         const hChip = createResourceChip(
           "res-housing",
@@ -2270,7 +2531,7 @@ export function createParchmentLayer({
           for (const e of yieldEntries) {
             if (e.val > 0) {
               const chip = createResourceChip(e.id, `+${e.val}`, "gain");
-              setInkTooltip(chip, "Generated when NPCs work at or visit this structure", "top");
+              setInkTooltip(chip, "Generated when working NPCs visit this structure", "top");
               previewYieldRow.appendChild(chip);
             }
           }
@@ -2521,6 +2782,9 @@ export function createParchmentLayer({
       housingCost: preview.housingCost,
       ...(preview.visitYield !== undefined ? { visitYield: preview.visitYield } : {}),
       ...(preview.sizeCategory !== undefined ? { sizeCategory: preview.sizeCategory } : {}),
+      concealsInside: preview.concealsInside,
+      canWork: preview.canWork,
+      grantsWorkYield: preview.grantsWorkYield,
       ...(preview.summary !== undefined ? { economySummary: preview.summary } : {}),
       regionAreaRatio: preview.regionAreaRatio,
       ...(preview.loop !== undefined ? { loop: preview.loop } : {}),
@@ -2584,6 +2848,590 @@ export function createParchmentLayer({
     event.stopPropagation();
   });
 
+  const getStructuredTargetOptions = (): string[] => {
+    const landmarks = getLandmarks();
+    const numbered = getNumberedLandmarkNames(landmarks);
+    const options: string[] = [];
+    for (const lm of landmarks) {
+      if (lm.role === "structure") {
+        const displayName = numbered.get(lm.id)?.displayName ?? lm.label;
+        options.push(displayName);
+        if (lm.concealsInside) {
+          options.push(`Garden of ${displayName}`);
+        }
+      } else if (lm.role === "map") {
+        options.push(lm.label);
+      }
+    }
+    if (options.length === 0) {
+      options.push("Town Square", "Tavern", "Stone Well");
+    }
+    return Array.from(new Set(options));
+  };
+
+  const applySingleStepEdit = async (
+    itemId: string,
+    stepIndex: number,
+    options: {
+      editText?: string;
+      presetAction?: NpcActionType;
+      presetTarget?: string;
+    },
+  ): Promise<void> => {
+    const item = items.get(itemId);
+    if (!item?.npcRuntime || stepEditBusy) {
+      return;
+    }
+    const existingStep = item.npcRuntime.loop.steps[stepIndex];
+    if (!existingStep) {
+      return;
+    }
+
+    stepEditBusy = true;
+    lastLadderRenderKey = "";
+    renderNpcLoopLadder(item);
+    showStatusMessage(
+      `Updating step ${stepIndex + 1} for ${item.label}…`,
+      "info",
+    );
+
+    try {
+      const mapContext = getMapContext();
+      const request: NormalizeNpcStepRequest = {
+        npcName: item.label,
+        role: item.npcRole || item.subject,
+        stepIndex,
+        currentStep: existingStep,
+        ...(options.editText?.trim() ? { editText: options.editText.trim() } : {}),
+        ...(options.presetAction ? { presetAction: options.presetAction } : {}),
+        ...(options.presetTarget?.trim()
+          ? { presetTarget: options.presetTarget.trim() }
+          : {}),
+        ...(mapContext !== undefined ? { mapContext } : {}),
+      };
+
+      const res = normalizeStep
+        ? await normalizeStep(request).catch(() => undefined)
+        : undefined;
+      const nextStep =
+        res && res.ok ? res.data.step : buildFallbackNormalizedStep(request);
+
+      const current = items.get(itemId);
+      if (!current?.npcRuntime) {
+        return;
+      }
+
+      updateNpcLoopStep(
+        current.npcRuntime,
+        stepIndex,
+        nextStep,
+        current.centerX,
+        current.centerY,
+        getLandmarks(),
+      );
+      syncNpcInteriorState(current);
+      editingStepIndex = null;
+      lastLadderRenderKey = "";
+      layout();
+      emitChange();
+      showStatusMessage(
+        `${current.label} · Step ${stepIndex + 1} updated → ${nextStep.action} @ ${nextStep.target}`,
+        "info",
+        3200,
+      );
+    } finally {
+      stepEditBusy = false;
+      const current = items.get(itemId);
+      if (current) {
+        lastLadderRenderKey = "";
+        updateSelectionOverlay();
+      }
+    }
+  };
+
+  const appendSingleStep = async (
+    itemId: string,
+    options: {
+      editText?: string;
+      presetAction?: NpcActionType;
+      presetTarget?: string;
+    },
+  ): Promise<void> => {
+    const item = items.get(itemId);
+    if (!item?.npcRuntime || stepEditBusy) {
+      return;
+    }
+    const nextIndex = item.npcRuntime.loop.steps.length;
+    stepEditBusy = true;
+    lastLadderRenderKey = "";
+    renderNpcLoopLadder(item);
+    showStatusMessage(`Adding step ${nextIndex + 1} for ${item.label}…`, "info");
+
+    try {
+      const mapContext = getMapContext();
+      const request: NormalizeNpcStepRequest = {
+        npcName: item.label,
+        role: item.npcRole || item.subject,
+        stepIndex: nextIndex,
+        ...(options.editText?.trim() ? { editText: options.editText.trim() } : {}),
+        ...(options.presetAction ? { presetAction: options.presetAction } : {}),
+        ...(options.presetTarget?.trim()
+          ? { presetTarget: options.presetTarget.trim() }
+          : {}),
+        ...(mapContext !== undefined ? { mapContext } : {}),
+      };
+
+      const res = normalizeStep
+        ? await normalizeStep(request).catch(() => undefined)
+        : undefined;
+      const nextStep =
+        res && res.ok ? res.data.step : buildFallbackNormalizedStep(request);
+
+      const current = items.get(itemId);
+      if (!current?.npcRuntime) {
+        return;
+      }
+
+      addNpcLoopStep(current.npcRuntime, nextStep);
+      addingStepOpen = false;
+      lastLadderRenderKey = "";
+      layout();
+      emitChange();
+      showStatusMessage(
+        `Added step ${nextIndex + 1} → ${nextStep.action} @ ${nextStep.target}`,
+        "info",
+        3000,
+      );
+    } finally {
+      stepEditBusy = false;
+      const current = items.get(itemId);
+      if (current) {
+        lastLadderRenderKey = "";
+        updateSelectionOverlay();
+      }
+    }
+  };
+
+  const buildInlineStepEditorForm = (
+    item: ParchmentItemState,
+    mode: "edit" | "add",
+    stepIndex: number,
+  ): HTMLFormElement => {
+    const existing =
+      mode === "edit" ? item.npcRuntime?.loop.steps[stepIndex] : undefined;
+    const form = document.createElement("form");
+    form.className = "parchment-step-editor";
+    form.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+
+    const pickRow = document.createElement("div");
+    pickRow.className = "parchment-step-pick-row";
+
+    const actionSelect = document.createElement("select");
+    actionSelect.className = "parchment-step-select";
+    actionSelect.setAttribute("aria-label", "Prebuilt action");
+    for (const opt of STRUCTURED_ACTION_OPTIONS) {
+      const el = document.createElement("option");
+      el.value = opt.value;
+      el.textContent = opt.label;
+      if (existing?.action === opt.value || (!existing && opt.value === "interact")) {
+        el.selected = true;
+      }
+      actionSelect.appendChild(el);
+    }
+
+    const targetSelect = document.createElement("select");
+    targetSelect.className = "parchment-step-select";
+    targetSelect.setAttribute("aria-label", "Prebuilt target landmark");
+    const keepOpt = document.createElement("option");
+    keepOpt.value = "";
+    keepOpt.textContent = existing ? `Keep (${existing.target})` : "Pick landmark…";
+    targetSelect.appendChild(keepOpt);
+    for (const targetName of getStructuredTargetOptions()) {
+      const el = document.createElement("option");
+      el.value = targetName;
+      el.textContent = targetName;
+      targetSelect.appendChild(el);
+    }
+
+    pickRow.append(actionSelect, targetSelect);
+
+    const textRow = document.createElement("div");
+    textRow.className = "parchment-prompt-row";
+    const textInput = document.createElement("input");
+    textInput.type = "text";
+    textInput.className = "parchment-step-text-input";
+    textInput.placeholder = 'Or write step (e.g. "stay at the garden of home 2")';
+    textInput.setAttribute("aria-label", "Inline step instruction");
+    if (existing) {
+      textInput.value = existing.summary;
+    }
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "parchment-prompt-submit";
+    saveBtn.textContent = stepEditBusy ? "…" : mode === "add" ? "Add" : "Save";
+    saveBtn.disabled = stepEditBusy;
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "parchment-prompt-cancel";
+    cancelBtn.textContent = "×";
+    cancelBtn.setAttribute("aria-label", "Cancel step edit");
+    cancelBtn.disabled = stepEditBusy;
+    cancelBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (mode === "add") {
+        addingStepOpen = false;
+      } else {
+        editingStepIndex = null;
+      }
+      lastLadderRenderKey = "";
+      updateSelectionOverlay();
+    });
+
+    textRow.append(textInput, saveBtn, cancelBtn);
+    form.append(pickRow, textRow);
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rawText = textInput.value.trim();
+      const chosenAction = actionSelect.value as NpcActionType;
+      const chosenTarget = targetSelect.value.trim();
+      const textUnchanged = existing && rawText === existing.summary.trim();
+
+      const payload: {
+        editText?: string;
+        presetAction?: NpcActionType;
+        presetTarget?: string;
+      } = {};
+      if (rawText && (!textUnchanged || (!chosenTarget && chosenAction === existing?.action))) {
+        payload.editText = rawText;
+      }
+      if (!rawText || textUnchanged || chosenAction !== existing?.action) {
+        payload.presetAction = chosenAction;
+      }
+      if (chosenTarget) {
+        payload.presetTarget = chosenTarget;
+      } else if (!payload.editText && existing) {
+        payload.presetTarget = existing.target;
+      }
+
+      if (mode === "add") {
+        void appendSingleStep(item.id, payload);
+      } else {
+        void applySingleStepEdit(item.id, stepIndex, payload);
+      }
+    });
+
+    return form;
+  };
+
+  const renderNpcLoopLadder = (item: ParchmentItemState): void => {
+    const rt = item.npcRuntime;
+    const isBusy = item.busyAction !== undefined || stepEditBusy;
+
+    npcRoleTraitBadge.textContent = item.canWork ? "Working" : "♪ Playful · no yield";
+    npcRoleTraitBadge.dataset["working"] = item.canWork ? "true" : "false";
+
+    if (rt) {
+      const currentStep = getCurrentNpcStep(rt);
+      const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
+      if (rt.activeReaction) {
+        npcStepReadout.textContent = `Reaction: ${rt.activeReaction.trigger}`;
+        npcStepDetail.textContent = rt.activeReaction.response;
+      } else {
+        const insideBuilding = item.insideStructureId
+          ? items.get(item.insideStructureId)
+          : undefined;
+        const stateWord = insideBuilding
+          ? `inside ${insideBuilding.label}`
+          : rt.status === "completed"
+            ? "completed"
+            : rt.status === "paused"
+              ? "paused"
+              : rt.phase;
+        npcStepReadout.textContent = `${item.label} · Step ${stepPos} (${stateWord})`;
+        npcStepDetail.textContent = `${currentStep.summary}`;
+      }
+
+      npcLoopModeBtn.hidden = false;
+      npcLoopModeBtn.textContent =
+        rt.loop.loopMode === "ping_pong"
+          ? "⇄ Ping-Pong"
+          : rt.loop.loopMode === "once"
+            ? "→ Once"
+            : "↻ Repeat";
+      npcLoopModeBtn.disabled = isBusy;
+    } else {
+      npcStepReadout.textContent = `${item.label} · No loop yet`;
+      npcStepDetail.textContent = "Re-draft a Gemini routine below to build a to-do ladder.";
+      npcLoopModeBtn.hidden = true;
+    }
+
+    // Preserve active inline input focus while NPC animates between steps!
+    const structuralKey = rt
+      ? `${item.id}|${editingStepIndex ?? "none"}|${addingStepOpen ? "add" : "no"}|${stepEditBusy ? "busy" : "idle"}|${rt.loop.steps.map((s) => `${s.id}:${s.action}:${s.target}:${s.summary}:${s.entersInterior ?? ""}`).join(";")}`
+      : `${item.id}|empty`;
+
+    if (structuralKey === lastLadderRenderKey && rt) {
+      // Lightweight in-place status update on rungs without disturbing open inputs.
+      const rungEls = npcLadderList.querySelectorAll<HTMLLIElement>(".parchment-ladder-rung");
+      rungEls.forEach((rungEl, idx) => {
+        const state =
+          idx === rt.stepIndex
+            ? "active"
+            : idx < rt.stepIndex
+              ? "done"
+              : "upcoming";
+        rungEl.dataset["state"] = state;
+        const marker = rungEl.querySelector<HTMLSpanElement>(".parchment-rung-marker");
+        if (marker) {
+          marker.textContent =
+            state === "active"
+              ? rt.phase === "moving"
+                ? "▸"
+                : "●"
+              : state === "done"
+                ? "✓"
+                : String(idx + 1);
+        }
+      });
+      return;
+    }
+
+    lastLadderRenderKey = structuralKey;
+    npcLadderList.replaceChildren();
+    npcAddStepContainer.replaceChildren();
+
+    if (rt) {
+      rt.loop.steps.forEach((step, idx) => {
+        const rung = document.createElement("li");
+        rung.className = "parchment-ladder-rung";
+        const state =
+          idx === rt.stepIndex
+            ? "active"
+            : idx < rt.stepIndex
+              ? "done"
+              : "upcoming";
+        rung.dataset["state"] = state;
+        rung.dataset["stepIndex"] = String(idx);
+
+        const row = document.createElement("div");
+        row.className = "parchment-rung-row";
+
+        const marker = document.createElement("span");
+        marker.className = "parchment-rung-marker";
+        marker.textContent =
+          state === "active"
+            ? rt.phase === "moving"
+              ? "▸"
+              : "●"
+            : state === "done"
+              ? "✓"
+              : String(idx + 1);
+
+        const body = document.createElement("div");
+        body.className = "parchment-rung-body";
+
+        const topLine = document.createElement("div");
+        topLine.className = "parchment-rung-top";
+        const actionTag = document.createElement("span");
+        actionTag.className = "parchment-rung-action";
+        actionTag.textContent = step.action.replace("_", " ");
+        const targetTag = document.createElement("span");
+        targetTag.className = "parchment-rung-target";
+        targetTag.textContent = `@ ${step.target}`;
+        topLine.append(actionTag, targetTag);
+
+        const summaryLine = document.createElement("div");
+        summaryLine.className = "parchment-rung-summary";
+        summaryLine.textContent = step.summary;
+        body.append(topLine, summaryLine);
+
+        const btns = document.createElement("div");
+        btns.className = "parchment-rung-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "parchment-rung-btn";
+        editBtn.textContent = "✎";
+        editBtn.setAttribute("aria-label", `Edit step ${idx + 1}`);
+        setInkTooltip(editBtn, `Edit step ${idx + 1} (structured choice or inline text)`, "top");
+        editBtn.disabled = isBusy;
+        editBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          addingStepOpen = false;
+          editingStepIndex = editingStepIndex === idx ? null : idx;
+          lastLadderRenderKey = "";
+          renderNpcLoopLadder(item);
+          const input = npcLadderList.querySelector<HTMLInputElement>(
+            ".parchment-step-text-input",
+          );
+          input?.focus();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "parchment-rung-btn parchment-rung-del";
+        delBtn.textContent = "×";
+        delBtn.setAttribute("aria-label", `Remove step ${idx + 1}`);
+        setInkTooltip(
+          delBtn,
+          rt.loop.steps.length <= 1
+            ? "Loop must have at least 1 step"
+            : `Remove step ${idx + 1}`,
+          "top",
+        );
+        delBtn.disabled = isBusy || rt.loop.steps.length <= 1;
+        delBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (
+            removeNpcLoopStep(
+              rt,
+              idx,
+              item.centerX,
+              item.centerY,
+              getLandmarks(),
+            )
+          ) {
+            editingStepIndex = null;
+            syncNpcInteriorState(item);
+            lastLadderRenderKey = "";
+            layout();
+            emitChange();
+            showStatusMessage(`Removed step ${idx + 1} from ${item.label}'s loop.`, "info", 2200);
+          }
+        });
+
+        btns.append(editBtn, delBtn);
+        row.append(marker, body, btns);
+        rung.appendChild(row);
+
+        if (editingStepIndex === idx) {
+          rung.appendChild(buildInlineStepEditorForm(item, "edit", idx));
+        }
+
+        npcLadderList.appendChild(rung);
+      });
+
+      if (addingStepOpen) {
+        npcAddStepContainer.appendChild(
+          buildInlineStepEditorForm(item, "add", rt.loop.steps.length),
+        );
+      } else {
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "parchment-ladder-add-btn";
+        addBtn.textContent = "+ Add to-do rung";
+        addBtn.disabled = isBusy || rt.loop.steps.length >= 8;
+        addBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          editingStepIndex = null;
+          addingStepOpen = true;
+          lastLadderRenderKey = "";
+          renderNpcLoopLadder(item);
+          const input = npcAddStepContainer.querySelector<HTMLInputElement>(
+            ".parchment-step-text-input",
+          );
+          input?.focus();
+        });
+        npcAddStepContainer.appendChild(addBtn);
+      }
+
+      npcReactionsRow.replaceChildren();
+      if (rt.loop.reactions.length > 0) {
+        npcReactionsRow.hidden = false;
+        rt.loop.reactions.forEach((reaction, idx) => {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "parchment-prompt-chip";
+          chip.textContent = `› ${reaction.trigger}`;
+          chip.title = reaction.response;
+          chip.disabled = isBusy;
+          chip.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            triggerReactionForNpc(item.id, idx);
+          });
+          npcReactionsRow.appendChild(chip);
+        });
+      } else {
+        npcReactionsRow.hidden = true;
+      }
+    } else {
+      npcReactionsRow.hidden = true;
+    }
+
+    const canCompile = compileLoop !== undefined;
+    npcRedraftDetails.hidden = !canCompile;
+    npcCompileSubmitBtn.disabled = isBusy;
+    npcCompileInput.disabled = isBusy;
+  };
+
+  const renderBuildingOccupants = (structure: ParchmentItemState): number => {
+    const occupants: ParchmentItemState[] = [];
+    for (const candidate of items.values()) {
+      if (
+        candidate.role === "npc" &&
+        candidate.insideStructureId === structure.id
+      ) {
+        occupants.push(candidate);
+      }
+    }
+
+    occupantsRow.replaceChildren();
+    if (occupants.length === 0) {
+      occupantsRow.hidden = true;
+      return 0;
+    }
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "parchment-occupants-label";
+    labelEl.textContent = "Inside";
+    occupantsRow.appendChild(labelEl);
+
+    for (const npc of occupants) {
+      const headBtn = document.createElement("button");
+      headBtn.type = "button";
+      headBtn.className = "parchment-occupant-head";
+      headBtn.dataset["npcId"] = npc.id;
+      headBtn.setAttribute("aria-label", `Inspect ${npc.label} inside ${structure.label}`);
+      const stepSummary = npc.npcRuntime
+        ? formatNpcStepSummary(npc.npcRuntime)
+        : npc.npcRole || "Inside";
+      setInkTooltip(
+        headBtn,
+        `${npc.label}${npc.npcRole ? ` (${npc.npcRole})` : ""} · ${stepSummary} — click to inspect`,
+        "top",
+      );
+
+      const portrait = document.createElement("img");
+      portrait.className = "parchment-occupant-portrait";
+      portrait.src = npc.sanitized.dataUrl;
+      portrait.alt = npc.label;
+      portrait.draggable = false;
+
+      const namePip = document.createElement("span");
+      namePip.className = "parchment-occupant-name";
+      namePip.textContent = npc.label;
+
+      headBtn.append(portrait, namePip);
+      headBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        selectItem(npc.id);
+        npcInspectorOpenItemId = npc.id;
+        editingStepIndex = null;
+        addingStepOpen = false;
+        lastLadderRenderKey = "";
+        updateSelectionOverlay();
+      });
+      occupantsRow.appendChild(headBtn);
+    }
+
+    occupantsRow.hidden = false;
+    return occupants.length;
+  };
+
   const updateSelectionOverlay = (): void => {
     if (pendingPreview) {
       layoutPendingPreview();
@@ -2594,6 +3442,7 @@ export function createParchmentLayer({
     if (!selected) {
       selectionBox.hidden = true;
       actionDock.hidden = true;
+      occupantsRow.hidden = true;
       npcInspector.hidden = true;
       setHandlesVisible(false);
       npcTrailSvg.style.display = "none";
@@ -2615,8 +3464,12 @@ export function createParchmentLayer({
     );
 
     const isNpc = selected.role === "npc";
+    const occupantCount = !isNpc ? renderBuildingOccupants(selected) : 0;
+    if (isNpc) {
+      occupantsRow.hidden = true;
+    }
     const showNpcPopover = isNpc && npcInspectorOpenItemId === selected.id;
-    const dockClearance = showNpcPopover ? 225 : 88;
+    const dockClearance = occupantCount > 0 ? 156 : 96;
 
     selectionBox.hidden = false;
     selectionBox.style.left = `${box.left}px`;
@@ -2640,20 +3493,24 @@ export function createParchmentLayer({
 
     // Subtle hand-inked caption above the circular buttons
     if (isNpc) {
+      const traitText = !selected.canWork ? " · ♪ Playful" : "";
       actionCaption.textContent = selected.npcRole
-        ? `${selected.label} · ${selected.npcRole}`
-        : selected.label;
+        ? `${selected.label} · ${selected.npcRole}${traitText}`
+        : `${selected.label}${traitText}`;
       setInkTooltip(
         actionCaption,
         selected.npcRuntime
           ? formatNpcStepSummary(selected.npcRuntime)
-          : "Click the quill seal to compile a Gemini loop",
+          : "Click the quill seal to open the behavior ladder",
         "top",
       );
     } else {
       const parts = [selected.label];
       if (selected.housingSlots > 0) {
         parts.push(`+${selected.housingSlots} housing`);
+      }
+      if (occupantCount > 0) {
+        parts.push(`${occupantCount} inside`);
       }
       actionCaption.textContent = parts.join(" · ");
       const yieldStr = selected.visitYield
@@ -2664,6 +3521,7 @@ export function createParchmentLayer({
         [
           selected.economySummary || `${selected.scaleLevel} · T${selected.tier}`,
           yieldStr ? `NPC visit yield: ${yieldStr}` : "",
+          selected.concealsInside ? "Enclosed interior" : "Open-air landmark",
         ]
           .filter(Boolean)
           .join(" · "),
@@ -2778,50 +3636,32 @@ export function createParchmentLayer({
 
       npcInspector.hidden = !showNpcPopover;
       if (showNpcPopover) {
-        if (rt) {
-          const currentStep = getCurrentNpcStep(rt);
-          const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
-          if (rt.activeReaction) {
-            npcStepReadout.textContent = `Reaction [${rt.activeReaction.priority}]: ${rt.activeReaction.trigger}`;
-            npcStepDetail.textContent = rt.activeReaction.response;
-          } else {
-            const stateWord =
-              rt.status === "completed"
-                ? "completed"
-                : rt.status === "paused"
-                  ? "paused"
-                  : rt.phase;
-            npcStepReadout.textContent = `Step ${stepPos} (${stateWord}) · ${currentStep.action} @ ${rt.resolvedTargetLabel}`;
-            npcStepDetail.textContent = `${currentStep.summary} (${rt.loop.loopMode})`;
-          }
-
-          npcReactionsRow.replaceChildren();
-          if (rt.loop.reactions.length > 0) {
-            npcReactionsRow.hidden = false;
-            rt.loop.reactions.forEach((reaction, idx) => {
-              const chip = document.createElement("button");
-              chip.type = "button";
-              chip.className = "parchment-prompt-chip";
-              chip.textContent = `› ${reaction.trigger}`;
-              chip.title = reaction.response;
-              chip.disabled = isBusy;
-              chip.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                triggerReactionForNpc(selected.id, idx);
-              });
-              npcReactionsRow.appendChild(chip);
-            });
-          } else {
-            npcReactionsRow.hidden = true;
-          }
+        renderNpcLoopLadder(selected);
+        const estH = Math.min(340, Math.max(180, npcInspector.offsetHeight || 280));
+        const estW = Math.min(352, Math.max(260, npcInspector.offsetWidth || 344));
+        const margin = 14;
+        const dockSpaceBottom = 86;
+        const rightCandidate = box.left + box.width + 14;
+        const leftCandidate = box.left - estW - 14;
+        let left: number;
+        if (rightCandidate + estW + margin <= stageW) {
+          left = rightCandidate;
+        } else if (leftCandidate >= margin) {
+          left = leftCandidate;
         } else {
-          npcStepReadout.textContent = "No behavior loop yet";
-          npcStepDetail.textContent = "Describe a routine below for Gemini to compile.";
-          npcReactionsRow.hidden = true;
+          left = clamp(
+            box.left + box.width * 0.5 - estW * 0.5,
+            margin,
+            Math.max(margin, stageW - estW - margin),
+          );
         }
-        npcCompileForm.hidden = !canCompile;
-        npcCompileSubmitBtn.disabled = isBusy;
-        npcCompileInput.disabled = isBusy;
+        const top = clamp(
+          box.top + box.height * 0.5 - estH * 0.5,
+          margin,
+          Math.max(margin, stageH - estH - dockSpaceBottom),
+        );
+        npcInspector.style.left = `${left}px`;
+        npcInspector.style.top = `${top}px`;
       }
     } else {
       npcPlayPauseBtn.hidden = true;
@@ -2853,6 +3693,7 @@ export function createParchmentLayer({
     item.element.dataset["selected"] = item.id === selectedId ? "true" : "false";
     item.element.dataset["role"] = item.role;
     item.element.dataset["busy"] = item.busyAction ? "true" : "false";
+    item.element.dataset["inside"] = item.insideStructureId ? "true" : "false";
     item.element.dataset["moving"] =
       item.npcRuntime?.status === "playing" && item.npcRuntime.phase === "moving"
         ? "true"
@@ -2876,6 +3717,9 @@ export function createParchmentLayer({
     }
     if (next !== selectedId) {
       npcInspectorOpenItemId = null;
+      editingStepIndex = null;
+      addingStepOpen = false;
+      lastLadderRenderKey = "";
       adjustingItemId = null;
     }
     if (selectedId === next) {
@@ -2918,6 +3762,7 @@ export function createParchmentLayer({
     }
     item.order = nextOrderCounter++;
     syncDomOrder();
+    syncOverlapDepthFeedback(id);
     emitChange();
   };
 
@@ -2934,6 +3779,7 @@ export function createParchmentLayer({
     }
     item.order = minOrder - 1;
     syncDomOrder();
+    syncOverlapDepthFeedback(id);
     emitChange();
   };
 
@@ -2942,17 +3788,35 @@ export function createParchmentLayer({
     if (!item) {
       return false;
     }
+    const existingTimer = overlapFlashTimers.get(id);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      overlapFlashTimers.delete(id);
+    }
     item.element.remove();
     item.badgeElement?.remove();
     items.delete(id);
+    for (const other of items.values()) {
+      if (other.insideStructureId === id) {
+        other.insideStructureId = undefined;
+        other.element.dataset["inside"] = "false";
+        if (other.badgeElement) {
+          other.badgeElement.hidden = false;
+        }
+      }
+    }
     if (selectedId === id) {
       selectedId = null;
       npcInspectorOpenItemId = null;
+      editingStepIndex = null;
+      addingStepOpen = false;
+      lastLadderRenderKey = "";
       adjustingItemId = null;
     }
     retargetAllNpcRuntimes();
     stopAnimationLoopIfIdle();
     syncScaleUi();
+    syncOverlapDepthFeedback();
     updateSelectionOverlay();
     syncGlobalLoopHud();
     emitProgressionChange();
@@ -2965,9 +3829,17 @@ export function createParchmentLayer({
       item.element.remove();
       item.badgeElement?.remove();
     }
+    for (const timer of overlapFlashTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    overlapFlashTimers.clear();
+    activeOverlapPairs.clear();
     items.clear();
     selectedId = null;
     npcInspectorOpenItemId = null;
+    editingStepIndex = null;
+    addingStepOpen = false;
+    lastLadderRenderKey = "";
     adjustingItemId = null;
     dismissPendingRegion();
     discardPendingPreview(true);
@@ -2995,6 +3867,18 @@ export function createParchmentLayer({
       syncDomOrder();
     }
     item.npcRole = loop.role || item.npcRole;
+    const roleSuggestsNonWorking = isNonWorkingNpcRole(
+      `${item.npcRole ?? ""} ${loop.summary}`,
+    );
+    item.canWork =
+      loop.canWork !== undefined
+        ? loop.canWork && !roleSuggestsNonWorking
+        : !roleSuggestsNonWorking;
+    item.grantsWorkYield =
+      loop.grantsWorkYield !== undefined
+        ? loop.grantsWorkYield && item.canWork
+        : item.canWork;
+
     if (loop.npcName.trim()) {
       item.label = loop.npcName.trim();
       item.imgElement.alt = item.label;
@@ -3008,6 +3892,8 @@ export function createParchmentLayer({
       getLandmarks(),
       autoPlay,
     );
+    syncNpcInteriorState(item);
+    lastLadderRenderKey = "";
     layout();
     if (autoPlay) {
       ensureAnimationLoopRunning();
@@ -3075,6 +3961,8 @@ export function createParchmentLayer({
       stopAnimationLoopIfIdle();
       showStatusMessage(`${item.label} finished its one-time loop.`, "info", 2800);
     }
+    syncNpcInteriorState(item);
+    syncOverlapDepthFeedback();
     layout();
     emitChange();
   };
@@ -3425,6 +4313,7 @@ export function createParchmentLayer({
         current.housingSlots = Math.max(prevHousing, evalSpec.housingSlots);
         current.visitYield = evalSpec.visitYield;
         current.sizeCategory = evalSpec.sizeCategory;
+        current.concealsInside = evalSpec.concealsInside;
         current.economySummary = evalSpec.summary;
         housingGain = Math.max(0, current.housingSlots - prevHousing);
       }
@@ -3743,6 +4632,10 @@ export function createParchmentLayer({
         housingCost: 0,
         visitYield: evaluation.visitYield,
         sizeCategory: evaluation.sizeCategory,
+        concealsInside:
+          targetRole === "structure" ? evaluation.concealsInside : false,
+        canWork: true,
+        grantsWorkYield: true,
         summary: evaluation.summary,
         source,
         loop: undefined,
@@ -3833,6 +4726,7 @@ export function createParchmentLayer({
       item.centerX = clamp(dragState.originCenterX + dx, 0.04, 0.96);
       item.centerY = clamp(dragState.originCenterY + dy, 0.04, 0.96);
       layoutItem(item, stageW, stageH);
+      syncOverlapDepthFeedback(itemId);
       updateSelectionOverlay();
     });
 
@@ -3855,10 +4749,12 @@ export function createParchmentLayer({
           item.npcRuntime.fromY = item.centerY;
           item.npcRuntime.moveElapsedMs = 0;
           retargetNpcRuntime(item.npcRuntime, item.centerX, item.centerY, getLandmarks());
+          syncNpcInteriorState(item);
           updateSelectionOverlay();
         } else if (item.role === "structure" || item.role === "map") {
           retargetAllNpcRuntimes();
         }
+        syncOverlapDepthFeedback(itemId);
       }
       emitChange();
     };
@@ -4049,22 +4945,56 @@ export function createParchmentLayer({
     }
     if (npcInspectorOpenItemId === selectedId) {
       npcInspectorOpenItemId = null;
+      editingStepIndex = null;
+      addingStepOpen = false;
     } else {
       npcInspectorOpenItemId = selectedId;
+      editingStepIndex = null;
+      addingStepOpen = false;
       npcCompileInput.value =
         item.npcRuntime?.instruction ||
         TOWN_NPC_PRESETS[0]!.defaultRoutine;
     }
+    lastLadderRenderKey = "";
     updateSelectionOverlay();
-    if (npcInspectorOpenItemId === selectedId) {
-      npcCompileInput.focus();
-    }
   });
 
-  npcCompileCancelBtn.addEventListener("click", (event) => {
+  npcLadderCloseBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     npcInspectorOpenItemId = null;
+    editingStepIndex = null;
+    addingStepOpen = false;
+    lastLadderRenderKey = "";
     updateSelectionOverlay();
+  });
+
+  npcLoopModeBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    const item = items.get(selectedId);
+    if (!item?.npcRuntime) {
+      return;
+    }
+    const order: ReadonlyArray<"repeat" | "ping_pong" | "once"> = [
+      "repeat",
+      "ping_pong",
+      "once",
+    ];
+    const currentIdx = order.indexOf(item.npcRuntime.loop.loopMode);
+    const nextMode = order[(currentIdx + 1) % order.length] ?? "repeat";
+    item.npcRuntime.loop = {
+      ...item.npcRuntime.loop,
+      loopMode: nextMode,
+    };
+    if (nextMode !== "once" && item.npcRuntime.status === "completed") {
+      item.npcRuntime.status = "playing";
+      ensureAnimationLoopRunning();
+    }
+    lastLadderRenderKey = "";
+    updateSelectionOverlay();
+    emitChange();
   });
 
   npcCompileForm.addEventListener("submit", (event) => {
@@ -4077,6 +5007,9 @@ export function createParchmentLayer({
   });
 
   actionDock.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+  });
+  npcInspector.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
   });
 
@@ -4209,6 +5142,9 @@ export function createParchmentLayer({
         housingCost: draft.housingCost,
         visitYield: undefined,
         sizeCategory: undefined,
+        concealsInside: false,
+        canWork: draft.canWork,
+        grantsWorkYield: draft.grantsWorkYield,
         summary: draft.loop.summary,
         source,
         loop: draft.loop,
@@ -4407,9 +5343,18 @@ export function createParchmentLayer({
         dismissPendingRegion();
         return;
       }
+      if (editingStepIndex !== null || addingStepOpen) {
+        event.preventDefault();
+        editingStepIndex = null;
+        addingStepOpen = false;
+        lastLadderRenderKey = "";
+        updateSelectionOverlay();
+        return;
+      }
       if (npcInspectorOpenItemId) {
         event.preventDefault();
         npcInspectorOpenItemId = null;
+        lastLadderRenderKey = "";
         updateSelectionOverlay();
         return;
       }
@@ -4582,6 +5527,27 @@ export function createParchmentLayer({
         ? (input.visitYield ?? fallbackEcon?.visitYield)
         : undefined;
     const sizeCategory = input.sizeCategory ?? fallbackEcon?.sizeCategory;
+    const concealsInside =
+      input.role === "structure"
+        ? (input.concealsInside ??
+          fallbackEcon?.concealsInside ??
+          doesStructureConcealInside(subject, "structure"))
+        : false;
+    const nonWorkingRole =
+      input.role === "npc" &&
+      isNonWorkingNpcRole(
+        `${input.npcRole ?? ""} ${subject} ${input.loop?.summary ?? ""}`,
+      );
+    const canWork =
+      input.role === "npc"
+        ? (input.canWork ?? input.loop?.canWork ?? !nonWorkingRole) &&
+          !nonWorkingRole
+        : true;
+    const grantsWorkYield =
+      input.role === "npc"
+        ? (input.grantsWorkYield ?? input.loop?.grantsWorkYield ?? canWork) &&
+          canWork
+        : true;
     const economySummary = input.economySummary ?? fallbackEcon?.summary;
 
     const element = document.createElement("div");
@@ -4629,6 +5595,10 @@ export function createParchmentLayer({
       housingCost,
       visitYield,
       sizeCategory,
+      concealsInside,
+      canWork,
+      grantsWorkYield,
+      insideStructureId: undefined,
       economySummary,
       regionAreaRatio,
       busyAction: undefined,
@@ -4644,6 +5614,8 @@ export function createParchmentLayer({
     syncDomOrder();
     if (state.role === "structure" || state.role === "map") {
       retargetAllNpcRuntimes();
+    } else if (state.role === "npc") {
+      syncNpcInteriorState(state);
     }
     if (input.playInkReveal) {
       triggerInkRevealOnElement(element);
@@ -4652,8 +5624,12 @@ export function createParchmentLayer({
     selectedId = shouldSelect ? id : null;
     adjustingItemId = null;
     npcInspectorOpenItemId = null;
+    editingStepIndex = null;
+    addingStepOpen = false;
+    lastLadderRenderKey = "";
     syncScaleUi();
     layout();
+    syncOverlapDepthFeedback(state.id);
     if (npcRuntime?.status === "playing") {
       ensureAnimationLoopRunning();
     }
@@ -4689,6 +5665,11 @@ export function createParchmentLayer({
       window.cancelAnimationFrame(animationFrameId);
       animationFrameId = undefined;
     }
+    for (const timer of overlapFlashTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    overlapFlashTimers.clear();
+    activeOverlapPairs.clear();
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
     discardPendingPreview(true);

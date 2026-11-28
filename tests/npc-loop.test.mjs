@@ -3,15 +3,21 @@ import test from "node:test";
 
 import { buildInkPrompt, TOWN_NPC_PRESETS } from "../src/inkStyle.ts";
 import {
+  addNpcLoopStep,
   advanceNpcRuntime,
+  buildFallbackNormalizedStep,
   buildMapContextFromLandmarks,
   createNpcRuntime,
+  detectOverlappingFrontItems,
   getCurrentNpcStep,
+  removeNpcLoopStep,
   resolveStepTargetPosition,
   restartNpcRuntime,
   retargetNpcRuntime,
+  shouldStepEnterInterior,
   stepNpcToNext,
   triggerNpcReaction,
+  updateNpcLoopStep,
 } from "../src/npcLoopEngine.ts";
 
 function makeSampleLoop(loopMode = "repeat") {
@@ -93,7 +99,7 @@ test("resolveStepTargetPosition matches placed structures (including synonyms) a
   ];
 
   const context = buildMapContextFromLandmarks(landmarks);
-  assert.equal(context, "Drawn landmarks on parchment: tavern, blacksmith");
+  assert.equal(context, "Drawn landmarks on parchment: Tavern, Blacksmith");
 
   // Direct substring match
   const tavernPos = resolveStepTargetPosition("Tavern", 0, 0.5, 0.5, landmarks);
@@ -223,4 +229,136 @@ test("triggerNpcReaction temporarily pauses step progress and retargetNpcRuntime
   const after = advanceNpcRuntime(rt, 450, 0.5, 0.5, newLandmarks);
   assert.equal(after.reactionChanged, true);
   assert.equal(rt.activeReaction, undefined);
+});
+
+test("per-step ladder editing updates a single step smoothly, resolves numbered outdoor landmarks, and detects interior vs garden", () => {
+  const landmarks = [
+    {
+      id: "home-a",
+      subject: "home",
+      label: "Home",
+      role: "structure",
+      centerX: 0.2,
+      centerY: 0.3,
+      concealsInside: true,
+    },
+    {
+      id: "home-b",
+      subject: "home",
+      label: "Home",
+      role: "structure",
+      centerX: 0.75,
+      centerY: 0.62,
+      concealsInside: true,
+    },
+    {
+      id: "tavern-1",
+      subject: "tavern",
+      label: "Tavern",
+      role: "structure",
+      centerX: 0.45,
+      centerY: 0.4,
+      concealsInside: true,
+    },
+  ];
+
+  // Duplicate structures receive numbered display names in mapContext
+  const ctx = buildMapContextFromLandmarks(landmarks);
+  assert.equal(ctx, "Drawn landmarks on parchment: Home 1, Home 2, Tavern");
+
+  const rt = createNpcRuntime(makeSampleLoop("repeat"), "test", 0.5, 0.5, landmarks, true);
+  assert.equal(rt.stepIndex, 0);
+
+  // Edit step 1 (unrelated to currently active step 0) -> must NOT reset stepIndex or step 0!
+  const gardenStep = buildFallbackNormalizedStep({
+    npcName: "Bram",
+    role: "tavern keeper",
+    stepIndex: 1,
+    currentStep: rt.loop.steps[1],
+    editText: "stay at the garden of home 2",
+  });
+  assert.equal(gardenStep.action, "wait");
+  assert.equal(gardenStep.entersInterior, false);
+
+  const prevStep0 = rt.loop.steps[0];
+  const prevStep2 = rt.loop.steps[2];
+  const updated = updateNpcLoopStep(rt, 1, gardenStep, 0.5, 0.5, landmarks);
+  assert.equal(updated, true);
+  assert.equal(rt.stepIndex, 0);
+  assert.deepEqual(rt.loop.steps[0], prevStep0);
+  assert.deepEqual(rt.loop.steps[2], prevStep2);
+  assert.equal(rt.loop.steps[1]?.target, "garden of home 2");
+
+  // Resolve "garden of home 2" -> matches Home 2 specifically and stays outside (not concealed!)
+  const resolvedGarden = resolveStepTargetPosition(
+    gardenStep.target,
+    1,
+    0.5,
+    0.5,
+    landmarks,
+  );
+  assert.equal(resolvedGarden.matchedLandmarkId, "home-b");
+  assert.equal(shouldStepEnterInterior(gardenStep, true), false);
+
+  // Indoor step at concealing Tavern -> enters interior
+  assert.equal(
+    shouldStepEnterInterior(
+      {
+        action: "trade",
+        target: "Tavern",
+        summary: "Tend the tavern bar",
+      },
+      true,
+    ),
+    true,
+  );
+  // Open-air structure (concealsInside: false) -> never conceals
+  assert.equal(
+    shouldStepEnterInterior(
+      {
+        action: "gather",
+        target: "Stone Well",
+        summary: "Draw water",
+      },
+      false,
+    ),
+    false,
+  );
+
+  // Add & remove individual steps without resetting active stepIndex
+  const addedIdx = addNpcLoopStep(rt, {
+    id: "s4",
+    order: 4,
+    action: "rest",
+    target: "Home 1",
+    summary: "Nap at Home 1",
+    durationTicks: 6,
+    entersInterior: true,
+  });
+  assert.equal(addedIdx, 3);
+  assert.equal(rt.loop.steps.length, 4);
+  assert.equal(rt.stepIndex, 0);
+
+  assert.equal(removeNpcLoopStep(rt, 3, 0.5, 0.5, landmarks), true);
+  assert.equal(rt.loop.steps.length, 3);
+  assert.equal(rt.stepIndex, 0);
+});
+
+test("detectOverlappingFrontItems identifies frontmost overlapping object and skips hidden interior NPCs", () => {
+  const hits = detectOverlappingFrontItems([
+    { id: "map-1", role: "map", order: 1, x: 0, y: 0, width: 800, height: 600, visible: true },
+    { id: "tavern", role: "structure", order: 2, x: 100, y: 100, width: 180, height: 140, visible: true },
+    { id: "bakery", role: "structure", order: 3, x: 200, y: 120, width: 180, height: 140, visible: true },
+    { id: "npc-outside", role: "npc", order: 4, x: 150, y: 140, width: 70, height: 80, visible: true },
+    { id: "npc-inside", role: "npc", order: 5, x: 140, y: 130, width: 70, height: 80, visible: false },
+  ]);
+
+  // Background map and hidden interior NPC are ignored.
+  assert.equal(hits.some((h) => h.backId === "map-1" || h.frontId === "map-1"), false);
+  assert.equal(hits.some((h) => h.backId === "npc-inside" || h.frontId === "npc-inside"), false);
+
+  // Structure vs structure -> higher order (bakery) is in front.
+  assert.ok(hits.some((h) => h.backId === "tavern" && h.frontId === "bakery"));
+  // Structure vs NPC -> NPC is in front of tavern.
+  assert.ok(hits.some((h) => h.backId === "tavern" && h.frontId === "npc-outside"));
 });

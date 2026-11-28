@@ -10,6 +10,8 @@ import type {
   EspressoDrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  NormalizeNpcStepRequest,
+  NormalizeNpcStepResult,
 } from "./api/types.js";
 
 const FULLSCREEN_CHANGED_CHANNEL = "window:fullscreen-changed";
@@ -59,5 +61,11 @@ contextBridge.exposeInMainWorld("cartographerApi", {
 
   draftNpc(request: DraftNpcRequest): Promise<ApiResult<DraftNpcResult>> {
     return ipcRenderer.invoke("api:draft-npc", request);
+  },
+
+  normalizeNpcStep(
+    request: NormalizeNpcStepRequest,
+  ): Promise<ApiResult<NormalizeNpcStepResult>> {
+    return ipcRenderer.invoke("api:normalize-npc-step", request);
   },
 });

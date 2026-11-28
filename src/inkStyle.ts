@@ -49,6 +49,7 @@ export interface TownNpcPreset {
   role: string;
   appearance: string;
   defaultRoutine: string;
+  canWork?: boolean;
 }
 
 export const TOWN_NPC_PRESETS: ReadonlyArray<TownNpcPreset> = [
@@ -59,6 +60,7 @@ export const TOWN_NPC_PRESETS: ReadonlyArray<TownNpcPreset> = [
     appearance: "medieval tavern keeper wiping a wooden mug",
     defaultRoutine:
       "Sweep the tavern porch, fetch water at the stone well, tend the tavern bar, then rest by the hearth.",
+    canWork: true,
   },
   {
     id: "baker",
@@ -67,6 +69,7 @@ export const TOWN_NPC_PRESETS: ReadonlyArray<TownNpcPreset> = [
     appearance: "medieval town baker carrying a basket of bread",
     defaultRoutine:
       "Bake loaves at the bakery, deliver bread to the market stall, chat by the stone well, and return to rest.",
+    canWork: true,
   },
   {
     id: "guard",
@@ -75,6 +78,7 @@ export const TOWN_NPC_PRESETS: ReadonlyArray<TownNpcPreset> = [
     appearance: "medieval town guard holding a halberd and lantern",
     defaultRoutine:
       "Stand watch at the town gate, patrol along the cobblestone lane past the blacksmith and tavern, then report back to the gate.",
+    canWork: true,
   },
   {
     id: "traveler",
@@ -83,6 +87,16 @@ export const TOWN_NPC_PRESETS: ReadonlyArray<TownNpcPreset> = [
     appearance: "cloaked medieval traveler with a walking staff and pack",
     defaultRoutine:
       "Arrive at the town gate, trade trinkets at the market stall, inspect horseshoes at the blacksmith, and rest at the tavern.",
+    canWork: true,
+  },
+  {
+    id: "joker",
+    name: "Pip",
+    role: "town joker",
+    appearance: "medieval town jester in a belled cap juggling wooden balls",
+    defaultRoutine:
+      "Skip through the town square, tell jokes outside the tavern, sing playful ditties by the stone well, and nap in the garden.",
+    canWork: false,
   },
 ];
 

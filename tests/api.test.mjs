@@ -415,6 +415,7 @@ test("GeminiNpcCompiler evaluates structure economy and drafts NPCs via structur
   assert.equal(evalRes.evaluation.cost.coins, 26);
   assert.equal(evalRes.evaluation.visitYield.coins, 14);
   assert.equal(evalRes.evaluation.sizeCategory, "large");
+  assert.equal(evalRes.evaluation.concealsInside, true);
 
   const draftRes = await compiler.draftNpc({
     prompt: "tavern keeper",
@@ -424,7 +425,117 @@ test("GeminiNpcCompiler evaluates structure economy and drafts NPCs via structur
   assert.equal(draftRes.draft.npcName, "Bram");
   assert.equal(draftRes.draft.housingCost, 1);
   assert.equal(draftRes.draft.cost.coins, 14);
+  assert.equal(draftRes.draft.canWork, true);
+  assert.equal(draftRes.draft.grantsWorkYield, true);
   assert.equal(draftRes.draft.loop.steps[0]?.target, "Tavern");
+});
+
+test("GeminiNpcCompiler normalizes single edited steps and flags playful non-working NPCs", async () => {
+  let callIndex = 0;
+  const compiler = new GeminiNpcCompiler({
+    apiKey: "gem-step-secret",
+    model: "gemini-3.8-flash",
+    fetchImpl: async () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        id: "home_step",
+                        order: 2,
+                        action: "wait",
+                        target: "Garden of Home 2",
+                        summary: "Stay at the garden of Home 2",
+                        durationTicks: 8,
+                        entersInterior: false,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      npcName: "Pip",
+                      role: "town joker",
+                      appearance: "medieval jester juggling wooden balls",
+                      cost: { ink: 6, coins: 8, supplies: 0 },
+                      housingCost: 1,
+                      canWork: false,
+                      grantsWorkYield: false,
+                      summary: "Wanders, sings, and jokes with no economic output.",
+                      loopMode: "repeat",
+                      tickScale: "game_minutes",
+                      steps: [
+                        {
+                          id: "s1",
+                          order: 1,
+                          action: "interact",
+                          target: "Tavern",
+                          summary: "Tell jokes outside the tavern",
+                          durationTicks: 6,
+                          entersInterior: false,
+                        },
+                      ],
+                      reactions: [],
+                      drawingPromptSuggestion: "medieval town joker juggling",
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+
+  const normalized = await compiler.normalizeNpcStep({
+    npcName: "Bram",
+    role: "tavern keeper",
+    stepIndex: 1,
+    currentStep: {
+      id: "home_step",
+      order: 2,
+      action: "rest",
+      target: "Home 1",
+      summary: "Rest inside Home 1",
+      durationTicks: 8,
+      entersInterior: true,
+    },
+    editText: "stay at the garden of home 2",
+    mapContext: "Drawn landmarks on parchment: Home 1, Home 2, Tavern",
+  });
+  assert.equal(normalized.step.id, "home_step");
+  assert.equal(normalized.step.order, 2);
+  assert.equal(normalized.step.action, "wait");
+  assert.equal(normalized.step.target, "Garden of Home 2");
+  assert.equal(normalized.step.entersInterior, false);
+
+  const joker = await compiler.draftNpc({
+    prompt: "town joker who sings and jokes",
+    scale: "town",
+  });
+  assert.equal(joker.draft.canWork, false);
+  assert.equal(joker.draft.grantsWorkYield, false);
+  assert.equal(joker.draft.loop.canWork, false);
+  assert.equal(joker.draft.loop.grantsWorkYield, false);
 });
 
 test("HTTP server exposes health, F13 draw, and Gemini NPC endpoints without leaking keys", async () => {

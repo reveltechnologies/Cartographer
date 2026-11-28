@@ -21,6 +21,8 @@ import {
   type EspressoDrawResult,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
+  type NormalizeNpcStepRequest,
+  type NormalizeNpcStepResult,
 } from "./types.js";
 
 export interface CartographerApiServiceOptions {
@@ -131,6 +133,17 @@ export class CartographerApiService {
   ): Promise<ApiResult<DraftNpcResult>> {
     try {
       const data = await this.gemini.draftNpc(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async normalizeNpcStep(
+    request: NormalizeNpcStepRequest,
+  ): Promise<ApiResult<NormalizeNpcStepResult>> {
+    try {
+      const data = await this.gemini.normalizeNpcStep(request);
       return { ok: true, data };
     } catch (error) {
       return { ok: false, error: this.toSafeError(error, "gemini") };

@@ -66,6 +66,7 @@ export interface NpcLoopStep {
   durationTicks: number;
   condition?: string;
   onInterrupt?: string;
+  entersInterior?: boolean;
 }
 
 export interface NpcLoopReaction {
@@ -83,6 +84,8 @@ export interface CompiledNpcLoop {
   steps: NpcLoopStep[];
   reactions: NpcLoopReaction[];
   drawingPromptSuggestion: string;
+  canWork?: boolean;
+  grantsWorkYield?: boolean;
 }
 
 export interface CompileNpcLoopRequest {
@@ -111,6 +114,7 @@ export interface StructureEconomySpec {
   housingSlots: number;
   visitYield: EconomyResourceBundle;
   sizeCategory: StructureSizeCategory;
+  concealsInside: boolean;
   summary: string;
 }
 
@@ -142,6 +146,8 @@ export interface DraftedNpcSpec {
   appearance: string;
   cost: EconomyResourceBundle;
   housingCost: number;
+  canWork: boolean;
+  grantsWorkYield: boolean;
   loop: CompiledNpcLoop;
 }
 
@@ -149,6 +155,23 @@ export interface DraftNpcResult {
   draft: DraftedNpcSpec;
   model: string;
   draftedAt: string;
+}
+
+export interface NormalizeNpcStepRequest {
+  npcName: string;
+  role: string;
+  stepIndex: number;
+  currentStep?: NpcLoopStep;
+  editText?: string;
+  presetAction?: NpcActionType;
+  presetTarget?: string;
+  mapContext?: string;
+}
+
+export interface NormalizeNpcStepResult {
+  step: NpcLoopStep;
+  model: string;
+  normalizedAt: string;
 }
 
 export interface SvgCacheStats {

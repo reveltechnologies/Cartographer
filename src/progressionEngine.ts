@@ -468,10 +468,16 @@ export function classifyRegionSize(regionAreaRatio: number): StructureSizeCatego
 }
 
 const NON_HABITABLE_LANDMARK_RE =
-  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier)\b/i;
+  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier|garden|park)\b/i;
+
+const OPEN_AIR_LANDMARK_RE =
+  /\b(well|fountain|lane|road|street|alley|path|bridge|wall|gate|arch|statue|monument|obelisk|signpost|plaza|square|courtyard|dock|pier|garden|park|stall|market stall|tree|forest|river)\b/i;
+
+const NON_WORKING_NPC_ROLE_RE =
+  /\b(joker|jester|fool|clown|bard|minstrel|troubadour|entertainer|wanderer|loafer|idler|stroller|singer|dancer|poet|dreamer|beggar|drifter|cat|dog|pet|stray)\b/i;
 
 const HIGH_HOUSING_RE =
-  /\b(tavern|inn|lodge|manor|hall|guildhall|castle|keep|citadel|house|cottage|homestead|barracks|abbey|hostel|villa)\b/i;
+  /\b(tavern|inn|lodge|manor|hall|guildhall|castle|keep|citadel|house|home|cottage|homestead|barracks|abbey|hostel|villa)\b/i;
 
 const CRAFT_SUPPLY_RE =
   /\b(blacksmith|smithy|forge|bakery|baker|mill|windmill|watermill|farm|granary|carpenter|sawmill|tannery|butcher|weaver|potter|mine|quarry|woodcutter|warehouse|stables?)\b/i;
@@ -481,6 +487,32 @@ const TRADE_COIN_RE =
 
 const INK_LORE_RE =
   /\b(library|chapel|church|abbey|temple|shrine|tower|watchtower|gate|academy|scribe|alchemist|apothecary|lighthouse|observatory)\b/i;
+
+/**
+ * Returns true if the given role/prompt describes a whimsical, playful, or idle
+ * NPC that should never generate economic yields from buildings.
+ */
+export function isNonWorkingNpcRole(roleOrPrompt: string): boolean {
+  return NON_WORKING_NPC_ROLE_RE.test(roleOrPrompt.trim());
+}
+
+/**
+ * Returns true if a drawn structure is an enclosed building with an interior
+ * that conceals NPCs when they step inside (vs open-air landmarks like wells or lanes).
+ */
+export function doesStructureConcealInside(
+  subject: string,
+  role: "map" | "structure" = "structure",
+): boolean {
+  if (role === "map") {
+    return false;
+  }
+  const clean = subject.trim();
+  if (!clean) {
+    return true;
+  }
+  return !OPEN_AIR_LANDMARK_RE.test(clean);
+}
 
 /**
  * Deterministic, size-and-scale-aware fallback structure economy evaluator used
@@ -499,6 +531,7 @@ export function computeFallbackStructureEconomy(input: {
     ? Math.max(0.01, Math.min(0.6, input.regionAreaRatio!))
     : 0.06;
   const sizeCategory = classifyRegionSize(areaRatio);
+  const concealsInside = doesStructureConcealInside(subject, input.role ?? "structure");
 
   const sizeMultiplier =
     sizeCategory === "grand"
@@ -575,6 +608,7 @@ export function computeFallbackStructureEconomy(input: {
     housingSlots,
     visitYield,
     sizeCategory,
+    concealsInside,
     summary: `${sizeLabel} ${subject} · ${housingText}`,
   };
 }
@@ -590,7 +624,11 @@ export function computeFallbackNpcDraft(input: {
   const words = clean.split(" ");
   const role = clean.length <= 32 ? clean : words.slice(0, 4).join(" ");
   const roleTitle = role.charAt(0).toUpperCase() + role.slice(1);
+  const nonWorking = isNonWorkingNpcRole(clean);
+  const canWork = !nonWorking;
+  const grantsWorkYield = !nonWorking;
   const isSkilled =
+    !nonWorking &&
     /\b(blacksmith|alchemist|knight|mage|wizard|captain|merchant|master|scholar|jeweler|armorer|apothecary)\b/i.test(
       clean,
     );
@@ -602,54 +640,99 @@ export function computeFallbackNpcDraft(input: {
   const primaryTarget = targets[0] ?? "Town Square";
   const secondaryTarget = targets[1] ?? targets[0] ?? "Market Stall";
 
-  const primaryAction: NpcActionType = /\b(guard|watch|knight|patrol|scout)\b/i.test(clean)
-    ? "patrol"
-    : /\b(smith|baker|carpenter|crafter|weaver|brewer|alchemist)\b/i.test(clean)
-      ? "craft"
-      : /\b(merchant|trader|tavern|innkeeper|keeper|peddler)\b/i.test(clean)
-        ? "trade"
-        : "gather";
+  const primaryAction: NpcActionType = nonWorking
+    ? "interact"
+    : /\b(guard|watch|knight|patrol|scout)\b/i.test(clean)
+      ? "patrol"
+      : /\b(smith|baker|carpenter|crafter|weaver|brewer|alchemist)\b/i.test(clean)
+        ? "craft"
+        : /\b(merchant|trader|tavern|innkeeper|keeper|peddler)\b/i.test(clean)
+          ? "trade"
+          : "gather";
+
+  const npcName = nonWorking
+    ? /\bjoker|jester|fool|clown\b/i.test(clean)
+      ? "Pip"
+      : roleTitle.split(" ")[0] || "Pip"
+    : roleTitle.split(" ")[0] || "Alden";
 
   return {
-    npcName: roleTitle.split(" ")[0] || "Alden",
+    npcName,
     role,
-    appearance: `medieval ${role}`,
-    cost: isSkilled
-      ? { ink: 10, coins: 22, supplies: 4 }
-      : { ...NPC_SPAWN_COST },
+    appearance: nonWorking
+      ? `playful medieval ${role}`
+      : `medieval ${role}`,
+    cost: nonWorking
+      ? { ink: 6, coins: 8, supplies: 0 }
+      : isSkilled
+        ? { ink: 10, coins: 22, supplies: 4 }
+        : { ...NPC_SPAWN_COST },
     housingCost: 1,
+    canWork,
+    grantsWorkYield,
     loop: {
-      npcName: roleTitle.split(" ")[0] || "Alden",
+      npcName,
       role,
-      summary: `${roleTitle} tends duties between ${primaryTarget} and ${secondaryTarget}.`,
+      summary: nonWorking
+        ? `${npcName} wanders, sings, and tells jokes around ${primaryTarget} and ${secondaryTarget}.`
+        : `${roleTitle} tends duties between ${primaryTarget} and ${secondaryTarget}.`,
       loopMode: "repeat",
       tickScale: "game_minutes",
-      steps: [
-        {
-          id: "step_1",
-          order: 1,
-          action: primaryAction,
-          target: primaryTarget,
-          summary: `Work at ${primaryTarget}`,
-          durationTicks: 8,
-        },
-        {
-          id: "step_2",
-          order: 2,
-          action: "interact",
-          target: secondaryTarget,
-          summary: `Visit ${secondaryTarget}`,
-          durationTicks: 6,
-        },
-      ],
+      canWork,
+      grantsWorkYield,
+      steps: nonWorking
+        ? [
+            {
+              id: "step_1",
+              order: 1,
+              action: "interact",
+              target: primaryTarget,
+              summary: `Tell jokes and juggle near ${primaryTarget}`,
+              durationTicks: 7,
+              entersInterior: false,
+            },
+            {
+              id: "step_2",
+              order: 2,
+              action: "wait",
+              target: secondaryTarget,
+              summary: `Sing a silly tune by ${secondaryTarget}`,
+              durationTicks: 6,
+              entersInterior: false,
+            },
+          ]
+        : [
+            {
+              id: "step_1",
+              order: 1,
+              action: primaryAction,
+              target: primaryTarget,
+              summary: `Work at ${primaryTarget}`,
+              durationTicks: 8,
+              entersInterior: doesStructureConcealInside(primaryTarget),
+            },
+            {
+              id: "step_2",
+              order: 2,
+              action: "interact",
+              target: secondaryTarget,
+              summary: `Visit ${secondaryTarget}`,
+              durationTicks: 6,
+              entersInterior: doesStructureConcealInside(secondaryTarget),
+            },
+          ],
       reactions: [
         {
           trigger: "New visitor",
-          response: `Greet travelers near ${primaryTarget}`,
+          response: nonWorking
+            ? `Crack a playful riddle near ${primaryTarget}`
+            : `Greet travelers near ${primaryTarget}`,
           priority: "normal",
         },
       ],
-      drawingPromptSuggestion: `medieval ${role}`,
+      drawingPromptSuggestion: nonWorking
+        ? `playful medieval ${role}`
+        : `medieval ${role}`,
     },
   };
 }
@@ -730,14 +813,23 @@ export function checkUpgradeEligibility(
 
 /**
  * Computes resources earned when an NPC completes a behavior loop step.
- * When the matched structure carries a Gemini-evaluated visitYield, blends that
- * structure's footprint/tier yield directly into the payout.
+ * Non-working / playful NPCs (`canWork === false` or `grantsWorkYield === false`)
+ * NEVER earn economic yields from buildings or actions.
  */
 export function computeNpcStepReward(
   action: NpcActionType,
   matchedStructureTier = 1,
   structureVisitYield?: Readonly<ResourceBundle>,
+  options?: { canWork?: boolean; grantsWorkYield?: boolean },
 ): ActivityReward {
+  if (options?.canWork === false || options?.grantsWorkYield === false) {
+    return {
+      resources: { ink: 0, coins: 0, supplies: 0 },
+      renown: 0,
+      reason: "non_working",
+    };
+  }
+
   const tierBonus = Math.max(0, matchedStructureTier - 1);
 
   if (structureVisitYield) {

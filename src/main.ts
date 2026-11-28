@@ -4,6 +4,7 @@ import {
   draftNpc,
   evaluateStructure,
   generateDrawing,
+  normalizeNpcStep,
 } from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
 import { setupFullscreenControl } from "./fullscreen";
@@ -45,6 +46,7 @@ function boot(): void {
     compileLoop: (request) => compileNpcLoop(request),
     evaluateStructure: (request) => evaluateStructure(request),
     draftNpc: (request) => draftNpc(request),
+    normalizeStep: (request) => normalizeNpcStep(request),
   });
 
   let resizeFrame: number | undefined;

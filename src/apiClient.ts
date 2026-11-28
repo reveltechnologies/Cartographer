@@ -10,6 +10,8 @@ import type {
   EspressoDrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  NormalizeNpcStepRequest,
+  NormalizeNpcStepResult,
 } from "./apiTypes";
 
 export type ApiTransport = "ipc" | "http";
@@ -160,6 +162,18 @@ export function draftNpc(
     return window.cartographerApi.draftNpc(request);
   }
   return fetchApiJson<DraftNpcResult>("/api/gemini/draft-npc", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function normalizeNpcStep(
+  request: NormalizeNpcStepRequest,
+): Promise<ApiResult<NormalizeNpcStepResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.normalizeNpcStep(request);
+  }
+  return fetchApiJson<NormalizeNpcStepResult>("/api/gemini/normalize-npc-step", {
     method: "POST",
     body: JSON.stringify(request),
   });

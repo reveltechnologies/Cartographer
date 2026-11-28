@@ -9,6 +9,8 @@ import type {
   EspressoDrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  NormalizeNpcStepRequest,
+  NormalizeNpcStepResult,
 } from "./apiTypes";
 
 export interface CartographerWindowApi {
@@ -29,6 +31,9 @@ export interface CartographerApiBridge {
     request: EvaluateStructureRequest,
   ): Promise<ApiResult<EvaluateStructureResult>>;
   draftNpc(request: DraftNpcRequest): Promise<ApiResult<DraftNpcResult>>;
+  normalizeNpcStep(
+    request: NormalizeNpcStepRequest,
+  ): Promise<ApiResult<NormalizeNpcStepResult>>;
 }
 
 declare global {

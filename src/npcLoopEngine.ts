@@ -1,4 +1,10 @@
-import type { CompiledNpcLoop, NpcLoopReaction, NpcLoopStep } from "./apiTypes";
+import type {
+  CompiledNpcLoop,
+  NormalizeNpcStepRequest,
+  NpcActionType,
+  NpcLoopReaction,
+  NpcLoopStep,
+} from "./apiTypes";
 
 export interface ParchmentLandmark {
   id: string;
@@ -7,6 +13,24 @@ export interface ParchmentLandmark {
   role: "map" | "structure" | "npc";
   centerX: number;
   centerY: number;
+  concealsInside?: boolean;
+}
+
+export interface OverlapItemBox {
+  id: string;
+  role: "map" | "structure" | "npc";
+  order: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible?: boolean;
+}
+
+export interface OverlapPairHit {
+  pairKey: string;
+  backId: string;
+  frontId: string;
 }
 
 export type NpcLoopStatus = "playing" | "paused" | "completed";
@@ -76,6 +100,7 @@ const STOP_WORDS = new Set([
 
 const LANDMARK_SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = {
   tavern: ["inn", "pub", "alehouse", "hearth", "bar", "lodge"],
+  home: ["house", "cottage", "dwelling", "homestead", "residence", "cabin"],
   blacksmith: ["smithy", "forge", "anvil", "armory", "farrier"],
   market: ["stall", "square", "bazaar", "plaza", "merchant", "shop", "bakery"],
   well: ["fountain", "cistern", "water", "pump"],
@@ -83,6 +108,87 @@ const LANDMARK_SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = {
   lane: ["road", "street", "alley", "path", "bridge", "cobblestone"],
   dock: ["harbor", "pier", "wharf", "quay", "river", "bank"],
 };
+
+const OUTDOOR_STEP_PATTERN =
+  /\b(garden|yard|porch|outside|outdoors|courtyard|front of|beside|patio|veranda|lawn|street|lane|road|square|plaza|well|gate|stall|patrol|stroll|wander)\b/i;
+
+export function isOutdoorStepText(text: string): boolean {
+  return OUTDOOR_STEP_PATTERN.test(text);
+}
+
+/**
+ * Determines whether an NPC executing `step` at a matched structure should
+ * step inside (and be concealed by the building's roof/walls).
+ * Explicit outdoor cues like "stay at the garden of home 2" keep the NPC visible outside.
+ */
+export function shouldStepEnterInterior(
+  step: Pick<NpcLoopStep, "action" | "target" | "summary" | "entersInterior">,
+  structureConcealsInside: boolean,
+): boolean {
+  if (!structureConcealsInside) {
+    return false;
+  }
+  const combined = `${step.target} ${step.summary}`;
+  if (isOutdoorStepText(combined)) {
+    return false;
+  }
+  if (step.entersInterior === false) {
+    return false;
+  }
+  if (step.entersInterior === true) {
+    return true;
+  }
+  if (step.action === "patrol" || step.action === "guard") {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Assigns clean numbered landmark names when multiple structures share the same
+ * subject (e.g. "Home 1", "Home 2"), while leaving singletons unnumbered ("Tavern").
+ */
+export function getNumberedLandmarkNames(
+  landmarks: ReadonlyArray<ParchmentLandmark>,
+): Map<string, { displayName: string; ordinal: number; totalOfKind: number }> {
+  const structures = landmarks.filter((item) => item.role === "structure");
+  const groups = new Map<string, ParchmentLandmark[]>();
+
+  for (const structure of structures) {
+    const base = (structure.subject.trim() || structure.label.trim()).toLowerCase();
+    const list = groups.get(base) ?? [];
+    list.push(structure);
+    groups.set(base, list);
+  }
+
+  const result = new Map<
+    string,
+    { displayName: string; ordinal: number; totalOfKind: number }
+  >();
+  for (const list of groups.values()) {
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i]!;
+      const baseLabel = item.subject.trim() || item.label.trim() || "Structure";
+      const capitalized = baseLabel.charAt(0).toUpperCase() + baseLabel.slice(1);
+      const displayName = list.length > 1 ? `${capitalized} ${i + 1}` : capitalized;
+      result.set(item.id, {
+        displayName,
+        ordinal: i + 1,
+        totalOfKind: list.length,
+      });
+    }
+  }
+  return result;
+}
+
+function extractRequestedOrdinal(targetText: string): number | undefined {
+  const match = /\b(\d+)\b/.exec(targetText);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  const num = Number(match[1]);
+  return Number.isInteger(num) && num >= 1 && num <= 99 ? num : undefined;
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -168,10 +274,24 @@ function scoreLandmarkMatch(targetText: string, landmark: ParchmentLandmark): nu
 export function buildMapContextFromLandmarks(
   landmarks: ReadonlyArray<ParchmentLandmark>,
 ): string | undefined {
-  const names = landmarks
-    .filter((item) => item.role === "structure" || item.role === "map")
-    .map((item) => item.subject.trim() || item.label.trim())
-    .filter(Boolean);
+  const numbered = getNumberedLandmarkNames(landmarks);
+  const names: string[] = [];
+
+  for (const item of landmarks) {
+    if (item.role === "structure") {
+      const info = numbered.get(item.id);
+      if (info?.displayName) {
+        names.push(info.displayName);
+      } else if (item.subject.trim() || item.label.trim()) {
+        names.push(item.subject.trim() || item.label.trim());
+      }
+    } else if (item.role === "map") {
+      const mapName = item.subject.trim() || item.label.trim();
+      if (mapName) {
+        names.push(mapName);
+      }
+    }
+  }
 
   if (names.length === 0) {
     return undefined;
@@ -194,12 +314,25 @@ export function resolveStepTargetPosition(
 } {
   const structures = landmarks.filter((item) => item.role === "structure");
   const maps = landmarks.filter((item) => item.role === "map");
+  const numbered = getNumberedLandmarkNames(landmarks);
+  const requestedOrdinal = extractRequestedOrdinal(targetName);
+  const isOutdoorSpot = isOutdoorStepText(targetName);
 
   let bestLandmark: ParchmentLandmark | undefined;
   let bestScore = 0;
 
   for (const structure of structures) {
-    const score = scoreLandmarkMatch(targetName, structure);
+    let score = scoreLandmarkMatch(targetName, structure);
+    if (score > 0 && requestedOrdinal !== undefined) {
+      const info = numbered.get(structure.id);
+      if (info) {
+        if (info.ordinal === requestedOrdinal) {
+          score += 55;
+        } else {
+          score = Math.max(1, score - 20);
+        }
+      }
+    }
     if (score > bestScore) {
       bestScore = score;
       bestLandmark = structure;
@@ -217,15 +350,28 @@ export function resolveStepTargetPosition(
   }
 
   if (bestLandmark && bestScore > 0) {
-    // Stand slightly beside the structure's lower doorway area so both stay legible.
+    const info = numbered.get(bestLandmark.id);
+    const resolvedLabel = info?.displayName ?? bestLandmark.label;
+    if (isOutdoorSpot) {
+      // Position visibly outside/in the garden beside the building.
+      const side = hashString(`${bestLandmark.id}:garden:${stepIndex}`) % 2 === 0 ? 1 : -1;
+      return {
+        x: clamp(bestLandmark.centerX + side * 0.068, 0.08, 0.92),
+        y: clamp(bestLandmark.centerY + 0.062, 0.14, 0.88),
+        resolvedLabel: targetName.trim() || resolvedLabel,
+        matchedLandmarkId: bestLandmark.id,
+      };
+    }
+
+    // Stand near the structure's lower doorway area (or center if concealing inside).
     const angleHash = hashString(`${bestLandmark.id}:${stepIndex}`) % 360;
     const radians = (angleHash * Math.PI) / 180;
-    const offsetX = Math.cos(radians) * 0.045;
-    const offsetY = 0.045 + Math.sin(radians) * 0.025;
+    const offsetX = Math.cos(radians) * 0.036;
+    const offsetY = 0.036 + Math.sin(radians) * 0.02;
     return {
       x: clamp(bestLandmark.centerX + offsetX, 0.08, 0.92),
       y: clamp(bestLandmark.centerY + offsetY, 0.14, 0.86),
-      resolvedLabel: bestLandmark.label,
+      resolvedLabel,
       matchedLandmarkId: bestLandmark.id,
     };
   }
@@ -546,4 +692,223 @@ export function advanceNpcRuntime(
     reactionChanged,
     ...(completedStep !== undefined ? { completedStep } : {}),
   };
+}
+
+/**
+ * Updates a single rung of an NPC's live behavior loop without resetting
+ * unrelated steps or interrupting movement unless the currently active step changed.
+ */
+export function updateNpcLoopStep(
+  runtime: NpcRuntimeState,
+  stepIndex: number,
+  updatedStep: NpcLoopStep,
+  currentX: number,
+  currentY: number,
+  landmarks: ReadonlyArray<ParchmentLandmark>,
+): boolean {
+  if (stepIndex < 0 || stepIndex >= runtime.loop.steps.length) {
+    return false;
+  }
+  const existing = runtime.loop.steps[stepIndex]!;
+  const nextStep: NpcLoopStep = {
+    ...updatedStep,
+    id: updatedStep.id || existing.id || `step_${stepIndex + 1}`,
+    order: stepIndex + 1,
+  };
+  const nextSteps = runtime.loop.steps.slice();
+  nextSteps[stepIndex] = nextStep;
+  runtime.loop = {
+    ...runtime.loop,
+    steps: nextSteps,
+  };
+
+  if (stepIndex === runtime.stepIndex) {
+    assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+  }
+  return true;
+}
+
+/**
+ * Appends a single step to the NPC's live behavior ladder without disrupting
+ * the currently running step.
+ */
+export function addNpcLoopStep(
+  runtime: NpcRuntimeState,
+  newStep: NpcLoopStep,
+): number {
+  const nextIndex = runtime.loop.steps.length;
+  const step: NpcLoopStep = {
+    ...newStep,
+    id: newStep.id || `step_${nextIndex + 1}`,
+    order: nextIndex + 1,
+  };
+  runtime.loop = {
+    ...runtime.loop,
+    steps: [...runtime.loop.steps, step],
+  };
+  return nextIndex;
+}
+
+/**
+ * Removes a single step from the NPC's live behavior ladder (always keeping
+ * at least 1 step) without resetting unrelated steps.
+ */
+export function removeNpcLoopStep(
+  runtime: NpcRuntimeState,
+  stepIndex: number,
+  currentX: number,
+  currentY: number,
+  landmarks: ReadonlyArray<ParchmentLandmark>,
+): boolean {
+  if (
+    runtime.loop.steps.length <= 1 ||
+    stepIndex < 0 ||
+    stepIndex >= runtime.loop.steps.length
+  ) {
+    return false;
+  }
+  const nextSteps = runtime.loop.steps
+    .filter((_, idx) => idx !== stepIndex)
+    .map((step, idx) => ({ ...step, order: idx + 1 }));
+
+  runtime.loop = {
+    ...runtime.loop,
+    steps: nextSteps,
+  };
+
+  if (stepIndex < runtime.stepIndex) {
+    runtime.stepIndex -= 1;
+  } else if (stepIndex === runtime.stepIndex) {
+    runtime.stepIndex = Math.min(runtime.stepIndex, nextSteps.length - 1);
+    assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+  }
+  return true;
+}
+
+function inferActionFromEditText(
+  editText: string,
+  fallback: NpcActionType,
+): NpcActionType {
+  const lower = editText.toLowerCase();
+  if (/\b(stay|wait|linger|watch|admire|sit|pause)\b/.test(lower)) return "wait";
+  if (/\b(rest|sleep|nap|relax|lounge)\b/.test(lower)) return "rest";
+  if (/\b(patrol|march|roam|walk around|circle)\b/.test(lower)) return "patrol";
+  if (/\b(guard|watch over|protect|stand guard)\b/.test(lower)) return "guard";
+  if (/\b(trade|sell|buy|barter|haggle|serve)\b/.test(lower)) return "trade";
+  if (/\b(craft|forge|bake|brew|hammer|repair|build|cook)\b/.test(lower)) return "craft";
+  if (/\b(gather|fetch|collect|pick|harvest|haul)\b/.test(lower)) return "gather";
+  if (/\b(joke|sing|juggle|chat|greet|talk|play|entertain|visit)\b/.test(lower))
+    return "interact";
+  if (/\b(go to|walk to|head to|move to|travel to)\b/.test(lower)) return "move_to";
+  return fallback;
+}
+
+function inferTargetFromEditText(editText: string, fallbackTarget: string): string {
+  const prepMatch =
+    /\b(?:at|in|by|near|to|outside|inside|around|behind|beside)\s+(?:the\s+)?([^,.!?]+)/i.exec(
+      editText,
+    );
+  if (prepMatch?.[1]?.trim()) {
+    return prepMatch[1].trim();
+  }
+  return fallbackTarget || "Town Square";
+}
+
+/**
+ * Deterministic fallback single-step normalizer used when Gemini is offline or unavailable.
+ */
+export function buildFallbackNormalizedStep(
+  request: NormalizeNpcStepRequest,
+): NpcLoopStep {
+  const stepIndex = Math.max(0, Math.round(request.stepIndex || 0));
+  const current = request.currentStep;
+  const editText = request.editText?.trim() ?? "";
+
+  const action: NpcActionType =
+    request.presetAction ??
+    (editText
+      ? inferActionFromEditText(editText, current?.action ?? "interact")
+      : (current?.action ?? "interact"));
+
+  const target =
+    request.presetTarget?.trim() ||
+    (editText
+      ? inferTargetFromEditText(editText, current?.target ?? "Town Square")
+      : (current?.target ?? "Town Square"));
+
+  const summary = editText
+    ? editText.charAt(0).toUpperCase() + editText.slice(1)
+    : `${action.replace("_", " ")} at ${target}`;
+
+  const entersInterior = !isOutdoorStepText(`${target} ${summary}`) &&
+    action !== "patrol" &&
+    action !== "guard";
+
+  return {
+    id: current?.id || `step_${stepIndex + 1}`,
+    order: stepIndex + 1,
+    action,
+    target,
+    summary,
+    durationTicks: current?.durationTicks ?? 7,
+    entersInterior,
+  };
+}
+
+const ROLE_DEPTH_WEIGHT: Readonly<Record<"map" | "structure" | "npc", number>> = {
+  map: 0,
+  structure: 1,
+  npc: 2,
+};
+
+/**
+ * Detects pairwise bounding-box overlaps among visible placed structures/NPCs
+ * and returns each overlapping pair with the frontmost item ID determined by
+ * Cartographer's render z-order (`map < structure < npc`, then `order` ascending).
+ */
+export function detectOverlappingFrontItems(
+  boxes: ReadonlyArray<OverlapItemBox>,
+): OverlapPairHit[] {
+  const active = boxes
+    .filter(
+      (box) =>
+        box.visible !== false &&
+        box.role !== "map" &&
+        box.width > 0 &&
+        box.height > 0,
+    )
+    .sort((a, b) => {
+      const roleDiff = ROLE_DEPTH_WEIGHT[a.role] - ROLE_DEPTH_WEIGHT[b.role];
+      if (roleDiff !== 0) {
+        return roleDiff;
+      }
+      return a.order - b.order;
+    });
+
+  const hits: OverlapPairHit[] = [];
+  for (let i = 0; i < active.length; i += 1) {
+    const back = active[i]!;
+    // Slightly inset each box by 10% so visual ink figures must meaningfully overlap.
+    const bx1 = back.x + back.width * 0.1;
+    const by1 = back.y + back.height * 0.1;
+    const bx2 = back.x + back.width * 0.9;
+    const by2 = back.y + back.height * 0.9;
+
+    for (let j = i + 1; j < active.length; j += 1) {
+      const front = active[j]!;
+      const fx1 = front.x + front.width * 0.1;
+      const fy1 = front.y + front.height * 0.1;
+      const fx2 = front.x + front.width * 0.9;
+      const fy2 = front.y + front.height * 0.9;
+
+      if (bx1 < fx2 && bx2 > fx1 && by1 < fy2 && by2 > fy1) {
+        hits.push({
+          pairKey: `${back.id}|${front.id}`,
+          backId: back.id,
+          frontId: front.id,
+        });
+      }
+    }
+  }
+  return hits;
 }

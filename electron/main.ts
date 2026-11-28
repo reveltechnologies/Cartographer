@@ -9,6 +9,9 @@ import type {
   DraftNpcRequest,
   EspressoDrawRequest,
   EvaluateStructureRequest,
+  NormalizeNpcStepRequest,
+  NpcActionType,
+  NpcLoopStep,
 } from "./api/types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -153,6 +156,63 @@ function registerIpcHandlers(service: CartographerApiService): void {
       request.mapContext = body["mapContext"];
     }
     return service.draftNpc(request);
+  });
+
+  ipcMain.handle("api:normalize-npc-step", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const validActions = new Set<NpcActionType>([
+      "move_to",
+      "patrol",
+      "gather",
+      "craft",
+      "trade",
+      "interact",
+      "guard",
+      "wait",
+      "rest",
+      "custom",
+    ]);
+    const request: NormalizeNpcStepRequest = {
+      npcName: typeof body["npcName"] === "string" ? body["npcName"] : "Villager",
+      role: typeof body["role"] === "string" ? body["role"] : "townsfolk",
+      stepIndex:
+        typeof body["stepIndex"] === "number" && Number.isFinite(body["stepIndex"])
+          ? Math.max(0, Math.round(body["stepIndex"]))
+          : 0,
+    };
+    if (isRecord(body["currentStep"])) {
+      const s = body["currentStep"];
+      const rawAct = typeof s["action"] === "string" ? (s["action"] as NpcActionType) : "custom";
+      const step: NpcLoopStep = {
+        id: typeof s["id"] === "string" && s["id"] ? s["id"] : "step_1",
+        order: typeof s["order"] === "number" ? Math.max(1, Math.round(s["order"])) : 1,
+        action: validActions.has(rawAct) ? rawAct : "custom",
+        target: typeof s["target"] === "string" ? s["target"] : "town",
+        summary: typeof s["summary"] === "string" ? s["summary"] : "",
+        durationTicks:
+          typeof s["durationTicks"] === "number" ? Math.max(1, Math.round(s["durationTicks"])) : 6,
+      };
+      if (typeof s["entersInterior"] === "boolean") {
+        step.entersInterior = s["entersInterior"];
+      }
+      request.currentStep = step;
+    }
+    if (typeof body["editText"] === "string") {
+      request.editText = body["editText"];
+    }
+    if (
+      typeof body["presetAction"] === "string" &&
+      validActions.has(body["presetAction"] as NpcActionType)
+    ) {
+      request.presetAction = body["presetAction"] as NpcActionType;
+    }
+    if (typeof body["presetTarget"] === "string") {
+      request.presetTarget = body["presetTarget"];
+    }
+    if (typeof body["mapContext"] === "string") {
+      request.mapContext = body["mapContext"];
+    }
+    return service.normalizeNpcStep(request);
   });
 }
 

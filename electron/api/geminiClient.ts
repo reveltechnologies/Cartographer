@@ -14,6 +14,8 @@ import {
   type EconomyResourceBundle,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
+  type NormalizeNpcStepRequest,
+  type NormalizeNpcStepResult,
   type NpcActionType,
   type NpcLoopReaction,
   type NpcLoopStep,
@@ -37,6 +39,36 @@ const VALID_ACTIONS: ReadonlySet<NpcActionType> = new Set([
   "custom",
 ]);
 
+const NPC_STEP_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    id: { type: "STRING" },
+    order: { type: "INTEGER" },
+    action: {
+      type: "STRING",
+      enum: [
+        "move_to",
+        "patrol",
+        "gather",
+        "craft",
+        "trade",
+        "interact",
+        "guard",
+        "wait",
+        "rest",
+        "custom",
+      ],
+    },
+    target: { type: "STRING" },
+    summary: { type: "STRING" },
+    durationTicks: { type: "INTEGER" },
+    condition: { type: "STRING" },
+    onInterrupt: { type: "STRING" },
+    entersInterior: { type: "BOOLEAN" },
+  },
+  required: ["id", "order", "action", "target", "summary", "durationTicks", "entersInterior"],
+};
+
 const NPC_LOOP_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
@@ -51,36 +83,11 @@ const NPC_LOOP_RESPONSE_SCHEMA = {
       type: "STRING",
       enum: ["seconds", "game_minutes", "phases"],
     },
+    canWork: { type: "BOOLEAN" },
+    grantsWorkYield: { type: "BOOLEAN" },
     steps: {
       type: "ARRAY",
-      items: {
-        type: "OBJECT",
-        properties: {
-          id: { type: "STRING" },
-          order: { type: "INTEGER" },
-          action: {
-            type: "STRING",
-            enum: [
-              "move_to",
-              "patrol",
-              "gather",
-              "craft",
-              "trade",
-              "interact",
-              "guard",
-              "wait",
-              "rest",
-              "custom",
-            ],
-          },
-          target: { type: "STRING" },
-          summary: { type: "STRING" },
-          durationTicks: { type: "INTEGER" },
-          condition: { type: "STRING" },
-          onInterrupt: { type: "STRING" },
-        },
-        required: ["id", "order", "action", "target", "summary", "durationTicks"],
-      },
+      items: NPC_STEP_SCHEMA,
     },
     reactions: {
       type: "ARRAY",
@@ -105,6 +112,8 @@ const NPC_LOOP_RESPONSE_SCHEMA = {
     "summary",
     "loopMode",
     "tickScale",
+    "canWork",
+    "grantsWorkYield",
     "steps",
     "reactions",
     "drawingPromptSuggestion",
@@ -116,8 +125,10 @@ const SYSTEM_INSTRUCTION = [
   "Convert a player's plain-language NPC routine into a concise, deterministic JSON behavior loop.",
   "Rules:",
   "- Produce 2 to 8 ordered steps that form a coherent loop.",
-  "- Use concrete map targets (e.g. 'North Dock', 'Market Square', 'Watchtower').",
+  "- Use concrete map targets (e.g. 'North Dock', 'Market Square', 'Tavern', 'Home 2').",
   "- durationTicks must be a positive integer (1 to 100).",
+  "- entersInterior: set true when the NPC goes inside an enclosed building during that step (e.g. tending bar inside Tavern, sleeping inside Home, forging inside Blacksmith); set false when staying outdoors (e.g. 'garden of home 2', 'porch', 'outside', 'square', 'well', 'patrol', 'market stall').",
+  "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, singer, idle wanderer, beggar, pet) who wander, sing, joke, or entertain without producing town economy yields. Set true for productive workers/tradesfolk/guards.",
   "- Include 1 to 4 reactive rules in reactions (for interruptions like storms, intruders, customers, or low supplies).",
   "- drawingPromptSuggestion must be a short, concrete description of the NPC suitable for a dip-pen black ink line-art illustration (e.g. 'a medieval harbor ferryman holding a brass lantern').",
   "- Return ONLY valid JSON matching the requested schema.",
@@ -149,9 +160,17 @@ const STRUCTURE_EVALUATION_SCHEMA = {
       type: "STRING",
       enum: ["small", "medium", "large", "grand"],
     },
+    concealsInside: { type: "BOOLEAN" },
     summary: { type: "STRING" },
   },
-  required: ["cost", "housingSlots", "visitYield", "sizeCategory", "summary"],
+  required: [
+    "cost",
+    "housingSlots",
+    "visitYield",
+    "sizeCategory",
+    "concealsInside",
+    "summary",
+  ],
 };
 
 const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
@@ -162,7 +181,8 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "- Larger drawn footprints and higher tiers/scales MUST cost more AND grant better housing/yields than small ones.",
   "- Typical Town T1 small structure cost: ink 8-14, coins 8-16, supplies 0-8. Large Town T1 structure (e.g. large tavern/guildhall): ink 16-28, coins 20-38, supplies 8-16.",
   "- housingSlots (integer 0 to 8): lodging/dwelling/workshop buildings grant housing slots proportional to size & tier (e.g. small cottage/workshop: 1-2, medium tavern/inn/house: 2-3, large tavern/inn/manor: 3-5). Non-habitable landmarks like a stone well, cobblestone lane, road, bridge, gate, or statue grant 0 housing slots.",
-  "- visitYield (ink 0-18, coins 0-28, supplies 0-22): resources produced each time an NPC visits or works at this structure. Match the building's trade (e.g. tavern yields coins + ink; blacksmith/bakery/mill yields supplies + coins; market yields coins + supplies; library/chapel yields ink + coins) and scale up with footprint size and tier.",
+  "- visitYield (ink 0-18, coins 0-28, supplies 0-22): resources produced each time a WORKING NPC visits or works at this structure. Match the building's trade (e.g. tavern yields coins + ink; blacksmith/bakery/mill yields supplies + coins; market yields coins + supplies; library/chapel yields ink + coins) and scale up with footprint size and tier.",
+  "- concealsInside (boolean): true for enclosed roofed buildings with interiors that hide an NPC who enters them (tavern, inn, house, home, cottage, blacksmith, bakery, chapel, guildhall, tower, barn, library, shop). false for open-air landmarks where an NPC remains visible outdoors (stone well, cobblestone lane, road, street, bridge, market stall, plaza, square, garden, fountain, gate arch, dock).",
   "- summary: a concise 1-sentence appraisal (max 90 chars).",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
@@ -183,6 +203,8 @@ const NPC_DRAFT_SCHEMA = {
       required: ["ink", "coins", "supplies"],
     },
     housingCost: { type: "INTEGER" },
+    canWork: { type: "BOOLEAN" },
+    grantsWorkYield: { type: "BOOLEAN" },
     summary: { type: "STRING" },
     loopMode: {
       type: "STRING",
@@ -202,6 +224,8 @@ const NPC_DRAFT_SCHEMA = {
     "appearance",
     "cost",
     "housingCost",
+    "canWork",
+    "grantsWorkYield",
     "summary",
     "loopMode",
     "tickScale",
@@ -213,16 +237,29 @@ const NPC_DRAFT_SCHEMA = {
 
 const NPC_DRAFT_SYSTEM_INSTRUCTION = [
   "You are the NPC designer & economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
-  "Given a player's short NPC request (e.g. 'tavern keeper', 'grumpy blacksmith', 'traveling bard') and the town's drawn landmarks, design the NPC, appraise their recruitment cost, and compile a coherent 2-5 step behavior loop.",
+  "Given a player's short NPC request (e.g. 'tavern keeper', 'grumpy blacksmith', 'joker', 'traveling bard') and the town's drawn landmarks, design the NPC, appraise their recruitment cost, and compile a coherent 2-5 step behavior loop.",
   "Rules:",
   "- npcName: short evocative medieval first name (or keep the name if the player gave one).",
   "- role: concise 1-3 word role title.",
   "- appearance & drawingPromptSuggestion: short concrete visual description of a single medieval character suitable for dip-pen black ink illustration.",
-  "- cost: balanced recruitment cost (typical villager: ink 6-10, coins 10-18, supplies 0-4; skilled artisan/guard/alchemist/knight: ink 10-16, coins 18-32, supplies 2-10).",
+  "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, street singer, idle wanderer, pet) who wander, sing, joke, or entertain with NO economic resource generation. Set BOTH to true for productive workers/tradesfolk/guards.",
+  "- cost: balanced recruitment cost (playful/non-working villager: ink 5-8, coins 6-12, supplies 0; typical working villager: ink 6-10, coins 10-18, supplies 0-4; skilled artisan/guard/alchemist/knight: ink 10-16, coins 18-32, supplies 2-10).",
   "- housingCost: integer 1 (or 2 only for a retinue/noble).",
-  "- steps: 2 to 5 ordered steps referencing existing drawn landmarks when relevant so the NPC visibly works between town buildings.",
+  "- steps: 2 to 5 ordered steps referencing existing drawn landmarks when relevant. For non-working playful NPCs (like a joker), prefer playful actions (move_to, interact, wait, rest) such as telling jokes, singing, juggling, or wandering rather than craft/trade/gather.",
+  "- entersInterior on each step: true if going inside an enclosed building, false if staying outdoors (garden, square, street, well, porch, outside).",
   "- reactions: 1 to 3 reactive rules.",
   "- Return ONLY valid JSON matching the requested schema.",
+].join("\n");
+
+const NORMALIZE_NPC_STEP_INSTRUCTION = [
+  "You are the single-step behavior editor for Cartographer, a living hand-drawn medieval parchment map game.",
+  "Normalize ONE edited step of an NPC's to-do behavior ladder into a clean, concrete NpcLoopStep JSON object.",
+  "Rules:",
+  "- Keep the edit faithful to what the player asked (e.g. 'stay at the garden of home 2' -> action 'wait' or 'rest', target 'Garden of Home 2', entersInterior: false, summary 'Stay in the garden of Home 2').",
+  "- Preserve numbered landmark references (like 'Home 2', 'Tavern 2') when requested or present in mapContext.",
+  "- entersInterior: false for outdoor spots (garden, yard, porch, outside, courtyard, square, lane, well, market stall, patrolling, guarding outside); true when entering inside an enclosed building (inside tavern, home, blacksmith, bakery, cottage).",
+  "- durationTicks: positive integer between 3 and 16.",
+  "- Return ONLY valid JSON matching the requested step schema.",
 ].join("\n");
 
 export interface GeminiClientOptions {
@@ -247,6 +284,15 @@ function parseRetryAfterSeconds(headerValue: string | null): number | undefined 
   }
   return undefined;
 }
+
+const NON_WORKING_ROLE_RE =
+  /\b(joker|jester|fool|clown|bard|minstrel|troubadour|entertainer|wanderer|loafer|idler|stroller|singer|dancer|poet|dreamer|beggar|drifter|cat|dog|pet|stray)\b/i;
+
+const OPEN_AIR_STRUCTURE_RE =
+  /\b(well|lane|road|street|path|bridge|gate|arch|plaza|square|courtyard|garden|park|stall|market stall|fountain|statue|dock|pier|river|tree|forest|wall|fence)\b/i;
+
+const OUTDOOR_STEP_RE =
+  /\b(garden|yard|porch|outside|outdoors|courtyard|front of|street|lane|road|square|plaza|well|gate|patrol|stroll|wander)\b/i;
 
 function normalizeStep(raw: unknown, index: number): NpcLoopStep | undefined {
   if (!isRecord(raw)) {
@@ -284,6 +330,12 @@ function normalizeStep(raw: unknown, index: number): NpcLoopStep | undefined {
     summary,
     durationTicks,
   };
+
+  if (typeof raw["entersInterior"] === "boolean") {
+    step.entersInterior = raw["entersInterior"];
+  } else if (OUTDOOR_STEP_RE.test(`${target} ${summary}`)) {
+    step.entersInterior = false;
+  }
 
   if (typeof raw["condition"] === "string" && raw["condition"].trim()) {
     step.condition = raw["condition"].trim();
@@ -380,6 +432,18 @@ function validateCompiledLoop(
       ? raw["drawingPromptSuggestion"].trim()
       : `a hand-drawn fantasy ${role} character`;
 
+  const heuristicNonWorking = NON_WORKING_ROLE_RE.test(
+    `${role} ${fallbackRole} ${summary}`,
+  );
+  const canWork =
+    typeof raw["canWork"] === "boolean"
+      ? raw["canWork"] && !heuristicNonWorking
+      : !heuristicNonWorking;
+  const grantsWorkYield =
+    typeof raw["grantsWorkYield"] === "boolean"
+      ? raw["grantsWorkYield"] && canWork
+      : canWork;
+
   return {
     npcName,
     role,
@@ -389,6 +453,8 @@ function validateCompiledLoop(
     steps,
     reactions,
     drawingPromptSuggestion,
+    canWork,
+    grantsWorkYield,
   };
 }
 
@@ -506,6 +572,11 @@ function validateStructureEvaluation(
       ? rawSize
       : fallbackSize;
 
+  const concealsInside =
+    typeof raw["concealsInside"] === "boolean"
+      ? raw["concealsInside"]
+      : !OPEN_AIR_STRUCTURE_RE.test(subject);
+
   const summary =
     typeof raw["summary"] === "string" && raw["summary"].trim()
       ? raw["summary"].trim().slice(0, 140)
@@ -516,6 +587,7 @@ function validateStructureEvaluation(
     housingSlots,
     visitYield,
     sizeCategory,
+    concealsInside,
     summary,
   };
 }
@@ -553,12 +625,29 @@ function validateDraftedNpc(
   );
   const housingCost = clampInt(raw["housingCost"], 1, 2, 1);
 
+  const heuristicNonWorking = NON_WORKING_ROLE_RE.test(
+    `${fallbackPrompt} ${loop.role} ${loop.summary}`,
+  );
+  const canWork =
+    typeof raw["canWork"] === "boolean"
+      ? raw["canWork"] && !heuristicNonWorking
+      : (loop.canWork ?? true) && !heuristicNonWorking;
+  const grantsWorkYield =
+    typeof raw["grantsWorkYield"] === "boolean"
+      ? raw["grantsWorkYield"] && canWork
+      : (loop.grantsWorkYield ?? canWork) && canWork;
+
+  loop.canWork = canWork;
+  loop.grantsWorkYield = grantsWorkYield;
+
   return {
     npcName: loop.npcName,
     role: loop.role,
     appearance,
     cost,
     housingCost,
+    canWork,
+    grantsWorkYield,
     loop,
   };
 }
@@ -846,6 +935,82 @@ export class GeminiNpcCompiler {
       draft,
       model: this.model,
       draftedAt: new Date().toISOString(),
+    };
+  }
+
+  async normalizeNpcStep(
+    request: NormalizeNpcStepRequest,
+  ): Promise<NormalizeNpcStepResult> {
+    const editText =
+      typeof request.editText === "string" ? request.editText.trim() : "";
+    const presetAction = request.presetAction;
+    const presetTarget =
+      typeof request.presetTarget === "string" ? request.presetTarget.trim() : "";
+
+    if (!editText && !presetAction && !presetTarget) {
+      throw new ApiServiceError({
+        status: 400,
+        code: "invalid_request",
+        param: "editText",
+        provider: "gemini",
+        retryable: false,
+        message: "Provide either editText or presetAction/presetTarget to normalize a step.",
+      });
+    }
+    if (editText.length > 600) {
+      throw new ApiServiceError({
+        status: 413,
+        code: "request_too_large",
+        param: "editText",
+        provider: "gemini",
+        retryable: false,
+        message: "Step edit text exceeds the 600-character limit.",
+      });
+    }
+
+    const stepIndex = Math.max(0, Math.round(request.stepIndex || 0));
+    const lines = [
+      `NPC: ${request.npcName?.trim() || "Villager"} (${request.role?.trim() || "townsfolk"})`,
+      `Step Number: ${stepIndex + 1}`,
+      ...(request.currentStep
+        ? [
+            `Existing Step: action=${request.currentStep.action}, target=${request.currentStep.target}, summary=${request.currentStep.summary}, durationTicks=${request.currentStep.durationTicks}`,
+          ]
+        : []),
+      ...(presetAction ? [`Requested Structured Action: ${presetAction}`] : []),
+      ...(presetTarget ? [`Requested Structured Target: ${presetTarget}`] : []),
+      ...(editText ? [`Player Inline Edit: ${editText}`] : []),
+      ...(request.mapContext?.trim()
+        ? [`Map Landmarks: ${request.mapContext.trim()}`]
+        : []),
+    ];
+
+    const parsedJson = await this.generateStructuredJson(
+      NORMALIZE_NPC_STEP_INSTRUCTION,
+      lines.join("\n"),
+      NPC_STEP_SCHEMA,
+      "normalizing the edited NPC loop step",
+    );
+
+    const normalized = normalizeStep(parsedJson, stepIndex);
+    if (!normalized) {
+      throw new ApiServiceError({
+        status: 502,
+        code: "invalid_gemini_response",
+        provider: "gemini",
+        retryable: true,
+        message: "Gemini returned an invalid normalized step payload.",
+      });
+    }
+    if (request.currentStep?.id) {
+      normalized.id = request.currentStep.id;
+    }
+    normalized.order = stepIndex + 1;
+
+    return {
+      step: normalized,
+      model: this.model,
+      normalizedAt: new Date().toISOString(),
     };
   }
 

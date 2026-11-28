@@ -15,9 +15,11 @@ import {
   computePlacementReward,
   computeUpgradeReward,
   createInitialProgressionState,
+  doesStructureConcealInside,
   evaluateScaleUnlock,
   getActiveLimits,
   grantResources,
+  isNonWorkingNpcRole,
   NPC_SPAWN_COST,
   REDRAW_COST,
   refundResources,
@@ -291,6 +293,69 @@ test("Housing capacity blocks NPC creation when full, scales with structure size
   });
   assert.equal(draft.housingCost, 1);
   assert.ok(draft.cost.ink > 0 && draft.cost.coins > 0);
+  assert.equal(draft.canWork, true);
+  assert.equal(draft.grantsWorkYield, true);
   assert.ok(draft.loop.steps.length >= 2);
   assert.equal(draft.loop.steps[0]?.target, "Tavern");
+});
+
+test("Structure interior concealment and non-working playful NPCs (e.g. Joker/Bard) never grant building yields", () => {
+  // Enclosed buildings conceal NPCs inside; open-air landmarks do not
+  assert.equal(doesStructureConcealInside("tavern"), true);
+  assert.equal(doesStructureConcealInside("blacksmith"), true);
+  assert.equal(doesStructureConcealInside("home"), true);
+  assert.equal(doesStructureConcealInside("stone well"), false);
+  assert.equal(doesStructureConcealInside("cobblestone lane"), false);
+  assert.equal(doesStructureConcealInside("market stall"), false);
+
+  const tavernEcon = computeFallbackStructureEconomy({
+    subject: "tavern",
+    scale: "town",
+    tier: 1,
+    regionAreaRatio: 0.1,
+  });
+  const wellEcon = computeFallbackStructureEconomy({
+    subject: "stone well",
+    scale: "town",
+    tier: 1,
+    regionAreaRatio: 0.04,
+  });
+  assert.equal(tavernEcon.concealsInside, true);
+  assert.equal(wellEcon.concealsInside, false);
+
+  // Playful/whimsical roles are detected as non-working
+  assert.equal(isNonWorkingNpcRole("town joker"), true);
+  assert.equal(isNonWorkingNpcRole("wandering bard"), true);
+  assert.equal(isNonWorkingNpcRole("tavern keeper"), false);
+  assert.equal(isNonWorkingNpcRole("blacksmith"), false);
+
+  const jokerDraft = computeFallbackNpcDraft({
+    prompt: "town joker who wanders, sings, and tells jokes",
+    landmarkNames: ["Tavern", "Stone Well"],
+  });
+  assert.equal(jokerDraft.canWork, false);
+  assert.equal(jokerDraft.grantsWorkYield, false);
+  assert.equal(jokerDraft.loop.canWork, false);
+  assert.equal(jokerDraft.loop.grantsWorkYield, false);
+
+  // Even when a non-working NPC visits a high-yield T3 building, reward MUST be strictly zero!
+  const blockedYield = computeNpcStepReward(
+    "trade",
+    3,
+    tavernEcon.visitYield,
+    { canWork: false, grantsWorkYield: false },
+  );
+  assert.deepEqual(blockedYield.resources, { ink: 0, coins: 0, supplies: 0 });
+  assert.equal(blockedYield.renown, 0);
+  assert.equal(blockedYield.reason, "non_working");
+
+  // Working NPC visiting the exact same building earns full yield
+  const workingYield = computeNpcStepReward(
+    "trade",
+    3,
+    tavernEcon.visitYield,
+    { canWork: true, grantsWorkYield: true },
+  );
+  assert.ok(workingYield.resources.coins >= tavernEcon.visitYield.coins);
+  assert.ok(workingYield.renown > 0);
 });
