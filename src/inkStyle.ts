@@ -123,11 +123,100 @@ const TIER_DESCRIPTORS: ReadonlyArray<TierDescriptor> = [
   },
 ];
 
-// Concise calligraphic dip-pen ink phrasing that F13 Espresso draws cleanly without tripping 422;
+// Concise bold calligraphic dip-pen ink phrasing that F13 Espresso draws cleanly without tripping 422;
 // svgSanitizer.ts additionally converts painted fills into open parchment cores,
-// varied-weight calligraphic outlines, subtle corner overshoots, organic nib texture, and airy pen hatching.
-const INK_STYLE_SUFFIX =
-  "hand drawn dip pen black ink line art sketch, open white interior, clear gaps between lines, sparse pen hatching, no solid black fills, no grey shading";
+// varied-weight bold dip-pen outlines, architectural corner overshoots, organic nib texture, and airy pen hatching.
+const STRUCTURE_NO_PEOPLE_GUARDRAIL =
+  "empty uninhabited architectural building exterior map landmark only, roof walls and doorway, strictly no people, no humans, no characters, no sitting workers, no figures, no portraits";
+
+const STRUCTURE_INK_STYLE_SUFFIX =
+  "bold hand-inked dip pen black ink architectural illustration, thick and thin nib linework, crisp dark outlines, open unshaded white interiors, clear gaps between lines, sparse curved ink hatching, no faint pencil lines, no solid black fills, no grey shading";
+
+const NPC_INK_STYLE_SUFFIX =
+  "bold hand-inked dip pen black ink illustration, expressive thick and thin nib outlines, open unshaded white interior, clear gaps between lines, sparse curved pen hatching, no faint pencil lines, no solid black fills, no grey shading";
+
+const ARCHITECTURAL_PLACE_EXPANSIONS: ReadonlyArray<{
+  pattern: RegExp;
+  replacement: string;
+}> = [
+  {
+    pattern: /^(?:town\s+)?(?:blacksmith|blacksmith'?s)$/i,
+    replacement:
+      "blacksmith forge workshop building exterior with stone chimney, pitched roof, timber walls, and doorway",
+  },
+  {
+    pattern: /^(?:town\s+)?(?:smith|smithy)$/i,
+    replacement:
+      "smithy forge workshop building exterior with stone chimney, pitched roof, timber walls, and doorway",
+  },
+  {
+    pattern: /^(?:town\s+)?(?:tavern|inn|alehouse|pub)$/i,
+    replacement:
+      "tavern inn building exterior with pitched roof, stone chimney, timber walls, and arched doorway",
+  },
+  {
+    pattern: /^(?:town\s+)?(?:bakery|baker|baker'?s)$/i,
+    replacement:
+      "bakery shop building exterior with brick oven chimney, pitched roof, stone and timber walls, and doorway",
+  },
+  {
+    pattern: /^(?:town\s+)?(?:market|market\s+stall|bazaar)$/i,
+    replacement:
+      "empty market stall structure exterior with wooden canopy roof, timber posts, shelves, and crates",
+  },
+];
+
+const TRADE_OCCUPATION_PATTERN =
+  /\b(blacksmith|smith|baker|butcher|carpenter|apothecary|alchemist|herbalist|tailor|cobbler|weaver|tanner|fletcher|armorer|potter|jeweler|scribe|merchant|woodcutter|miller|healer|brewer|chandler|cooper|mason|tinker|fishmonger)\b/i;
+
+const OUTDOOR_LANDMARK_PATTERN =
+  /\b(well|gate|bridge|lane|road|street|alley|path|fountain|arch|dock|pier|wall|courtyard|square|yard|monument|statue|obelisk|plaza|harbor|wharf)\b/i;
+
+const EXPLICIT_BUILDING_NOUN_PATTERN =
+  /\b(building|house|shop|workshop|smithy|forge|hall|cottage|tower|mill|windmill|watermill|chapel|church|abbey|barn|stable|stables|warehouse|granary|shed|hut|cabin|manor|citadel|fortress|keep|castle|pavilion|booth|stall|inn|tavern|lighthouse|library|guildhall|watchtower|bakery|brewery|armory|tannery|barracks|temple|shrine)\b/i;
+
+/**
+ * Frames a user's structure/region request as an explicit physical building or
+ * architectural landmark exterior so occupation/workshop words like "blacksmith"
+ * or "baker" generate the structure itself rather than a person or portrait.
+ */
+export function normalizeStructureSubject(subject: string): string {
+  const cleaned = subject
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^(?:a|an|the)\s+/i, "");
+  if (!cleaned) {
+    return "timber building exterior with pitched roof, walls, chimney, and doorway";
+  }
+
+  for (const entry of ARCHITECTURAL_PLACE_EXPANSIONS) {
+    if (entry.pattern.test(cleaned)) {
+      return entry.replacement;
+    }
+  }
+
+  const hasExterior = /\bexterior\b/i.test(cleaned);
+  const hasBuildingNoun = EXPLICIT_BUILDING_NOUN_PATTERN.test(cleaned);
+  const isOutdoorLandmark = OUTDOOR_LANDMARK_PATTERN.test(cleaned);
+
+  if (TRADE_OCCUPATION_PATTERN.test(cleaned) && !hasBuildingNoun) {
+    return `${cleaned} workshop building exterior with pitched roof, stone chimney, timber walls, and doorway`;
+  }
+
+  if (isOutdoorLandmark && !hasBuildingNoun) {
+    return hasExterior
+      ? `empty ${cleaned} architectural map landmark structure`
+      : `empty ${cleaned} architectural landmark structure exterior`;
+  }
+
+  if (hasBuildingNoun) {
+    return hasExterior
+      ? `${cleaned} with roof, walls, and doorway`
+      : `${cleaned} exterior with pitched roof, walls, chimney, and doorway`;
+  }
+
+  return `${cleaned} building exterior with pitched roof, walls, chimney, and doorway`;
+}
 
 export function getTierDescriptor(tier: number): TierDescriptor {
   const clamped = Math.max(
@@ -169,9 +258,11 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
 
   if (options.kind === "npc") {
     const tierAdj = tier > 1 ? `${tierDesc.title.toLowerCase()} ` : "";
+    const hasMedieval = /^medieval\b/i.test(subjectWithoutArticle);
+    const medievalPrefix = hasMedieval ? "" : "medieval ";
     return {
       kind: "npc",
-      prompt: `a ${tierAdj}medieval ${subjectWithoutArticle}, ${INK_STYLE_SUFFIX}`,
+      prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle}, ${NPC_INK_STYLE_SUFFIX}`,
     };
   }
 
@@ -186,16 +277,18 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
     };
   }
 
+  const architecturalSubject = normalizeStructureSubject(subjectWithoutArticle);
+
   if (options.scale === "district") {
     return {
       kind: "drawing",
-      prompt: `a ${tierDesc.architecturalDetail} town ${subjectWithoutArticle}, ${INK_STYLE_SUFFIX}`,
+      prompt: `a ${tierDesc.architecturalDetail} town district ${architecturalSubject}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
     };
   }
 
   // Default: town-first scale (small town structures, landmarks, lanes).
   return {
     kind: "drawing",
-    prompt: `a ${tierDesc.architecturalDetail} town ${subjectWithoutArticle}, ${INK_STYLE_SUFFIX}`,
+    prompt: `a ${tierDesc.architecturalDetail} town ${architecturalSubject}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
   };
 }

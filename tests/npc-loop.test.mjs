@@ -67,7 +67,8 @@ test("TOWN_NPC_PRESETS produce clean monochrome ink NPC prompts", () => {
       kind: "npc",
     });
     assert.equal(built.kind, "npc");
-    assert.ok(built.prompt.includes("dip pen black ink line art"));
+    assert.ok(built.prompt.includes("dip pen black ink"));
+    assert.equal(built.prompt.includes("medieval medieval"), false);
   }
 });
 

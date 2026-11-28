@@ -8,6 +8,7 @@ import {
   buildInkPrompt,
   formatStructureLabel,
   getTierDescriptor,
+  normalizeStructureSubject,
 } from "../src/inkStyle.ts";
 import {
   fitAspectInsideRect,
@@ -107,12 +108,43 @@ test("parseViewBoxDimensions handles valid and malformed viewBox values cleanly"
   assert.throws(() => sanitizeSvgMarkup("<div>not an svg</div>"));
 });
 
-test("buildInkPrompt enforces monochrome ink style, town-first scale, region expansion, and upgrade tiers", () => {
+test("buildInkPrompt enforces architecture-only no-people guardrails, bold ink style, town-first scale, region expansion, and upgrade tiers", () => {
   const townT1 = buildInkPrompt({ subject: "tavern", scale: "town", tier: 1 });
   assert.equal(townT1.kind, "drawing");
-  assert.ok(townT1.prompt.includes("town tavern"));
-  assert.ok(townT1.prompt.includes("dip pen black ink line art"));
+  assert.ok(townT1.prompt.includes("tavern inn building exterior"));
+  assert.ok(townT1.prompt.includes("strictly no people"));
+  assert.ok(townT1.prompt.includes("no sitting workers"));
+  assert.ok(townT1.prompt.includes("bold hand-inked dip pen black ink"));
+  assert.ok(townT1.prompt.includes("no faint pencil lines"));
   assert.ok(townT1.prompt.includes("no grey shading"));
+
+  // Occupation/workshop words like blacksmith, bakery, market frame physical buildings only
+  const blacksmith = buildInkPrompt({ subject: "blacksmith", scale: "town", tier: 1 });
+  assert.equal(blacksmith.kind, "drawing");
+  assert.ok(blacksmith.prompt.includes("blacksmith forge workshop building exterior"));
+  assert.ok(blacksmith.prompt.includes("chimney"));
+  assert.ok(blacksmith.prompt.includes("pitched roof"));
+  assert.ok(blacksmith.prompt.includes("no portraits"));
+
+  const bakery = buildInkPrompt({ subject: "bakery", scale: "town", tier: 1 });
+  assert.ok(bakery.prompt.includes("bakery shop building exterior"));
+
+  const market = buildInkPrompt({ subject: "market", scale: "town", tier: 1 });
+  assert.ok(market.prompt.includes("empty market stall structure exterior"));
+
+  assert.ok(normalizeStructureSubject("carpenter").includes("workshop building exterior"));
+  assert.ok(normalizeStructureSubject("stone well").includes("architectural landmark structure"));
+
+  // NPCs remain characters (no architectural no-people clause) and avoid duplicate "medieval"
+  const npc = buildInkPrompt({
+    subject: "medieval tavern keeper wiping a wooden mug",
+    scale: "town",
+    kind: "npc",
+  });
+  assert.equal(npc.kind, "npc");
+  assert.equal(npc.prompt.includes("medieval medieval"), false);
+  assert.equal(npc.prompt.includes("no people"), false);
+  assert.ok(npc.prompt.includes("bold hand-inked dip pen black ink"));
 
   const townT3 = buildInkPrompt({ subject: "tavern", scale: "town", tier: 3 });
   assert.notEqual(townT3.prompt, townT1.prompt);
@@ -240,9 +272,31 @@ test("buildHandInkedFramePaths generates irregular curved dashes with corner ove
   const swVal = Number.parseFloat(swMatch[1]);
   assert.ok(swVal >= 11 && swVal <= 28);
 
-  // Normal map/structure mode also avoids solid black paint blobs, using airy crosshatching instead
+  // Normal map/structure mode uses bold size-aware dip-pen outlines, airy crosshatching (no solid blobs),
+  // and subtle corner-overshoot nib flicks on prominent architectural corners.
   const mapObjSvg = sanitizeSvgMarkup(raw, { monochromeInk: true });
   const mapBody = mapObjSvg.svg.replace(/<defs\b[\s\S]*?<\/defs>/i, "");
   assert.ok(mapBody.includes('fill="url(#ink-crosshatch)"'));
   assert.equal(mapBody.includes('fill="#170d06"'), false);
+
+  const buildingRaw =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="688" viewBox="0 0 1024 688">' +
+    '<path d="M180 260 L540 260 L540 540 L180 540 Z" fill="#cba979" stroke="none"/>' +
+    '<path d="M320 340 L340 340 L340 360 L320 360 Z" fill="#cba979" stroke="none"/>' +
+    "</svg>";
+  const inkedBuilding = sanitizeSvgMarkup(buildingRaw, { monochromeInk: true });
+  const buildingBody = inkedBuilding.svg.replace(/<defs\b[\s\S]*?<\/defs>/i, "");
+  // Architectural walls stay open unshaded parchment with bold dip-pen contours
+  assert.ok(buildingBody.includes('fill="none"'));
+  assert.ok(buildingBody.includes('data-cartographer-corner-flicks="true"'));
+  const widths = Array.from(buildingBody.matchAll(/stroke-width="([0-9.]+)"/g)).map((m) =>
+    Number.parseFloat(m[1]),
+  );
+  // First path is the large wall (~360px span -> bold ink >= 6.5), second is tiny window pane (tapered smaller for open gaps)
+  assert.ok(widths.length >= 2);
+  assert.ok(widths[0] >= 6.5, `expected bold architectural wall stroke >= 6.5, got ${widths[0]}`);
+  assert.ok(widths[1] < widths[0], `expected tiny detail stroke (${widths[1]}) < major wall (${widths[0]})`);
+  // iconMode stays unaffected and does not inject architectural corner flicks
+  const iconNoFlicks = sanitizeSvgMarkup(buildingRaw, { monochromeInk: true, iconMode: true });
+  assert.equal(iconNoFlicks.svg.includes('data-cartographer-corner-flicks="true"'), false);
 });

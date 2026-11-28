@@ -249,20 +249,25 @@ export function toMonochromeInkColor(raw: string): string {
 function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1, iconMode = false): string {
   const unit = Math.max(0.25, maxDim / 1000);
   const s = Math.max(0.5, Math.min(12, strokeScale));
-  // Generous, airy spacing between curved pen strokes so hatching reads as distinct hand-drawn lines
-  // with clear parchment breathing room instead of turning into a muddy grey wash.
-  const spacingBoost = iconMode ? 2.6 : 1.55;
+  // Generous, airy spacing between curved pen strokes so hatching reads as distinct bold hand-inked
+  // lines with clear parchment breathing room instead of turning into a muddy pencil/grey wash.
+  const spacingBoost = iconMode ? 2.6 : 2.05;
   const lightW = unit * 15 * spacingBoost;
   const medW = unit * 12 * spacingBoost;
   const crossW = unit * 11.5 * spacingBoost;
   const stippleW = unit * 17 * spacingBoost;
-  const hatchStroke = (unit * (iconMode ? 3.2 : 1.45) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
-  const fineHatchStroke = (unit * (iconMode ? 2.4 : 1.15) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
-  const crossStroke = (unit * (iconMode ? 3.6 : 1.65) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
-  const dotRadius = (unit * (iconMode ? 2.4 : 1.05) * (iconMode ? 1 : Math.min(s, 1.35))).toFixed(2);
+  const hatchStroke = (unit * (iconMode ? 3.2 : 2.55) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
+  const fineHatchStroke = (unit * (iconMode ? 2.4 : 2.05) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
+  const crossStroke = (unit * (iconMode ? 3.6 : 2.85) * (iconMode ? 1 : Math.min(s, 1.5))).toFixed(2);
+  const dotRadius = (unit * (iconMode ? 2.4 : 1.65) * (iconMode ? 1 : Math.min(s, 1.35))).toFixed(2);
+  const hatchOpacityLight = iconMode ? "0.58" : "0.74";
+  const hatchOpacityMed = iconMode ? "0.72" : "0.84";
+  const crossOpacityPrimary = iconMode ? "0.76" : "0.88";
+  const crossOpacitySecondary = iconMode ? "0.48" : "0.64";
+  const stippleOpacity = iconMode ? "0.48" : "0.66";
   // Lower-frequency, gentle displacement creates organic human wrist curves rather than fuzzy static.
-  const displaceScale = Math.max(0.18, Math.min(iconMode ? 4.2 : 2.8, unit * (iconMode ? 3.4 : 2.55))).toFixed(2);
-  const baseFreq = (0.023 / Math.max(0.35, Math.sqrt(unit))).toFixed(4);
+  const displaceScale = Math.max(0.18, Math.min(iconMode ? 4.2 : 3.6, unit * (iconMode ? 3.4 : 3.2))).toFixed(2);
+  const baseFreq = ((iconMode ? 0.023 : 0.019) / Math.max(0.35, Math.sqrt(unit))).toFixed(4);
 
   const lS = lightW.toFixed(2);
   const lMid = (lightW * 0.5).toFixed(2);
@@ -285,27 +290,283 @@ function buildDipPenDefsMarkup(maxDim: number, strokeScale = 1, iconMode = false
     `<feDisplacementMap in="SourceGraphic" in2="nibNoise" scale="${displaceScale}" xChannelSelector="R" yChannelSelector="G" />`,
     `</filter>`,
     `<pattern id="ink-hatch-light" width="${lS}" height="${lS}" patternUnits="userSpaceOnUse" patternTransform="rotate(37)">`,
-    `<path d="M 0 0 Q ${lArc} ${lMid} 0 ${lS}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="0.58" />`,
+    `<path d="M 0 0 Q ${lArc} ${lMid} 0 ${lS}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="${hatchOpacityLight}" />`,
     `</pattern>`,
     `<pattern id="ink-hatch-medium" width="${mS}" height="${mS}" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)">`,
-    `<path d="M 0 0 Q -${mArc} ${mMid} 0 ${mS}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="0.72" />`,
+    `<path d="M 0 0 Q -${mArc} ${mMid} 0 ${mS}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${hatchStroke}" stroke-linecap="round" stroke-opacity="${hatchOpacityMed}" />`,
     `</pattern>`,
     `<pattern id="ink-crosshatch" width="${cS}" height="${cS}" patternUnits="userSpaceOnUse" patternTransform="rotate(33)">`,
-    `<path d="M 0 0 Q ${cArc} ${cMid} 0 ${cS}" fill="none" stroke="${DEEP_IRON_GALL_INK}" stroke-width="${crossStroke}" stroke-linecap="round" stroke-opacity="0.76" />`,
-    `<path d="M 0 ${cMid} Q ${cMid} ${(crossW * 0.5 - unit * 0.8 * spacingBoost).toFixed(2)} ${cS} ${cMid}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.48" />`,
+    `<path d="M 0 0 Q ${cArc} ${cMid} 0 ${cS}" fill="none" stroke="${DEEP_IRON_GALL_INK}" stroke-width="${crossStroke}" stroke-linecap="round" stroke-opacity="${crossOpacityPrimary}" />`,
+    `<path d="M 0 ${cMid} Q ${cMid} ${(crossW * 0.5 - unit * 0.8 * spacingBoost).toFixed(2)} ${cS} ${cMid}" fill="none" stroke="${IRON_GALL_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="${crossOpacitySecondary}" />`,
     `</pattern>`,
     `<pattern id="ink-stipple" width="${stS}" height="${stS}" patternUnits="userSpaceOnUse">`,
-    `<circle cx="${(unit * 3.5 * spacingBoost).toFixed(2)}" cy="${(unit * 4.2 * spacingBoost).toFixed(2)}" r="${dotRadius}" fill="${WARM_SEPIA_INK}" fill-opacity="0.48" />`,
-    `<path d="M ${(unit * 9.8 * spacingBoost).toFixed(2)} ${(unit * 10.6 * spacingBoost).toFixed(2)} Q ${(unit * 10.7 * spacingBoost).toFixed(2)} ${(unit * 11.2 * spacingBoost).toFixed(2)} ${(unit * 11.4 * spacingBoost).toFixed(2)} ${(unit * 12.1 * spacingBoost).toFixed(2)}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="0.44" />`,
+    `<circle cx="${(unit * 3.5 * spacingBoost).toFixed(2)}" cy="${(unit * 4.2 * spacingBoost).toFixed(2)}" r="${dotRadius}" fill="${WARM_SEPIA_INK}" fill-opacity="${stippleOpacity}" />`,
+    `<path d="M ${(unit * 9.8 * spacingBoost).toFixed(2)} ${(unit * 10.6 * spacingBoost).toFixed(2)} Q ${(unit * 10.7 * spacingBoost).toFixed(2)} ${(unit * 11.2 * spacingBoost).toFixed(2)} ${(unit * 11.4 * spacingBoost).toFixed(2)} ${(unit * 12.1 * spacingBoost).toFixed(2)}" fill="none" stroke="${WARM_SEPIA_INK}" stroke-width="${fineHatchStroke}" stroke-linecap="round" stroke-opacity="${stippleOpacity}" />`,
     `</pattern>`,
     `</defs>`,
   ].join("");
 }
 
-function nibVariationMultiplier(index: number): number {
-  // Expressive deterministic calligraphic nib pressure curve (0.74x..1.36x).
-  const table = [1.06, 1.32, 0.78, 1.18, 0.74, 1.36, 0.9, 1.22] as const;
-  return table[index % table.length] ?? 1.0;
+function nibVariationMultiplier(index: number, iconMode = false): number {
+  if (iconMode) {
+    // Existing gentle calligraphic nib pressure curve for UI icons (0.74x..1.36x).
+    const iconTable = [1.06, 1.32, 0.78, 1.18, 0.74, 1.36, 0.9, 1.22] as const;
+    return iconTable[index % iconTable.length] ?? 1.0;
+  }
+  // Wider expressive dip-pen pressure contrast for structures/NPCs (0.68x..1.42x)
+  // so strokes alternate between bold ink downstrokes and crisp hairline upstrokes.
+  const artTable = [1.08, 1.38, 0.72, 1.24, 0.68, 1.42, 0.86, 1.28] as const;
+  return artTable[index % artTable.length] ?? 1.0;
+}
+
+function shapeStrokeSizeFactor(spanRatio: number | undefined): number {
+  if (spanRatio === undefined || !Number.isFinite(spanRatio) || spanRatio <= 0) {
+    return 1.0;
+  }
+  if (spanRatio >= 0.2) {
+    return 1.16;
+  }
+  if (spanRatio >= 0.07) {
+    return 0.98;
+  }
+  if (spanRatio >= 0.03) {
+    return 0.76;
+  }
+  return 0.58;
+}
+
+function estimatePathSpanRatio(d: string, maxDim: number): number | undefined {
+  if (!d || maxDim <= 0) {
+    return undefined;
+  }
+  const nums = d.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || nums.length < 4) {
+    return undefined;
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  const boundMin = -maxDim * 0.2;
+  const boundMax = maxDim * 1.2;
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    const x = Number.parseFloat(nums[i]!);
+    const y = Number.parseFloat(nums[i + 1]!);
+    if (
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      x >= boundMin &&
+      x <= boundMax &&
+      y >= boundMin &&
+      y <= boundMax
+    ) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+    return undefined;
+  }
+  const span = Math.max(maxX - minX, maxY - minY);
+  return span > 0 ? span / maxDim : undefined;
+}
+
+function estimateElementSpanRatio(el: Element, maxDim: number): number | undefined {
+  const tag = el.localName.toLowerCase();
+  if (tag === "path") {
+    return estimatePathSpanRatio(el.getAttribute("d") ?? "", maxDim);
+  }
+  if (tag === "rect") {
+    const w = parsePositiveDimension(el.getAttribute("width")) ?? 0;
+    const h = parsePositiveDimension(el.getAttribute("height")) ?? 0;
+    const span = Math.max(w, h);
+    return span > 0 ? span / maxDim : undefined;
+  }
+  if (tag === "circle") {
+    const r = parsePositiveDimension(el.getAttribute("r")) ?? 0;
+    return r > 0 ? (r * 2) / maxDim : undefined;
+  }
+  if (tag === "ellipse") {
+    const rx = parsePositiveDimension(el.getAttribute("rx")) ?? 0;
+    const ry = parsePositiveDimension(el.getAttribute("ry")) ?? 0;
+    const span = Math.max(rx, ry) * 2;
+    return span > 0 ? span / maxDim : undefined;
+  }
+  if (tag === "polygon" || tag === "polyline") {
+    return estimatePathSpanRatio(el.getAttribute("points") ?? "", maxDim);
+  }
+  return undefined;
+}
+
+function estimateAttrsSpanRatio(tag: string, attrs: string, maxDim: number): number | undefined {
+  if (tag === "path") {
+    const dMatch = /\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    return estimatePathSpanRatio(dMatch?.[1] ?? dMatch?.[2] ?? "", maxDim);
+  }
+  if (tag === "rect") {
+    const w = parsePositiveDimension(/\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)?.[1] ?? null) ?? 0;
+    const h = parsePositiveDimension(/\bheight\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)?.[1] ?? null) ?? 0;
+    const span = Math.max(w, h);
+    return span > 0 ? span / maxDim : undefined;
+  }
+  if (tag === "circle") {
+    const r = parsePositiveDimension(/\br\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)?.[1] ?? null) ?? 0;
+    return r > 0 ? (r * 2) / maxDim : undefined;
+  }
+  if (tag === "polygon" || tag === "polyline") {
+    const ptsMatch = /\bpoints\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    return estimatePathSpanRatio(ptsMatch?.[1] ?? ptsMatch?.[2] ?? "", maxDim);
+  }
+  return undefined;
+}
+
+interface CornerOvershootFlick {
+  d: string;
+  width: string;
+  color: string;
+}
+
+/**
+ * Finds prominent straight-edge architectural corners inside an SVG `<path d="...">`
+ * (walls, roof eaves, beams, frames) and generates subtle curved dip-pen overshoot flicks
+ * so vector buildings look genuinely hand-inked rather than computer-closed polygons.
+ */
+function buildPathCornerOvershoots(
+  d: string,
+  maxDim: number,
+  seedOffset: number,
+  maxFlicks: number,
+  strokeScale = 1,
+): CornerOvershootFlick[] {
+  if (!d || maxFlicks <= 0 || maxDim <= 0) {
+    return [];
+  }
+  const minEdgeLen = maxDim * 0.045;
+  const tokenRegex = /([MmLlHhVvCcSsQqTtAaZz])|(-?\d+(?:\.\d+)?)/g;
+  let cmd = "";
+  let curX = 0;
+  let curY = 0;
+  let run: Array<{ x: number; y: number }> = [];
+  const runs: Array<Array<{ x: number; y: number }>> = [];
+  const numBuf: number[] = [];
+
+  const flushRun = (): void => {
+    if (run.length >= 3) {
+      runs.push(run);
+    }
+    run = [];
+  };
+
+  const commitCommand = (): void => {
+    if (!cmd) return;
+    if (cmd === "M" || cmd === "L") {
+      if (cmd === "M") {
+        flushRun();
+      }
+      for (let i = 0; i + 1 < numBuf.length; i += 2) {
+        curX = numBuf[i]!;
+        curY = numBuf[i + 1]!;
+        run.push({ x: curX, y: curY });
+      }
+    } else if (cmd === "H") {
+      for (const xVal of numBuf) {
+        curX = xVal;
+        run.push({ x: curX, y: curY });
+      }
+    } else if (cmd === "V") {
+      for (const yVal of numBuf) {
+        curY = yVal;
+        run.push({ x: curX, y: curY });
+      }
+    } else {
+      // Curves or relative commands break straight architectural runs.
+      flushRun();
+      if (cmd === "C" && numBuf.length >= 6) {
+        curX = numBuf[numBuf.length - 2]!;
+        curY = numBuf[numBuf.length - 1]!;
+      } else if ((cmd === "Q" || cmd === "S") && numBuf.length >= 4) {
+        curX = numBuf[numBuf.length - 2]!;
+        curY = numBuf[numBuf.length - 1]!;
+      }
+    }
+    numBuf.length = 0;
+  };
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(d)) !== null) {
+    if (match[1]) {
+      commitCommand();
+      cmd = match[1];
+    } else if (match[2]) {
+      numBuf.push(Number.parseFloat(match[2]));
+    }
+  }
+  commitCommand();
+  flushRun();
+
+  const unit = Math.max(0.25, maxDim / 1000);
+  const s = Math.max(0.5, Math.min(4, strokeScale));
+  const flicks: CornerOvershootFlick[] = [];
+  let candidateIdx = seedOffset;
+
+  for (const pts of runs) {
+    for (let i = 1; i + 1 < pts.length && flicks.length < maxFlicks; i += 1) {
+      const a = pts[i - 1]!;
+      const b = pts[i]!;
+      const c = pts[i + 1]!;
+      const v1x = b.x - a.x;
+      const v1y = b.y - a.y;
+      const v2x = c.x - b.x;
+      const v2y = c.y - b.y;
+      const len1 = Math.hypot(v1x, v1y);
+      const len2 = Math.hypot(v2x, v2y);
+      if (len1 < minEdgeLen || len2 < minEdgeLen) {
+        continue;
+      }
+      const u1x = v1x / len1;
+      const u1y = v1y / len1;
+      const u2x = v2x / len2;
+      const u2y = v2y / len2;
+      const dot = u1x * u2x + u1y * u2y;
+      // Only add overshoots at crisp ~50°–130° corners, skipping near-collinear bends.
+      if (Math.abs(dot) > 0.65) {
+        continue;
+      }
+
+      candidateIdx += 1;
+      // Deterministically skip some corners so overshoots feel hand-sketched rather than stamped everywhere.
+      if (candidateIdx % 2 === 0 && flicks.length > 0) {
+        continue;
+      }
+
+      const useIncoming = candidateIdx % 3 !== 0;
+      const dirX = useIncoming ? u1x : -u2x;
+      const dirY = useIncoming ? u1y : -u2y;
+      const edgeLen = useIncoming ? len1 : len2;
+      const overshoot = Math.min(maxDim * 0.0115, Math.max(maxDim * 0.0065, edgeLen * 0.055));
+      const leadIn = Math.min(overshoot * 0.45, edgeLen * 0.03);
+      const startX = b.x - dirX * leadIn;
+      const startY = b.y - dirY * leadIn;
+      const endX = b.x + dirX * overshoot;
+      const endY = b.y + dirY * overshoot;
+      const perpSign = candidateIdx % 2 === 0 ? 1 : -1;
+      const bow = overshoot * 0.14 * perpSign;
+      const ctrlX = (startX + endX) * 0.5 - dirY * bow;
+      const ctrlY = (startY + endY) * 0.5 + dirX * bow;
+
+      const f = (n: number): string => n.toFixed(2);
+      const width = (unit * (4.4 + (candidateIdx % 3) * 0.85) * s).toFixed(2);
+      flicks.push({
+        d: `M ${f(startX)} ${f(startY)} Q ${f(ctrlX)} ${f(ctrlY)} ${f(endX)} ${f(endY)}`,
+        width,
+        color: candidateIdx % 3 === 0 ? IRON_GALL_INK : DEEP_IRON_GALL_INK,
+      });
+    }
+  }
+
+  return flicks;
 }
 
 function dipPenFillForTone(tone: DipPenTone, iconMode = false): string {
@@ -336,10 +597,11 @@ function dipPenStrokeForTone(
   index: number,
   strokeScale = 1,
   iconMode = false,
+  spanRatio?: number,
 ): { color: string; width: string } {
   const unit = Math.max(0.22, maxDim / 1000);
   const s = Math.max(0.5, Math.min(12, strokeScale));
-  const vary = nibVariationMultiplier(index);
+  const vary = nibVariationMultiplier(index, iconMode);
   if (iconMode) {
     // Crisp, medium-bold open-core dip-pen strokes (~1.2%-2.0% of viewBox) so 36-44px icons
     // stay bold and immediately readable while keeping clean gaps between adjacent lines.
@@ -359,20 +621,25 @@ function dipPenStrokeForTone(
         return { color: DEEP_IRON_GALL_INK, width: (iconUnit * 13.5 * vary).toFixed(2) };
     }
   }
-  // Expressive varied-weight hand-drawn ink outlines for map structures, landmarks, and NPCs.
+  // Bold, expressive dip-pen ink outlines for map structures, landmarks, and NPCs:
+  // calibrated so 1024px F13 artwork scaled into ~200-350px parchment regions reads as
+  // confident hand-drawn iron-gall ink (not faint hairline pencil), while tiny details
+  // scale down via sizeFactor to preserve crisp open gaps.
+  const sizeFactor = shapeStrokeSizeFactor(spanRatio);
+  const k = unit * vary * sizeFactor * s;
   switch (tone) {
     case "paper":
-      return { color: WARM_SEPIA_INK, width: (unit * 2.1 * vary * s).toFixed(2) };
+      return { color: WARM_SEPIA_INK, width: (k * 3.8).toFixed(2) };
     case "open":
-      return { color: IRON_GALL_INK, width: (unit * 3.4 * vary * s).toFixed(2) };
+      return { color: IRON_GALL_INK, width: (k * 6.4).toFixed(2) };
     case "hatch_light":
-      return { color: IRON_GALL_INK, width: (unit * 3.9 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (k * 7.2).toFixed(2) };
     case "hatch_medium":
-      return { color: DEEP_IRON_GALL_INK, width: (unit * 4.35 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (k * 7.9).toFixed(2) };
     case "crosshatch":
-      return { color: DEEP_IRON_GALL_INK, width: (unit * 4.8 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (k * 8.5).toFixed(2) };
     case "solid_ink":
-      return { color: DEEP_IRON_GALL_INK, width: (unit * 4.5 * vary * s).toFixed(2) };
+      return { color: DEEP_IRON_GALL_INK, width: (k * 8.2).toFixed(2) };
   }
 }
 
@@ -640,6 +907,9 @@ function sanitizeSvgMarkupStringFallback(
 
   const alreadyInked = /data-cartographer-ink-defs\s*=\s*["']true["']/i.test(cleaned);
 
+  const cornerFlicks: CornerOvershootFlick[] = [];
+  const MAX_TOTAL_CORNER_FLICKS = 16;
+
   if (monochromeInk && !alreadyInked) {
     let shapeIdx = 0;
     cleaned = cleaned.replace(
@@ -705,6 +975,32 @@ function sanitizeSvgMarkupStringFallback(
           }
         }
 
+        const spanRatio = iconMode
+          ? undefined
+          : estimateAttrsSpanRatio(lowerTag, attrs, maxDim);
+
+        if (
+          !iconMode &&
+          lowerTag === "path" &&
+          tone !== "paper" &&
+          (spanRatio === undefined || spanRatio >= 0.08) &&
+          cornerFlicks.length < MAX_TOTAL_CORNER_FLICKS
+        ) {
+          const dMatch = /\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+          const dVal = dMatch?.[1] ?? dMatch?.[2] ?? "";
+          const remaining = MAX_TOTAL_CORNER_FLICKS - cornerFlicks.length;
+          const added = buildPathCornerOvershoots(
+            dVal,
+            maxDim,
+            shapeIdx,
+            Math.min(2, remaining),
+            strokeScale,
+          );
+          if (added.length > 0) {
+            cornerFlicks.push(...added);
+          }
+        }
+
         if (tone) {
           const dipFill = dipPenFillForTone(tone, iconMode);
           nextAttrs = nextAttrs.replace(
@@ -714,7 +1010,14 @@ function sanitizeSvgMarkupStringFallback(
           const hasVisibleStroke =
             rawStroke.trim().length > 0 && rawStroke.trim().toLowerCase() !== "none";
           if (!hasVisibleStroke) {
-            const strokeSpec = dipPenStrokeForTone(tone, maxDim, shapeIdx++, strokeScale, iconMode);
+            const strokeSpec = dipPenStrokeForTone(
+              tone,
+              maxDim,
+              shapeIdx++,
+              strokeScale,
+              iconMode,
+              spanRatio,
+            );
             nextAttrs = nextAttrs.replace(/\s*\bstroke\s*=\s*(?:"[^"]*"|'[^']*')/gi, "");
             nextAttrs = nextAttrs.replace(
               /\s*\bstroke-width\s*=\s*(?:"[^"]*"|'[^']*')/gi,
@@ -743,9 +1046,17 @@ function sanitizeSvgMarkupStringFallback(
           const rh = parsePositiveDimension(/\bheight\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1] ?? null);
           if (rw !== undefined && rh !== undefined && rw >= maxDim * 0.018 && rh >= maxDim * 0.018) {
             const dipFill = dipPenFillForTone(tone, iconMode);
+            const rectSpanRatio = Math.max(rw, rh) / maxDim;
             const strokePaths = buildOvershootRectStrokePaths(rx, ry, rw, rh, maxDim)
               .map((d, edgeIdx) => {
-                const edgeStroke = dipPenStrokeForTone(tone, maxDim, shapeIdx + edgeIdx, strokeScale, iconMode);
+                const edgeStroke = dipPenStrokeForTone(
+                  tone,
+                  maxDim,
+                  shapeIdx + edgeIdx,
+                  strokeScale,
+                  iconMode,
+                  rectSpanRatio,
+                );
                 return `<path d="${d}" fill="none" stroke="${edgeStroke.color}" stroke-width="${edgeStroke.width}" stroke-linecap="round" stroke-linejoin="round" />`;
               })
               .join("");
@@ -790,11 +1101,20 @@ function sanitizeSvgMarkupStringFallback(
 
   if (monochromeInk && !alreadyInked) {
     const defsMarkup = buildDipPenDefsMarkup(maxDim, strokeScale, iconMode);
+    const flicksMarkup =
+      cornerFlicks.length > 0
+        ? `<g data-cartographer-corner-flicks="true">${cornerFlicks
+            .map(
+              (f) =>
+                `<path d="${f.d}" fill="none" stroke="${f.color}" stroke-width="${f.width}" stroke-linecap="round" stroke-opacity="0.88" />`,
+            )
+            .join("")}</g>`
+        : "";
     cleaned = cleaned.replace(
       /^<svg\b[^>]*>/i,
       (openTag) => `${openTag}${defsMarkup}<g filter="url(#cartographer-dip-pen)">`,
     );
-    cleaned = cleaned.replace(/<\/svg>\s*$/i, "</g></svg>");
+    cleaned = cleaned.replace(/<\/svg>\s*$/i, `${flicksMarkup}</g></svg>`);
   }
 
   let finalWidth = intrinsicWidth;
@@ -888,6 +1208,8 @@ function sanitizeAndInkElementTree(
     tone: DipPenTone;
     baseIndex: number;
   }> = [];
+  const cornerFlicks: CornerOvershootFlick[] = [];
+  const MAX_TOTAL_CORNER_FLICKS = 16;
 
   while (stack.length > 0) {
     const frame = stack.pop();
@@ -973,6 +1295,27 @@ function sanitizeAndInkElementTree(
           const strokedAlready = hasExplicitVisibleStroke(el, inheritedStroke);
           const rawFillIsGradient = /url\s*\(/i.test(effectiveFill);
           const tone = !rawFillIsGradient ? classifyDipPenTone(effectiveFill) : undefined;
+          const spanRatio = iconMode ? undefined : estimateElementSpanRatio(el, maxDim);
+
+          if (
+            !iconMode &&
+            tag === "path" &&
+            tone !== "paper" &&
+            (spanRatio === undefined || spanRatio >= 0.08) &&
+            cornerFlicks.length < MAX_TOTAL_CORNER_FLICKS
+          ) {
+            const remaining = MAX_TOTAL_CORNER_FLICKS - cornerFlicks.length;
+            const added = buildPathCornerOvershoots(
+              el.getAttribute("d") ?? "",
+              maxDim,
+              shapeIndex,
+              Math.min(2, remaining),
+              strokeScale,
+            );
+            if (added.length > 0) {
+              cornerFlicks.push(...added);
+            }
+          }
 
           if (strokedAlready) {
             // Preserve crisp linework (such as F13 cartographic maps) in rich iron-gall ink,
@@ -980,11 +1323,11 @@ function sanitizeAndInkElementTree(
             el.setAttribute("stroke", IRON_GALL_INK);
             el.setAttribute("stroke-linecap", "round");
             el.setAttribute("stroke-linejoin", "round");
-            if (strokeScale !== 1) {
-              const currentW = Number.parseFloat(el.getAttribute("stroke-width") ?? "");
-              if (Number.isFinite(currentW) && currentW > 0) {
-                el.setAttribute("stroke-width", (currentW * strokeScale).toFixed(2));
-              }
+            const currentW = Number.parseFloat(el.getAttribute("stroke-width") ?? "");
+            if (Number.isFinite(currentW) && currentW > 0) {
+              const scaled = currentW * strokeScale;
+              const minReadable = iconMode ? 0 : Math.max(0.25, maxDim / 1000) * 3.0 * strokeScale;
+              el.setAttribute("stroke-width", Math.max(scaled, minReadable).toFixed(2));
             }
             if (tone === "paper" || tone === "open") {
               el.setAttribute("fill", "none");
@@ -994,13 +1337,22 @@ function sanitizeAndInkElementTree(
               el.setAttribute("fill", "url(#ink-hatch-light)");
             } else if (tone === "crosshatch") {
               el.setAttribute("fill", "url(#ink-hatch-medium)");
+            } else if (tone === "solid_ink") {
+              el.setAttribute("fill", "url(#ink-crosshatch)");
             } else if (rawFillIsGradient) {
               el.setAttribute("fill", "none");
             }
           } else if (tone) {
             // Convert solid computer-painted filled shapes into open-core or pen-hatched
-            // calligraphic dip-pen outlines with organic nib pressure variation.
-            const strokeSpec = dipPenStrokeForTone(tone, maxDim, shapeIndex++, strokeScale, iconMode);
+            // calligraphic dip-pen outlines with bold size-aware nib pressure variation.
+            const strokeSpec = dipPenStrokeForTone(
+              tone,
+              maxDim,
+              shapeIndex++,
+              strokeScale,
+              iconMode,
+              spanRatio,
+            );
             el.setAttribute("fill", dipPenFillForTone(tone, iconMode));
             el.setAttribute("stroke", strokeSpec.color);
             el.setAttribute("stroke-width", strokeSpec.width);
@@ -1027,7 +1379,14 @@ function sanitizeAndInkElementTree(
               }
             }
           } else if (rawFillIsGradient) {
-            const strokeSpec = dipPenStrokeForTone("open", maxDim, shapeIndex++, strokeScale, iconMode);
+            const strokeSpec = dipPenStrokeForTone(
+              "open",
+              maxDim,
+              shapeIndex++,
+              strokeScale,
+              iconMode,
+              spanRatio,
+            );
             el.setAttribute("fill", "none");
             el.setAttribute("stroke", strokeSpec.color);
             el.setAttribute("stroke-width", strokeSpec.width);
@@ -1080,6 +1439,7 @@ function sanitizeAndInkElementTree(
         group.appendChild(fillRect);
       }
       const paths = buildOvershootRectStrokePaths(item.x, item.y, item.w, item.h, maxDim);
+      const rectSpanRatio = Math.max(item.w, item.h) / maxDim;
       paths.forEach((d, edgeIdx) => {
         const edgeStroke = dipPenStrokeForTone(
           item.tone,
@@ -1087,6 +1447,7 @@ function sanitizeAndInkElementTree(
           item.baseIndex + edgeIdx,
           strokeScale,
           iconMode,
+          rectSpanRatio,
         );
         const pathEl = doc.createElementNS(svgNs, "path");
         pathEl.setAttribute("d", d);
@@ -1131,6 +1492,22 @@ function sanitizeAndInkElementTree(
         continue;
       }
       inkGroup.appendChild(child);
+      movedAny = true;
+    }
+    if (cornerFlicks.length > 0) {
+      const flickGroup = doc.createElementNS(svgNs, "g");
+      flickGroup.setAttribute("data-cartographer-corner-flicks", "true");
+      for (const flick of cornerFlicks) {
+        const pathEl = doc.createElementNS(svgNs, "path");
+        pathEl.setAttribute("d", flick.d);
+        pathEl.setAttribute("fill", "none");
+        pathEl.setAttribute("stroke", flick.color);
+        pathEl.setAttribute("stroke-width", flick.width);
+        pathEl.setAttribute("stroke-linecap", "round");
+        pathEl.setAttribute("stroke-opacity", "0.88");
+        flickGroup.appendChild(pathEl);
+      }
+      inkGroup.appendChild(flickGroup);
       movedAny = true;
     }
     if (movedAny) {
