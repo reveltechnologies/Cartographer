@@ -47,6 +47,10 @@ export interface NpcAdvanceResult {
   stepChanged: boolean;
   statusChanged: boolean;
   reactionChanged: boolean;
+  completedStep?: {
+    step: NpcLoopStep;
+    matchedLandmarkId: string | undefined;
+  };
 }
 
 const STOP_WORDS = new Set([
@@ -520,7 +524,14 @@ export function advanceNpcRuntime(
 
   // Acting phase
   runtime.stepElapsedMs += safeDt;
+  let completedStep:
+    | { step: NpcLoopStep; matchedLandmarkId: string | undefined }
+    | undefined;
   if (runtime.stepElapsedMs >= runtime.stepDurationMs) {
+    completedStep = {
+      step: getCurrentNpcStep(runtime),
+      matchedLandmarkId: runtime.matchedLandmarkId,
+    };
     const prevStatus = runtime.status;
     stepNpcToNext(runtime, runtime.targetX, runtime.targetY, landmarks);
     stepChanged = true;
@@ -533,5 +544,6 @@ export function advanceNpcRuntime(
     stepChanged,
     statusChanged,
     reactionChanged,
+    ...(completedStep !== undefined ? { completedStep } : {}),
   };
 }

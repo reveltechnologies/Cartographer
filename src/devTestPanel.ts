@@ -219,6 +219,35 @@ export function setupDevTestPanel({
   statusBar.className = "dev-status-bar";
   statusBar.textContent = "Checking API status...";
 
+  // --- Progression & Dev Sandbox Override Section ---
+  const sandboxSection = document.createElement("section");
+  sandboxSection.className = "dev-section";
+
+  const sandboxRow = document.createElement("div");
+  sandboxRow.className = "dev-flags-row";
+
+  const sandboxCheck = document.createElement("input");
+  sandboxCheck.type = "checkbox";
+  sandboxCheck.id = "dev-sandbox-toggle";
+  const sandboxLabel = document.createElement("label");
+  sandboxLabel.className = "dev-checkbox";
+  sandboxLabel.append(
+    sandboxCheck,
+    document.createTextNode("Sandbox (free build & all scales)"),
+  );
+
+  const grantFundsBtn = document.createElement("button");
+  grantFundsBtn.type = "button";
+  grantFundsBtn.className = "dev-mini-btn";
+  grantFundsBtn.textContent = "+100 Resources";
+
+  sandboxRow.append(sandboxLabel, grantFundsBtn);
+
+  const progressionMeta = document.createElement("div");
+  progressionMeta.className = "dev-meta";
+
+  sandboxSection.append(sandboxRow, progressionMeta);
+
   // --- F13 Espresso Section ---
   const espressoSection = document.createElement("section");
   espressoSection.className = "dev-section";
@@ -423,7 +452,14 @@ export function setupDevTestPanel({
     geminiOutput,
   );
 
-  panel.append(header, statusBar, espressoSection, placedSection, geminiSection);
+  panel.append(
+    header,
+    statusBar,
+    sandboxSection,
+    espressoSection,
+    placedSection,
+    geminiSection,
+  );
   stage.append(triggerBtn, panel);
 
   let latestDrawResult: EspressoDrawResult | undefined;
@@ -479,6 +515,18 @@ export function setupDevTestPanel({
   };
 
   const unsubscribeParchment = parchmentLayer.subscribe(renderPlacedList);
+  const unsubscribeProgression = parchmentLayer.subscribeProgression((snap) => {
+    sandboxCheck.checked = snap.sandboxMode;
+    progressionMeta.textContent = `Ink ${snap.resources.ink} · Coins ${snap.resources.coins} · Supplies ${snap.resources.supplies} · Renown ${snap.renown} · Unlocked: ${snap.unlockedScales.join(", ")}`;
+  });
+
+  sandboxCheck.addEventListener("change", () => {
+    parchmentLayer.setSandboxMode(sandboxCheck.checked);
+  });
+
+  grantFundsBtn.addEventListener("click", () => {
+    parchmentLayer.grantDevResources({ ink: 100, coins: 100, supplies: 100 });
+  });
 
   const refreshStatus = async (): Promise<void> => {
     const res = await getApiStatus();
@@ -684,6 +732,7 @@ export function setupDevTestPanel({
                 instruction: npcInstructionInput.value,
                 compiledLoop: compiled,
                 autoPlayLoop: true,
+                bypassEconomy: true,
               });
               void refreshStatus();
             },
@@ -756,6 +805,7 @@ export function setupDevTestPanel({
 
   return () => {
     unsubscribeParchment();
+    unsubscribeProgression();
     window.removeEventListener("keydown", onKeyDown);
     triggerBtn.remove();
     panel.remove();

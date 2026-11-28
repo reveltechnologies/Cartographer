@@ -325,6 +325,67 @@ body {
   font-weight: 700;
 }
 
+.parchment-scale-btn[data-locked="true"] {
+  opacity: 0.64;
+}
+
+.parchment-scale-btn[data-unlockable="true"] {
+  opacity: 1;
+  background: rgba(164, 114, 38, 0.22);
+  border-color: rgba(132, 82, 24, 0.56);
+  color: #3d2108;
+  font-weight: 700;
+}
+
+/* Compact Town Ledger Bar */
+.parchment-ledger {
+  pointer-events: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(74, 49, 24, 0.24);
+  background: rgba(242, 231, 206, 0.66);
+  color: #33200f;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 11px;
+  line-height: 1.25;
+  box-shadow:
+    0 1px 4px rgba(45, 28, 12, 0.12),
+    inset 0 1px 0 rgba(255, 249, 236, 0.35);
+  backdrop-filter: blur(2px);
+}
+
+.parchment-ledger-stat {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.parchment-ledger-cap {
+  font-weight: 500;
+  color: #5b3d1f;
+  padding-left: 6px;
+  border-left: 1px solid rgba(74, 49, 24, 0.22);
+}
+
+.parchment-ledger-sandbox {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(43, 74, 31, 0.36);
+  background: rgba(226, 242, 214, 0.8);
+  color: #244519;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.parchment-ledger-sandbox[hidden] {
+  display: none;
+}
+
 .parchment-status-banner {
   max-width: min(420px, calc(100vw - 120px));
   padding: 4px 9px;
@@ -414,6 +475,46 @@ body {
 
 .parchment-npc-badge[data-status="paused"] {
   opacity: 0.72;
+}
+
+.parchment-reward-popups {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+@keyframes parchment-reward-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -18px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -26px);
+  }
+}
+
+.parchment-reward-popup {
+  position: absolute;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(74, 49, 24, 0.36);
+  background: rgba(248, 240, 218, 0.94);
+  color: #2f4d1d;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(36, 20, 8, 0.14);
+  animation: parchment-reward-float 1.45s ease-out forwards;
 }
 
 .parchment-region-marquee {

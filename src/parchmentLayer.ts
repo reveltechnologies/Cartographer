@@ -30,6 +30,30 @@ import {
   type ParchmentLandmark,
 } from "./npcLoopEngine";
 import {
+  checkPlacementCapacity,
+  checkUpgradeEligibility,
+  computeNpcStepReward,
+  computePlacementReward,
+  computeUpgradeReward,
+  createInitialProgressionState,
+  evaluateScaleUnlock,
+  formatCostShort,
+  formatRewardShort,
+  getActiveLimits,
+  getDrawCost,
+  grantResources,
+  isScaleUnlocked,
+  NPC_SPAWN_COST,
+  REDRAW_COST,
+  refundResources,
+  SCALE_RULES,
+  spendResources,
+  unlockMapScale,
+  type ProgressionState,
+  type ResourceBundle,
+  type SettlementCounts,
+} from "./progressionEngine";
+import {
   fitAspectInsideRect,
   validateRegionFit,
   type ExistingPlacedBox,
@@ -93,6 +117,22 @@ export type ParchmentNpcLoopCompiler = (
   request: CompileNpcLoopRequest,
 ) => Promise<ApiResult<CompileNpcLoopResult>>;
 
+export interface ProgressionSnapshot {
+  resources: ResourceBundle;
+  unlockedScales: ReadonlyArray<MapScale>;
+  activeScale: MapScale;
+  highestScale: MapScale;
+  maxTier: number;
+  maxStructures: number;
+  maxNpcs: number;
+  counts: SettlementCounts;
+  renown: number;
+  stepsCompleted: number;
+  sandboxMode: boolean;
+}
+
+export type ProgressionChangeListener = (snapshot: ProgressionSnapshot) => void;
+
 export interface SpawnNpcInput {
   name: string;
   npcRole: string;
@@ -100,6 +140,7 @@ export interface SpawnNpcInput {
   instruction?: string;
   compiledLoop?: CompiledNpcLoop;
   autoPlayLoop?: boolean;
+  bypassEconomy?: boolean;
 }
 
 interface ParchmentItemState {
@@ -162,6 +203,11 @@ export interface ParchmentLayerController {
   triggerReactionForNpc(id: string, reactionIndex: number): void;
   setAllLoopsPlaying(playing: boolean): void;
   getMapContext(): string | undefined;
+  getProgression(): ProgressionSnapshot;
+  setSandboxMode(enabled: boolean): void;
+  grantDevResources(delta?: Partial<ResourceBundle>): void;
+  unlockScale(scale: MapScale): boolean;
+  subscribeProgression(listener: ProgressionChangeListener): () => void;
   selectItem(id: string | null): void;
   getSelectedId(): string | null;
   getItems(): ReadonlyArray<ParchmentItemSnapshot>;
@@ -422,7 +468,10 @@ export function createParchmentLayer({
   const npcBadgesLayer = document.createElement("div");
   npcBadgesLayer.className = "parchment-npc-badges";
 
-  // --- Top-left Scale, NPC Spawn & Loop Control HUD (leaves top-right fullscreen untouched) ---
+  const rewardPopupsLayer = document.createElement("div");
+  rewardPopupsLayer.className = "parchment-reward-popups";
+
+  // --- Top-left Scale, Ledger, NPC Spawn & Loop Control HUD (leaves top-right fullscreen untouched) ---
   const scaleHud = document.createElement("div");
   scaleHud.className = "parchment-scale-hud";
 
@@ -473,6 +522,33 @@ export function createParchmentLayer({
 
   globalLoopGroup.append(globalPlayBtn, globalStepBtn);
   hudControlsRow.append(scaleGroup, addNpcBtn, globalLoopGroup);
+
+  // --- Compact Town Ledger Readout (Ink · Coins · Supplies · Territory Capacity) ---
+  const ledgerBar = document.createElement("div");
+  ledgerBar.id = "parchment-ledger";
+  ledgerBar.className = "parchment-ledger";
+  ledgerBar.setAttribute("aria-label", "Town resource ledger");
+
+  const ledgerInkEl = document.createElement("span");
+  ledgerInkEl.className = "parchment-ledger-stat";
+  const ledgerCoinsEl = document.createElement("span");
+  ledgerCoinsEl.className = "parchment-ledger-stat";
+  const ledgerSuppliesEl = document.createElement("span");
+  ledgerSuppliesEl.className = "parchment-ledger-stat";
+  const ledgerCapEl = document.createElement("span");
+  ledgerCapEl.className = "parchment-ledger-stat parchment-ledger-cap";
+  const ledgerSandboxEl = document.createElement("span");
+  ledgerSandboxEl.className = "parchment-ledger-sandbox";
+  ledgerSandboxEl.textContent = "Sandbox";
+  ledgerSandboxEl.hidden = true;
+
+  ledgerBar.append(
+    ledgerInkEl,
+    ledgerCoinsEl,
+    ledgerSuppliesEl,
+    ledgerCapEl,
+    ledgerSandboxEl,
+  );
 
   // --- Floating + Ink NPC Creator Popover ---
   const npcCreatorForm = document.createElement("form");
@@ -579,7 +655,7 @@ export function createParchmentLayer({
   statusBanner.textContent =
     "Drag on parchment to draw · Click + Ink NPC or any placed object";
 
-  scaleHud.append(hudControlsRow, npcCreatorForm, statusBanner);
+  scaleHud.append(hudControlsRow, ledgerBar, npcCreatorForm, statusBanner);
 
   // --- Region Selection Marquee & Floating Prompt Popover ---
   const regionMarquee = document.createElement("div");
@@ -823,6 +899,7 @@ export function createParchmentLayer({
   selectionLayer.append(
     npcTrailSvg,
     npcBadgesLayer,
+    rewardPopupsLayer,
     regionMarquee,
     regionWarning,
     regionPromptBox,
@@ -842,10 +919,14 @@ export function createParchmentLayer({
 
   const items = new Map<string, ParchmentItemState>();
   const listeners = new Set<ParchmentChangeListener>();
+  const progressionListeners = new Set<ProgressionChangeListener>();
   if (onChange) {
     listeners.add(onChange);
   }
 
+  const progression: ProgressionState = createInitialProgressionState({
+    unlockedScales: [initialScale],
+  });
   let activeScale: MapScale = initialScale;
   let selectedId: string | null = null;
   let nextIdCounter = 1;
@@ -871,6 +952,114 @@ export function createParchmentLayer({
       width: rect.width || window.innerWidth,
       height: rect.height || window.innerHeight,
     };
+  };
+
+  const getSettlementCounts = (): SettlementCounts => {
+    let structures = 0;
+    let npcs = 0;
+    let maps = 0;
+    let highestStructureTier = 0;
+    for (const item of items.values()) {
+      if (item.role === "structure") {
+        structures += 1;
+        if (item.tier > highestStructureTier) {
+          highestStructureTier = item.tier;
+        }
+      } else if (item.role === "npc") {
+        npcs += 1;
+      } else {
+        maps += 1;
+      }
+    }
+    return { structures, npcs, maps, highestStructureTier };
+  };
+
+  const getProgression = (): ProgressionSnapshot => {
+    const counts = getSettlementCounts();
+    const limits = getActiveLimits(progression);
+    return {
+      resources: { ...progression.resources },
+      unlockedScales: [...progression.unlockedScales],
+      activeScale,
+      highestScale: limits.highestScale,
+      maxTier: limits.maxTier,
+      maxStructures: limits.maxStructures,
+      maxNpcs: limits.maxNpcs,
+      counts,
+      renown: progression.renown,
+      stepsCompleted: progression.stepsCompleted,
+      sandboxMode: progression.sandboxMode,
+    };
+  };
+
+  const spawnFloatingReward = (
+    centerX: number,
+    centerY: number,
+    text: string,
+  ): void => {
+    if (!text) {
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const el = document.createElement("div");
+    el.className = "parchment-reward-popup";
+    el.textContent = text;
+    el.style.left = `${centerX * stageW}px`;
+    el.style.top = `${Math.max(24, centerY * stageH - 28)}px`;
+    rewardPopupsLayer.appendChild(el);
+    window.setTimeout(() => {
+      el.remove();
+    }, 1500);
+  };
+
+  const emitProgressionChange = (): void => {
+    const snapshot = getProgression();
+    ledgerInkEl.textContent = `Ink ${snapshot.resources.ink}`;
+    ledgerInkEl.title = "Ink: spent on drawing structures, maps, NPCs, and redraws";
+    ledgerCoinsEl.textContent = `Coins ${snapshot.resources.coins}`;
+    ledgerCoinsEl.title = "Coins: earned from NPC loops, spent on construction & upgrades";
+    ledgerSuppliesEl.textContent = `Supplies ${snapshot.resources.supplies}`;
+    ledgerSuppliesEl.title = "Supplies: earned from gathering/crafting & placements, spent on upgrades & charters";
+    ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · ${snapshot.counts.npcs}/${snapshot.maxNpcs} NPC · T≤${snapshot.maxTier}`;
+    ledgerCapEl.title = `Settlement renown: ${snapshot.renown} · Completed NPC steps: ${snapshot.stepsCompleted}`;
+    ledgerSandboxEl.hidden = !snapshot.sandboxMode;
+
+    const npcCostLabel = progression.sandboxMode
+      ? "Free"
+      : formatCostShort(NPC_SPAWN_COST);
+    addNpcBtn.title = `Place a monochrome ink NPC (${npcCostLabel})`;
+    if (!npcCreatorBusy) {
+      creatorSubmitRunBtn.textContent = progression.sandboxMode
+        ? "Place & Run Loop"
+        : `Place & Run (${npcCostLabel})`;
+      creatorPlaceOnlyBtn.textContent = progression.sandboxMode
+        ? "Place Ink Only"
+        : `Ink Only (${npcCostLabel})`;
+    }
+
+    for (const listener of progressionListeners) {
+      listener(snapshot);
+    }
+  };
+
+  const awardNpcCompletedStep = (
+    item: ParchmentItemState,
+    action: NpcRuntimeState["loop"]["steps"][number]["action"],
+    matchedLandmarkId: string | undefined,
+  ): void => {
+    const matchedItem = matchedLandmarkId ? items.get(matchedLandmarkId) : undefined;
+    const structureTier =
+      matchedItem && matchedItem.role === "structure" ? matchedItem.tier : 1;
+    const reward = computeNpcStepReward(action, structureTier);
+    grantResources(progression, reward.resources, reward.renown);
+    progression.stepsCompleted += 1;
+
+    const rewardText = formatRewardShort(reward.resources);
+    if (rewardText) {
+      spawnFloatingReward(item.centerX, item.centerY, rewardText);
+    }
+    syncScaleUi();
+    emitProgressionChange();
   };
 
   const getLandmarks = (): ParchmentLandmark[] => {
@@ -1041,6 +1230,14 @@ export function createParchmentLayer({
       item.centerY = advanced.y;
       layoutItem(item, stageW, stageH);
 
+      if (advanced.completedStep) {
+        awardNpcCompletedStep(
+          item,
+          advanced.completedStep.step.action,
+          advanced.completedStep.matchedLandmarkId,
+        );
+      }
+
       if (advanced.stepChanged || advanced.statusChanged || advanced.reactionChanged) {
         shouldEmit = true;
       }
@@ -1145,24 +1342,105 @@ export function createParchmentLayer({
   };
 
   const syncScaleUi = (): void => {
+    const counts = getSettlementCounts();
     const meta = MAP_SCALES.find((entry) => entry.id === activeScale) ?? MAP_SCALES[0]!;
     for (const [scaleId, btn] of scaleButtons.entries()) {
+      const rule = SCALE_RULES[scaleId];
+      const evaluation = evaluateScaleUnlock(progression, scaleId, counts);
       const active = scaleId === activeScale;
       btn.dataset["active"] = active ? "true" : "false";
+      btn.dataset["locked"] = evaluation.unlocked ? "false" : "true";
+      btn.dataset["unlockable"] = evaluation.canUnlockNow ? "true" : "false";
       btn.setAttribute("aria-pressed", String(active));
+
+      if (evaluation.unlocked) {
+        btn.textContent = rule.label;
+        const drawCost = progression.sandboxMode
+          ? "Free"
+          : formatCostShort(rule.drawCost);
+        btn.title = `${MAP_SCALES.find((m) => m.id === scaleId)?.hint ?? rule.label} · Draw cost: ${drawCost}`;
+      } else if (evaluation.canUnlockNow) {
+        btn.textContent = `★ ${rule.label}`;
+        btn.title = `Ready to expand! Click to unlock ${rule.label} scale (${formatCostShort(rule.unlockCost)}) — raises cap to T${rule.maxTier}, ${rule.maxStructures} structures, ${rule.maxNpcs} NPCs`;
+      } else {
+        btn.textContent = `🔒 ${rule.label}`;
+        btn.title = evaluation.missingReason ?? `${rule.label} scale locked`;
+      }
     }
-    promptTitle.textContent = `Draw (${meta.label} scale · Ink)`;
+
+    const drawCostText = progression.sandboxMode
+      ? "Free"
+      : formatCostShort(getDrawCost(activeScale));
+    promptTitle.textContent = `Draw (${meta.label} scale · ${drawCostText})`;
     promptInput.placeholder = meta.placeholder;
     suggestionRow.hidden = activeScale !== "town";
   };
 
-  const setScale = (scale: MapScale): void => {
+  const unlockScale = (scale: MapScale): boolean => {
+    const counts = getSettlementCounts();
+    const result = unlockMapScale(progression, scale, counts);
+    if (!result.ok) {
+      showStatusMessage(result.message, "warning", 5200);
+      return false;
+    }
     activeScale = scale;
     syncScaleUi();
+    emitProgressionChange();
+    updateSelectionOverlay();
+    if (!result.alreadyUnlocked) {
+      const rule = SCALE_RULES[scale];
+      showStatusMessage(
+        `Expanded to ${rule.label} scale! Unlocked Tier ${rule.maxTier} upgrades and ${rule.maxStructures} structure / ${rule.maxNpcs} NPC slots.`,
+        "info",
+        5000,
+      );
+    }
+    return true;
+  };
+
+  const setScale = (scale: MapScale): void => {
+    if (!isScaleUnlocked(progression, scale)) {
+      unlockScale(scale);
+      return;
+    }
+    activeScale = scale;
+    syncScaleUi();
+    emitProgressionChange();
     const meta = MAP_SCALES.find((entry) => entry.id === scale);
     if (meta) {
       showStatusMessage(meta.hint, "info", 3200);
     }
+  };
+
+  const setSandboxMode = (enabled: boolean): void => {
+    progression.sandboxMode = enabled;
+    syncScaleUi();
+    updateSelectionOverlay();
+    emitProgressionChange();
+    showStatusMessage(
+      enabled
+        ? "Dev Sandbox enabled: free builds, upgrades, and all map scales unlocked."
+        : "Dev Sandbox disabled: town ledger costs and scale progression active.",
+      "info",
+      3600,
+    );
+  };
+
+  const grantDevResources = (delta?: Partial<ResourceBundle>): void => {
+    const amount: ResourceBundle = {
+      ink: delta?.ink ?? 100,
+      coins: delta?.coins ?? 100,
+      supplies: delta?.supplies ?? 100,
+    };
+    grantResources(progression, amount);
+    syncScaleUi();
+    updateSelectionOverlay();
+    emitProgressionChange();
+    showStatusMessage(
+      `Treasury replenished (${formatRewardShort(amount)}).`,
+      "info",
+      2800,
+    );
   };
 
   for (const [scaleId, btn] of scaleButtons.entries()) {
@@ -1171,6 +1449,7 @@ export function createParchmentLayer({
     });
   }
   syncScaleUi();
+  emitProgressionChange();
 
   const positionFloatingNearRect = (
     floatingEl: HTMLElement,
@@ -1259,20 +1538,40 @@ export function createParchmentLayer({
     const isBusy = selected.busyAction !== undefined;
     const canGenerate = generateItem !== undefined;
     const atMaxTier = selected.tier >= MAX_STRUCTURE_TIER;
+    const nextTier = Math.min(MAX_STRUCTURE_TIER, selected.tier + 1);
+    const upgradeCheck = checkUpgradeEligibility(progression, nextTier);
 
+    const redrawCostLabel = progression.sandboxMode
+      ? ""
+      : ` (${formatCostShort(REDRAW_COST)})`;
     redrawBtn.hidden = !canGenerate;
     redrawBtn.disabled = isBusy;
-    redrawBtn.textContent = selected.busyAction === "redraw" ? "Redrawing…" : "Redraw";
+    redrawBtn.textContent =
+      selected.busyAction === "redraw" ? "Redrawing…" : `Redraw${redrawCostLabel}`;
 
     // Upgrade applies to town structures & maps; NPCs use the behavior loop inspector instead.
     upgradeBtn.hidden = !canGenerate || isNpc;
     upgradeBtn.disabled = isBusy || atMaxTier;
-    upgradeBtn.textContent =
-      selected.busyAction === "upgrade"
-        ? "Upgrading…"
-        : atMaxTier
-          ? `Max (T${MAX_STRUCTURE_TIER})`
-          : `Upgrade → T${selected.tier + 1}`;
+    if (selected.busyAction === "upgrade") {
+      upgradeBtn.textContent = "Upgrading…";
+    } else if (atMaxTier) {
+      upgradeBtn.textContent = `Max (T${MAX_STRUCTURE_TIER})`;
+    } else if (progression.sandboxMode) {
+      upgradeBtn.textContent = `Upgrade → T${nextTier}`;
+    } else {
+      const limits = getActiveLimits(progression);
+      if (nextTier > limits.maxTier) {
+        upgradeBtn.textContent = `🔒 T${nextTier}`;
+        upgradeBtn.title = upgradeCheck.allowed
+          ? `Upgrade to Tier ${nextTier}`
+          : upgradeCheck.message;
+      } else {
+        upgradeBtn.textContent = `Upgrade → T${nextTier} (${formatCostShort(upgradeCheck.cost)})`;
+        upgradeBtn.title = upgradeCheck.allowed
+          ? `Upgrade structure to Tier ${nextTier}`
+          : upgradeCheck.message;
+      }
+    }
 
     removeBtn.disabled = isBusy;
 
@@ -1485,8 +1784,10 @@ export function createParchmentLayer({
     }
     retargetAllNpcRuntimes();
     stopAnimationLoopIfIdle();
+    syncScaleUi();
     updateSelectionOverlay();
     syncGlobalLoopHud();
+    emitProgressionChange();
     emitChange();
     return true;
   };
@@ -1501,8 +1802,10 @@ export function createParchmentLayer({
     npcEditFormItemId = null;
     dismissPendingRegion();
     stopAnimationLoopIfIdle();
+    syncScaleUi();
     updateSelectionOverlay();
     syncGlobalLoopHud();
+    emitProgressionChange();
     emitChange();
   };
 
@@ -1579,8 +1882,11 @@ export function createParchmentLayer({
       return;
     }
     const rt = item.npcRuntime;
+    const finishedStep = getCurrentNpcStep(rt);
+    const finishedLandmarkId = rt.matchedLandmarkId;
     const landmarks = getLandmarks();
     const { completed } = stepNpcToNext(rt, item.centerX, item.centerY, landmarks);
+    awardNpcCompletedStep(item, finishedStep.action, finishedLandmarkId);
     if (!completed) {
       // Snap smoothly when paused, or animate when playing.
       if (rt.status !== "playing") {
@@ -1715,6 +2021,26 @@ export function createParchmentLayer({
       showStatusMessage("Drawing API is not connected.", "warning", 4000);
       return undefined;
     }
+
+    const skipCost = Boolean(input.bypassEconomy) || progression.sandboxMode;
+    if (!skipCost) {
+      const capCheck = checkPlacementCapacity(
+        progression,
+        "npc",
+        getSettlementCounts(),
+      );
+      if (!capCheck.allowed) {
+        showStatusMessage(capCheck.message, "warning", 5200);
+        return undefined;
+      }
+      const spend = spendResources(progression, NPC_SPAWN_COST);
+      if (!spend.ok) {
+        showStatusMessage(spend.message, "warning", 5200);
+        return undefined;
+      }
+      emitProgressionChange();
+    }
+
     const name = input.name.trim() || "Townsfolk";
     const npcRole = input.npcRole.trim() || "town villager";
     const appearance = input.appearance?.trim() || npcRole;
@@ -1731,6 +2057,10 @@ export function createParchmentLayer({
     });
 
     if (!drawRes.ok) {
+      if (!skipCost) {
+        refundResources(progression, NPC_SPAWN_COST);
+        emitProgressionChange();
+      }
       showStatusMessage(formatApiError(drawRes.error), "warning", 5200);
       return undefined;
     }
@@ -1750,6 +2080,11 @@ export function createParchmentLayer({
       ...(input.autoPlayLoop !== undefined ? { autoPlayLoop: input.autoPlayLoop } : {}),
     });
 
+    const reward = computePlacementReward("npc", activeScale);
+    grantResources(progression, reward.resources, reward.renown);
+    syncScaleUi();
+    emitProgressionChange();
+
     if (!input.compiledLoop && routine && compileLoop) {
       await compileLoopForNpc(placed.id, routine, name, npcRole);
       const updated = items.get(placed.id);
@@ -1768,6 +2103,13 @@ export function createParchmentLayer({
     if (!item || item.busyAction) {
       return;
     }
+
+    const spend = spendResources(progression, REDRAW_COST);
+    if (!spend.ok) {
+      showStatusMessage(spend.message, "warning", 5200);
+      return;
+    }
+    emitProgressionChange();
 
     item.busyAction = "redraw";
     layout();
@@ -1789,6 +2131,8 @@ export function createParchmentLayer({
       }
 
       if (!result.ok) {
+        refundResources(progression, REDRAW_COST);
+        emitProgressionChange();
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
       }
@@ -1801,6 +2145,8 @@ export function createParchmentLayer({
       current.imgElement.src = prepared.dataUrl;
       showStatusMessage(`Redrew "${current.label}" cleanly onto parchment.`, "info", 3000);
     } catch (error) {
+      refundResources(progression, REDRAW_COST);
+      emitProgressionChange();
       const msg = error instanceof Error ? error.message : "Failed to redraw SVG.";
       showStatusMessage(msg, "warning", 5200);
     } finally {
@@ -1823,6 +2169,19 @@ export function createParchmentLayer({
     }
 
     const nextTier = Math.min(MAX_STRUCTURE_TIER, item.tier + 1);
+    const eligibility = checkUpgradeEligibility(progression, nextTier);
+    if (!eligibility.allowed) {
+      showStatusMessage(eligibility.message, "warning", 5200);
+      return;
+    }
+
+    const spend = spendResources(progression, eligibility.cost);
+    if (!spend.ok) {
+      showStatusMessage(spend.message, "warning", 5200);
+      return;
+    }
+    emitProgressionChange();
+
     const tierDesc = getTierDescriptor(nextTier);
     item.busyAction = "upgrade";
     layout();
@@ -1847,6 +2206,8 @@ export function createParchmentLayer({
       }
 
       if (!result.ok) {
+        refundResources(progression, eligibility.cost);
+        emitProgressionChange();
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
       }
@@ -1861,12 +2222,24 @@ export function createParchmentLayer({
       current.imgElement.src = prepared.dataUrl;
       current.imgElement.alt = current.label;
       current.element.setAttribute("aria-label", `${roleBadgeText(current)}: ${current.label}`);
+
+      const reward = computeUpgradeReward(nextTier);
+      grantResources(progression, reward.resources, reward.renown);
+      const rewardText = formatRewardShort(reward.resources);
+      if (rewardText) {
+        spawnFloatingReward(current.centerX, current.centerY, rewardText);
+      }
+      syncScaleUi();
+      emitProgressionChange();
+
       showStatusMessage(
-        `Upgraded to ${current.label}!`,
+        `Upgraded to ${current.label}! (${rewardText || `+${reward.renown} Renown`})`,
         "info",
-        3400,
+        3600,
       );
     } catch (error) {
+      refundResources(progression, eligibility.cost);
+      emitProgressionChange();
       const msg = error instanceof Error ? error.message : "Failed to upgrade drawing.";
       showStatusMessage(msg, "warning", 5200);
     } finally {
@@ -2015,6 +2388,30 @@ export function createParchmentLayer({
       return;
     }
 
+    const capCheck = checkPlacementCapacity(
+      progression,
+      targetRole,
+      getSettlementCounts(),
+    );
+    if (!capCheck.allowed) {
+      promptErrorEl.textContent = capCheck.message;
+      promptErrorEl.hidden = false;
+      renderMarquee(pendingRegion.rect, "invalid", "At capacity");
+      showStatusMessage(capCheck.message, "warning", 5200);
+      return;
+    }
+
+    const drawCost = getDrawCost(activeScale);
+    const spend = spendResources(progression, drawCost);
+    if (!spend.ok) {
+      promptErrorEl.textContent = spend.message;
+      promptErrorEl.hidden = false;
+      renderMarquee(pendingRegion.rect, "invalid", "Low funds");
+      showStatusMessage(spend.message, "warning", 5200);
+      return;
+    }
+    emitProgressionChange();
+
     const targetRect = pendingRegion.rect;
     pendingRegion.generating = true;
     clearPromptInlineError();
@@ -2037,6 +2434,8 @@ export function createParchmentLayer({
       });
 
       if (!result.ok) {
+        refundResources(progression, drawCost);
+        emitProgressionChange();
         if (pendingRegion) {
           pendingRegion.generating = false;
           promptInput.disabled = false;
@@ -2052,7 +2451,7 @@ export function createParchmentLayer({
       }
 
       dismissPendingRegion();
-      placeSvg({
+      const placed = placeSvg({
         svg: result.data.svg,
         subject,
         label: formatStructureLabel(subject, MIN_STRUCTURE_TIER),
@@ -2063,12 +2462,24 @@ export function createParchmentLayer({
         monochromeInk: true,
         regionRect: targetRect,
       });
+
+      const reward = computePlacementReward(targetRole, activeScale);
+      grantResources(progression, reward.resources, reward.renown);
+      const rewardText = formatRewardShort(reward.resources);
+      if (rewardText) {
+        spawnFloatingReward(placed.centerX, placed.centerY, rewardText);
+      }
+      syncScaleUi();
+      emitProgressionChange();
+
       showStatusMessage(
-        `Placed "${formatStructureLabel(subject, MIN_STRUCTURE_TIER)}" onto parchment.`,
+        `Placed "${formatStructureLabel(subject, MIN_STRUCTURE_TIER)}" (${rewardText || `+${reward.renown} Renown`}).`,
         "info",
-        3000,
+        3200,
       );
     } catch (error) {
+      refundResources(progression, drawCost);
+      emitProgressionChange();
       const msg = error instanceof Error ? error.message : "Failed to generate drawing.";
       if (pendingRegion) {
         pendingRegion.generating = false;
@@ -2429,7 +2840,7 @@ export function createParchmentLayer({
       npcCreatorBusy = false;
       creatorSubmitRunBtn.disabled = false;
       creatorPlaceOnlyBtn.disabled = false;
-      creatorSubmitRunBtn.textContent = "Place & Run Loop";
+      emitProgressionChange();
     }
   };
 
@@ -2751,10 +3162,12 @@ export function createParchmentLayer({
       retargetAllNpcRuntimes();
     }
     selectedId = id;
+    syncScaleUi();
     layout();
     if (npcRuntime?.status === "playing") {
       ensureAnimationLoopRunning();
     }
+    emitProgressionChange();
     emitChange();
 
     return toSnapshot(state);
@@ -2771,6 +3184,16 @@ export function createParchmentLayer({
     };
   };
 
+  const subscribeProgression = (
+    listener: ProgressionChangeListener,
+  ): (() => void) => {
+    progressionListeners.add(listener);
+    listener(getProgression());
+    return () => {
+      progressionListeners.delete(listener);
+    };
+  };
+
   const destroy = (): void => {
     if (animationFrameId !== undefined) {
       window.cancelAnimationFrame(animationFrameId);
@@ -2779,6 +3202,7 @@ export function createParchmentLayer({
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
     listeners.clear();
+    progressionListeners.clear();
     artLayer.removeEventListener("pointerdown", onArtLayerPointerDown);
     artLayer.removeEventListener("pointermove", onArtLayerPointerMove);
     artLayer.removeEventListener("pointerup", endRegionDrag);
@@ -2799,6 +3223,11 @@ export function createParchmentLayer({
     triggerReactionForNpc,
     setAllLoopsPlaying,
     getMapContext,
+    getProgression,
+    setSandboxMode,
+    grantDevResources,
+    unlockScale,
+    subscribeProgression,
     selectItem,
     getSelectedId: () => selectedId,
     getItems,
