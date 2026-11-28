@@ -34,7 +34,13 @@ Cartographer exposes the same API service over both **Electron IPC** (`window.ca
 - **F13 Espresso Drawing:** `api:generate-drawing` / `POST /api/espresso/draw` — generates map/NPC SVGs via F13 Espresso (`model: "espresso"`, `max_retries: 0`, 2 requests/second sliding-window rate limiter, in-memory + `.cache/svg/` disk cache by prompt key, clean handling for `422`, `429`, `502`, `504`)
 - **Gemini NPC Behavior Loop:** `api:compile-npc-loop` / `POST /api/gemini/compile-npc-loop` — compiles natural-language NPC routines into a validated structured JSON behavior loop via Gemini
 
-Click the subtle **API Test** button in the bottom-right corner of the parchment stage to open the collapsible verification drawer. Generated F13 Espresso maps and NPC drawings are sanitized and blended directly onto the weathered parchment canvas using `mix-blend-mode: multiply` (use **Quick: Map** / **Quick: NPC** or **Generate SVG** to place them immediately). Click any placed drawing on the parchment to drag, corner-resize, scale (`-`/`+` or scroll wheel), switch between **Map** (bottom) and **NPC** (top) layers, reorder, or remove (`Delete`)—all while preserving the `F` fullscreen hotkey and top-right fullscreen toggle.
+## Parchment Drawing & Clickable Map Objects
+
+- **Drag-to-Draw Regions:** Drag a rectangular region directly on the weathered parchment sheet to open a floating prompt input (starting at **Town** scale for taverns, blacksmiths, stalls, wells, gates, and lanes, with a top-left scale switcher to expand to **District**, **Region**, or **Continent**).
+- **Fit Validation:** Before calling F13 Espresso, Cartographer validates minimum dimensions, aspect ratios (preventing squished buildings while accommodating elongated lanes/roads/walls), and overlap with existing placed objects, showing a clear warning if a selection cannot fit.
+- **Monochrome Ink & Multiply Blending:** Generated SVGs are sanitized, normalized to strict black/dark-sepia pen-and-ink tones with transparent white backgrounds, and placed aspect-preservingly with `mix-blend-mode: multiply`.
+- **Clickable Object Actions:** Click any placed structure, map, or NPC to open its compact action menu — **Redraw** (regenerate in place), **Upgrade** (advance Tiers 1–5 with richer architecture), **Remove**, drag to move, corner-resize, scale (`-`/`+` or scroll wheel), and layer ordering — or press **Esc** / click outside to dismiss. The **F** fullscreen hotkey and top-right toggle remain active throughout.
+- **Dev Verification Drawer:** Click the subtle **API Test** button in the bottom-right corner to inspect key/cache status, test direct F13 placement (**Quick: Tavern**, **Quick: Map**, **Quick: NPC**), and compile Gemini NPC behavior loops.
 
 ## Scripts
 

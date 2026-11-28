@@ -142,6 +142,7 @@ body {
   inset: 0;
   overflow: hidden;
   pointer-events: auto;
+  cursor: crosshair;
 }
 
 .parchment-item {
@@ -157,6 +158,10 @@ body {
   cursor: grabbing;
 }
 
+.parchment-item[data-busy="true"] {
+  opacity: 0.52;
+}
+
 .parchment-item-img {
   display: block;
   width: 100%;
@@ -167,12 +172,289 @@ body {
   -webkit-user-drag: none;
 }
 
-/* Normal-blend overlay for crisp selection outline, resize handles & mini-toolbar */
+/* Top-left Scale & Fit Status HUD */
+.parchment-scale-hud {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.parchment-scale-group {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid rgba(74, 49, 24, 0.28);
+  background: rgba(238, 226, 198, 0.56);
+  box-shadow:
+    0 1px 4px rgba(45, 28, 12, 0.14),
+    inset 0 1px 0 rgba(255, 249, 236, 0.35);
+  backdrop-filter: blur(2px);
+}
+
+.parchment-scale-btn {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(58, 38, 20, 0.78);
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.parchment-scale-btn:hover,
+.parchment-scale-btn:focus-visible {
+  background: rgba(98, 63, 30, 0.12);
+  color: #261608;
+  outline: none;
+}
+
+.parchment-scale-btn[data-active="true"] {
+  background: rgba(84, 52, 22, 0.18);
+  border-color: rgba(74, 49, 24, 0.38);
+  color: #241407;
+  font-weight: 700;
+}
+
+.parchment-status-banner {
+  max-width: min(420px, calc(100vw - 120px));
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(74, 49, 24, 0.2);
+  background: rgba(242, 231, 206, 0.58);
+  color: rgba(58, 38, 20, 0.76);
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 11px;
+  line-height: 1.35;
+  backdrop-filter: blur(2px);
+}
+
+.parchment-status-banner[data-tone="info"] {
+  border-color: rgba(74, 49, 24, 0.36);
+  background: rgba(244, 234, 210, 0.9);
+  color: #2f1d0d;
+}
+
+.parchment-status-banner[data-tone="warning"] {
+  border-color: rgba(154, 45, 22, 0.5);
+  background: rgba(250, 226, 216, 0.94);
+  color: #7c2210;
+  font-weight: 500;
+}
+
+/* Normal-blend overlay for region marquee, prompt popover, selection outline & action menu */
 .parchment-selection-layer {
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
+}
+
+.parchment-region-marquee {
+  position: absolute;
+  border: 1.5px dashed rgba(52, 32, 14, 0.8);
+  border-radius: 4px;
+  background: rgba(252, 244, 224, 0.16);
+  box-shadow: 0 0 0 1px rgba(255, 250, 236, 0.45);
+  pointer-events: none;
+}
+
+.parchment-region-marquee[hidden] {
+  display: none;
+}
+
+.parchment-region-marquee[data-state="invalid"] {
+  border-color: rgba(164, 42, 20, 0.9);
+  background: rgba(210, 66, 40, 0.12);
+}
+
+.parchment-region-marquee[data-state="generating"] {
+  border-style: solid;
+  border-color: rgba(68, 43, 19, 0.85);
+  background: rgba(244, 232, 204, 0.32);
+}
+
+.parchment-region-tag {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(244, 234, 210, 0.92);
+  border: 1px solid rgba(74, 49, 24, 0.32);
+  color: #2f1d0d;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.parchment-region-marquee[data-state="invalid"] .parchment-region-tag {
+  background: rgba(250, 226, 216, 0.96);
+  border-color: rgba(154, 45, 22, 0.48);
+  color: #7c2210;
+}
+
+.parchment-region-warning {
+  position: absolute;
+  max-width: 300px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(154, 45, 22, 0.48);
+  background: rgba(250, 226, 216, 0.96);
+  color: #7c2210;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: 0 6px 18px rgba(45, 20, 10, 0.22);
+  pointer-events: none;
+}
+
+.parchment-region-warning[hidden] {
+  display: none;
+}
+
+.parchment-region-prompt {
+  position: absolute;
+  width: min(320px, calc(100vw - 24px));
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(74, 49, 24, 0.44);
+  background: rgba(245, 235, 212, 0.96);
+  color: #2c1a0b;
+  box-shadow: 0 10px 26px rgba(36, 20, 8, 0.26);
+  backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.parchment-region-prompt[hidden] {
+  display: none;
+}
+
+.parchment-prompt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.parchment-prompt-title {
+  font-weight: 700;
+  color: #4b3117;
+  letter-spacing: 0.02em;
+}
+
+.parchment-prompt-size {
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  color: #6b4b2a;
+}
+
+.parchment-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.parchment-prompt-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(74, 49, 24, 0.36);
+  background: rgba(255, 252, 244, 0.94);
+  color: #261608;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 12px;
+}
+
+.parchment-prompt-input:focus {
+  outline: none;
+  border-color: rgba(74, 49, 24, 0.72);
+  box-shadow: 0 0 0 2px rgba(92, 60, 28, 0.22);
+}
+
+.parchment-prompt-submit,
+.parchment-prompt-cancel {
+  border: 1px solid rgba(74, 49, 24, 0.42);
+  border-radius: 5px;
+  background: rgba(98, 63, 30, 0.18);
+  color: #261608;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.parchment-prompt-cancel {
+  padding: 6px 8px;
+  background: rgba(98, 63, 30, 0.08);
+  font-weight: 400;
+}
+
+.parchment-prompt-submit:hover:not(:disabled),
+.parchment-prompt-cancel:hover:not(:disabled) {
+  background: rgba(98, 63, 30, 0.28);
+}
+
+.parchment-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.parchment-prompt-chips[hidden] {
+  display: none;
+}
+
+.parchment-prompt-chip {
+  border: 1px solid rgba(74, 49, 24, 0.26);
+  border-radius: 999px;
+  background: rgba(255, 251, 240, 0.72);
+  color: #4a3017;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.parchment-prompt-chip:hover {
+  background: rgba(112, 74, 36, 0.16);
+  color: #241407;
+}
+
+.parchment-prompt-error {
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(154, 45, 22, 0.42);
+  background: rgba(250, 226, 216, 0.9);
+  color: #7c2210;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.parchment-prompt-error[hidden] {
+  display: none;
 }
 
 .parchment-selection-box {
@@ -189,6 +471,26 @@ body {
 
 .parchment-selection-box[data-role="npc"] {
   border-color: rgba(114, 52, 24, 0.78);
+}
+
+.parchment-busy-badge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(74, 49, 24, 0.42);
+  background: rgba(245, 235, 212, 0.94);
+  color: #2f1d0d;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(36, 20, 8, 0.2);
+}
+
+.parchment-busy-badge[hidden] {
+  display: none;
 }
 
 .parchment-handle {
@@ -238,34 +540,46 @@ body {
 .parchment-item-toolbar {
   position: absolute;
   left: 50%;
-  top: -38px;
+  top: -66px;
   transform: translateX(-50%);
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 4px;
-  max-width: min(360px, 90vw);
-  padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(74, 49, 24, 0.42);
-  background: rgba(244, 234, 210, 0.94);
+  max-width: min(460px, 92vw);
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(74, 49, 24, 0.44);
+  background: rgba(244, 234, 210, 0.96);
   color: #311f0e;
-  box-shadow: 0 4px 14px rgba(36, 20, 8, 0.22);
+  box-shadow: 0 5px 16px rgba(36, 20, 8, 0.24);
   pointer-events: auto;
   white-space: nowrap;
 }
 
 .parchment-selection-box[data-toolbar-position="bottom"] .parchment-item-toolbar {
   top: auto;
-  bottom: -38px;
+  bottom: -66px;
+}
+
+.parchment-toolbar-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.parchment-toolbar-subrow {
+  opacity: 0.92;
 }
 
 .parchment-tool-label {
-  max-width: 140px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 11px;
+  font-weight: 600;
   padding: 0 4px;
-  color: #4b3117;
+  color: #3f2812;
 }
 
 .parchment-tool-scale {
@@ -284,14 +598,25 @@ body {
   font-family: system-ui, -apple-system, Segoe UI, sans-serif;
   font-size: 11px;
   line-height: 1;
-  padding: 4px 6px;
+  padding: 4px 7px;
   cursor: pointer;
 }
 
-.parchment-tool-btn:hover,
+.parchment-tool-btn:hover:not(:disabled),
 .parchment-tool-btn:focus-visible {
   background: rgba(112, 74, 36, 0.24);
   outline: none;
+}
+
+.parchment-tool-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.parchment-tool-primary {
+  background: rgba(98, 63, 30, 0.18);
+  border-color: rgba(74, 49, 24, 0.46);
+  font-weight: 600;
 }
 
 .parchment-tool-role {

@@ -11,6 +11,7 @@ import type {
   DrawingKind,
   EspressoDrawResult,
 } from "./apiTypes";
+import { buildInkPrompt, formatStructureLabel } from "./inkStyle";
 import type {
   ParchmentItemSnapshot,
   ParchmentLayerController,
@@ -23,14 +24,18 @@ export interface DevTestPanelOptions {
   parchmentLayer: ParchmentLayerController;
 }
 
-const QUICK_MAP_PROMPT = "map of Iceland with Reykjavík marked";
-const QUICK_NPC_PROMPT = "a medieval harbor ferryman holding a brass lantern";
+const QUICK_TOWN_PROMPT = "tavern";
+const QUICK_MAP_PROMPT = "Iceland with Reykjavík marked";
+const QUICK_NPC_PROMPT = "harbor ferryman holding a brass lantern";
 
 function inferLayerRole(kind: DrawingKind, prompt: string): ParchmentLayerRole {
   if (kind === "map" || /^\s*map\b/i.test(prompt)) {
     return "map";
   }
-  return "npc";
+  if (kind === "npc") {
+    return "npc";
+  }
+  return "structure";
 }
 
 function formatError(error: ApiErrorPayload): string {
@@ -191,19 +196,26 @@ export function setupDevTestPanel({
 
   const quickRow = document.createElement("div");
   quickRow.className = "dev-quick-row";
+
+  const quickTownBtn = document.createElement("button");
+  quickTownBtn.type = "button";
+  quickTownBtn.className = "dev-mini-btn";
+  quickTownBtn.textContent = "Quick: Tavern";
+  quickTownBtn.title = "Generate and place a monochrome town tavern structure";
+
   const quickMapBtn = document.createElement("button");
   quickMapBtn.type = "button";
   quickMapBtn.className = "dev-mini-btn";
   quickMapBtn.textContent = "Quick: Map";
-  quickMapBtn.title = `Generate and place "${QUICK_MAP_PROMPT}" on parchment`;
+  quickMapBtn.title = `Generate and place a monochrome map of "${QUICK_MAP_PROMPT}"`;
 
   const quickNpcBtn = document.createElement("button");
   quickNpcBtn.type = "button";
   quickNpcBtn.className = "dev-mini-btn";
   quickNpcBtn.textContent = "Quick: NPC";
-  quickNpcBtn.title = `Generate and place "${QUICK_NPC_PROMPT}" on parchment`;
+  quickNpcBtn.title = `Generate and place a monochrome "${QUICK_NPC_PROMPT}"`;
 
-  quickRow.append(quickMapBtn, quickNpcBtn);
+  quickRow.append(quickTownBtn, quickMapBtn, quickNpcBtn);
   espressoHeadingRow.append(espressoHeading, quickRow);
 
   const espressoControls = document.createElement("div");
@@ -212,7 +224,7 @@ export function setupDevTestPanel({
   const kindSelect = document.createElement("select");
   kindSelect.className = "dev-select";
   kindSelect.setAttribute("aria-label", "Drawing kind");
-  for (const kind of ["auto", "map", "npc", "drawing", "diagram", "chart"] as const) {
+  for (const kind of ["auto", "drawing", "map", "npc", "diagram", "chart"] as const) {
     const opt = document.createElement("option");
     opt.value = kind;
     opt.textContent = kind;
@@ -222,8 +234,8 @@ export function setupDevTestPanel({
   const promptInput = document.createElement("input");
   promptInput.type = "text";
   promptInput.className = "dev-input";
-  promptInput.value = "a medieval brass compass rose";
-  promptInput.placeholder = "Describe a map, landmark, or NPC...";
+  promptInput.value = "tavern";
+  promptInput.placeholder = "Describe a town structure, map, or NPC...";
   promptInput.setAttribute("aria-label", "F13 Espresso prompt");
 
   espressoControls.append(kindSelect, promptInput);
@@ -237,6 +249,13 @@ export function setupDevTestPanel({
   const autoPlaceLabel = document.createElement("label");
   autoPlaceLabel.className = "dev-checkbox";
   autoPlaceLabel.append(autoPlaceCheck, document.createTextNode("Auto-place"));
+
+  const inkStyleCheck = document.createElement("input");
+  inkStyleCheck.type = "checkbox";
+  inkStyleCheck.checked = true;
+  const inkStyleLabel = document.createElement("label");
+  inkStyleLabel.className = "dev-checkbox";
+  inkStyleLabel.append(inkStyleCheck, document.createTextNode("Monochrome ink"));
 
   const labelsCheck = document.createElement("input");
   labelsCheck.type = "checkbox";
@@ -255,23 +274,31 @@ export function setupDevTestPanel({
   drawBtn.className = "dev-action-btn";
   drawBtn.textContent = "Generate SVG";
 
+  const placeStructureBtn = document.createElement("button");
+  placeStructureBtn.type = "button";
+  placeStructureBtn.className = "dev-mini-btn";
+  placeStructureBtn.textContent = "Place Structure";
+  placeStructureBtn.hidden = true;
+
   const placeMapBtn = document.createElement("button");
   placeMapBtn.type = "button";
   placeMapBtn.className = "dev-mini-btn";
-  placeMapBtn.textContent = "Place as Map";
+  placeMapBtn.textContent = "Place Map";
   placeMapBtn.hidden = true;
 
   const placeNpcBtn = document.createElement("button");
   placeNpcBtn.type = "button";
   placeNpcBtn.className = "dev-mini-btn";
-  placeNpcBtn.textContent = "Place as NPC";
+  placeNpcBtn.textContent = "Place NPC";
   placeNpcBtn.hidden = true;
 
   espressoFlags.append(
     autoPlaceLabel,
+    inkStyleLabel,
     labelsLabel,
     bypassLabel,
     drawBtn,
+    placeStructureBtn,
     placeMapBtn,
     placeNpcBtn,
   );
@@ -365,6 +392,7 @@ export function setupDevTestPanel({
   stage.append(triggerBtn, panel);
 
   let latestDrawResult: EspressoDrawResult | undefined;
+  let latestSubject = "";
   let isOpen = false;
 
   const renderPlacedList = (
@@ -378,7 +406,7 @@ export function setupDevTestPanel({
       const empty = document.createElement("div");
       empty.className = "dev-meta";
       empty.textContent =
-        "No drawings placed yet. Generate a map or NPC above to blend it onto the parchment.";
+        "No drawings placed yet. Drag a region on the parchment or generate above.";
       placedList.appendChild(empty);
       return;
     }
@@ -391,7 +419,8 @@ export function setupDevTestPanel({
       const selectBtn = document.createElement("button");
       selectBtn.type = "button";
       selectBtn.className = "dev-placed-select";
-      selectBtn.textContent = `[${item.role.toUpperCase()}] ${item.label} (${Math.round(item.scale * 100)}%)`;
+      const tierTag = item.role === "structure" ? ` T${item.tier}` : "";
+      selectBtn.textContent = `[${item.role.toUpperCase()}${tierTag}] ${item.label} (${Math.round(item.scale * 100)}%)`;
       selectBtn.addEventListener("click", () => {
         parchmentLayer.selectItem(item.id);
       });
@@ -434,12 +463,17 @@ export function setupDevTestPanel({
     if (!latestDrawResult) {
       return;
     }
+    const subject = latestSubject || latestDrawResult.prompt;
     try {
       parchmentLayer.placeSvg({
         svg: latestDrawResult.svg,
-        label: latestDrawResult.prompt,
+        subject,
+        label: formatStructureLabel(subject, 1),
         role,
+        scaleLevel: parchmentLayer.getScale(),
+        tier: 1,
         cacheKey: latestDrawResult.cacheKey,
+        monochromeInk: inkStyleCheck.checked,
       });
     } catch (error) {
       espressoOutput.className = "dev-output dev-output-error";
@@ -450,18 +484,23 @@ export function setupDevTestPanel({
 
   const renderEspressoResult = (
     data: EspressoDrawResult,
+    subject: string,
     elapsedMs: number,
     explicitRole?: ParchmentLayerRole,
   ): void => {
     espressoOutput.replaceChildren();
     latestDrawResult = data;
+    latestSubject = subject;
+    placeStructureBtn.hidden = false;
     placeMapBtn.hidden = false;
     placeNpcBtn.hidden = false;
 
     let sanitizedDataUrl: string;
     let sizeTag = "";
     try {
-      const prepared = prepareSvgForParchment(data.svg);
+      const prepared = prepareSvgForParchment(data.svg, {
+        monochromeInk: inkStyleCheck.checked,
+      });
       sanitizedDataUrl = prepared.dataUrl;
       sizeTag = ` · ${Math.round(prepared.intrinsicWidth)}×${Math.round(prepared.intrinsicHeight)}`;
     } catch (error) {
@@ -472,7 +511,7 @@ export function setupDevTestPanel({
     }
 
     if (autoPlaceCheck.checked || explicitRole !== undefined) {
-      const role = explicitRole ?? inferLayerRole(data.kind, data.resolvedPrompt);
+      const role = explicitRole ?? inferLayerRole(data.kind, subject);
       placeLatestOnParchment(role);
     }
 
@@ -486,7 +525,7 @@ export function setupDevTestPanel({
     previewBox.className = "dev-svg-preview";
     const img = document.createElement("img");
     img.src = sanitizedDataUrl;
-    img.alt = data.resolvedPrompt;
+    img.alt = subject;
     img.draggable = false;
     previewBox.appendChild(img);
     espressoOutput.appendChild(previewBox);
@@ -494,22 +533,52 @@ export function setupDevTestPanel({
 
   const runDraw = async (explicitRole?: ParchmentLayerRole): Promise<void> => {
     drawBtn.disabled = true;
+    quickTownBtn.disabled = true;
     quickMapBtn.disabled = true;
     quickNpcBtn.disabled = true;
     espressoOutput.className = "dev-output";
     espressoOutput.textContent =
-      "Generating SVG via F13 Espresso (rate-limited to 2 req/s, max_retries: 0)...";
+      "Generating monochrome ink SVG via F13 Espresso (rate-limited to 2 req/s, max_retries: 0)...";
     const started = performance.now();
+    const rawSubject = promptInput.value.trim();
+    const selectedKind = kindSelect.value as DrawingKind;
+
+    let requestPrompt = rawSubject;
+    let requestKind = selectedKind;
+    if (inkStyleCheck.checked && rawSubject.length > 0) {
+      const built = buildInkPrompt({
+        subject: rawSubject,
+        scale:
+          explicitRole === "map" || selectedKind === "map"
+            ? "region"
+            : parchmentLayer.getScale(),
+        tier: 1,
+        kind:
+          explicitRole === "map"
+            ? "map"
+            : explicitRole === "npc"
+              ? "npc"
+              : selectedKind,
+      });
+      requestPrompt = built.prompt;
+      requestKind = built.kind;
+    }
+
     try {
       const result = await generateDrawing({
-        prompt: promptInput.value,
-        kind: kindSelect.value as DrawingKind,
+        prompt: requestPrompt,
+        kind: requestKind,
         labels: labelsCheck.checked,
         bypassCache: bypassCheck.checked,
       });
       const elapsedMs = Math.round(performance.now() - started);
       if (result.ok) {
-        renderEspressoResult(result.data, elapsedMs, explicitRole);
+        renderEspressoResult(
+          result.data,
+          rawSubject || result.data.prompt,
+          elapsedMs,
+          explicitRole,
+        );
       } else {
         espressoOutput.className = "dev-output dev-output-error";
         espressoOutput.textContent = formatError(result.error);
@@ -517,6 +586,7 @@ export function setupDevTestPanel({
       void refreshStatus();
     } finally {
       drawBtn.disabled = false;
+      quickTownBtn.disabled = false;
       quickMapBtn.disabled = false;
       quickNpcBtn.disabled = false;
     }
@@ -571,11 +641,19 @@ export function setupDevTestPanel({
 
   triggerBtn.addEventListener("click", onToggleClick);
   closeBtn.addEventListener("click", onCloseClick);
+  placeStructureBtn.addEventListener("click", () => {
+    placeLatestOnParchment("structure");
+  });
   placeMapBtn.addEventListener("click", () => {
     placeLatestOnParchment("map");
   });
   placeNpcBtn.addEventListener("click", () => {
     placeLatestOnParchment("npc");
+  });
+  quickTownBtn.addEventListener("click", () => {
+    kindSelect.value = "drawing";
+    promptInput.value = QUICK_TOWN_PROMPT;
+    void runDraw("structure");
   });
   quickMapBtn.addEventListener("click", () => {
     kindSelect.value = "map";

@@ -2,9 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildInkPrompt,
+  formatStructureLabel,
+  getTierDescriptor,
+} from "../src/inkStyle.ts";
+import {
+  fitAspectInsideRect,
+  isLinearFeaturePrompt,
+  validateRegionFit,
+} from "../src/regionFit.ts";
+import {
   parseViewBoxDimensions,
   prepareSvgForParchment,
   sanitizeSvgMarkup,
+  toMonochromeInkColor,
 } from "../src/svgSanitizer.ts";
 
 test("sanitizeSvgMarkup strips scripts, event handlers, foreignObject, and external URLs while keeping internal refs", () => {
@@ -34,6 +45,24 @@ test("sanitizeSvgMarkup strips scripts, event handlers, foreignObject, and exter
   assert.ok(result.svg.includes('viewBox="0 0 800 600"'));
 });
 
+test("sanitizeSvgMarkup normalizes saturated colors into monochrome sepia-black ink while keeping white transparent", () => {
+  const colored =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="#ffffff"/><path d="M10 10 L90 90" fill="#d12a24" stroke="royalblue"/><circle cx="50" cy="50" r="20" style="fill: rgb(0, 180, 90); stroke: none;"/></svg>';
+
+  const result = sanitizeSvgMarkup(colored, { monochromeInk: true });
+  assert.ok(result.svg.includes('fill="#ffffff"'));
+  assert.equal(result.svg.includes("#d12a24"), false);
+  assert.equal(result.svg.includes("royalblue"), false);
+  assert.equal(result.svg.includes("rgb(0, 180, 90)"), false);
+  assert.ok(result.svg.includes("stroke: none"));
+
+  // Verify near-white snaps to #ffffff and black maps to deep dark sepia ink.
+  assert.equal(toMonochromeInkColor("#fafafa"), "#ffffff");
+  assert.equal(toMonochromeInkColor("#000000"), "#1e130a");
+  assert.equal(toMonochromeInkColor("none"), "none");
+  assert.equal(toMonochromeInkColor("url(#grad1)"), "url(#grad1)");
+});
+
 test("prepareSvgForParchment extracts intrinsic dimensions and aspect ratio from F13 viewBox", () => {
   const f13Svg =
     '<svg xmlns="http://www.w3.org/2000/svg" version="1.0" width="1024" height="672" viewBox="0 0 1024 672" preserveAspectRatio="xMidYMid meet"><path d="M0 0 L100 100" fill="#222"/></svg>';
@@ -54,4 +83,104 @@ test("parseViewBoxDimensions handles valid and malformed viewBox values cleanly"
   assert.equal(parseViewBoxDimensions("0 0 0 100"), undefined);
   assert.equal(parseViewBoxDimensions("invalid"), undefined);
   assert.throws(() => sanitizeSvgMarkup("<div>not an svg</div>"));
+});
+
+test("buildInkPrompt enforces monochrome ink style, town-first scale, region expansion, and upgrade tiers", () => {
+  const townT1 = buildInkPrompt({ subject: "tavern", scale: "town", tier: 1 });
+  assert.equal(townT1.kind, "drawing");
+  assert.ok(townT1.prompt.includes("town tavern"));
+  assert.ok(townT1.prompt.includes("black ink pen drawing"));
+
+  const townT3 = buildInkPrompt({ subject: "tavern", scale: "town", tier: 3 });
+  assert.notEqual(townT3.prompt, townT1.prompt);
+  assert.ok(townT3.prompt.includes("guild"));
+  assert.equal(formatStructureLabel("tavern", 1), "Tavern");
+  assert.equal(formatStructureLabel("tavern", 3), `Tavern (T3 · ${getTierDescriptor(3).title})`);
+
+  const regionMap = buildInkPrompt({ subject: "Iceland with Reykjavík marked", scale: "region" });
+  assert.equal(regionMap.kind, "map");
+  assert.equal(regionMap.prompt, "map of Iceland with Reykjavík marked");
+});
+
+test("validateRegionFit rejects tiny rectangles, squished buildings, and overlaps while allowing lanes and background maps", () => {
+  const existing = [
+    {
+      id: "bg-map",
+      label: "Shire Map",
+      role: "map",
+      rect: { left: 50, top: 50, width: 700, height: 500 },
+    },
+    {
+      id: "struct-1",
+      label: "Tavern",
+      role: "structure",
+      rect: { left: 100, top: 100, width: 140, height: 120 },
+    },
+  ];
+
+  // Too small
+  const tooSmall = validateRegionFit({
+    rect: { left: 300, top: 300, width: 40, height: 48 },
+    existingBoxes: existing,
+    prompt: "well",
+    scale: "town",
+  });
+  assert.equal(tooSmall.valid, false);
+  if (!tooSmall.valid) {
+    assert.equal(tooSmall.code, "too_small");
+  }
+
+  // Squished aspect ratio rejected for a tavern, allowed for a cobblestone lane
+  const squishedTavern = validateRegionFit({
+    rect: { left: 300, top: 300, width: 320, height: 70 },
+    existingBoxes: existing,
+    prompt: "tavern",
+    scale: "town",
+  });
+  assert.equal(squishedTavern.valid, false);
+  if (!squishedTavern.valid) {
+    assert.equal(squishedTavern.code, "bad_aspect_ratio");
+  }
+
+  assert.equal(isLinearFeaturePrompt("cobblestone lane"), true);
+  const elongatedLane = validateRegionFit({
+    rect: { left: 300, top: 300, width: 320, height: 70 },
+    existingBoxes: existing,
+    prompt: "cobblestone lane",
+    scale: "town",
+  });
+  assert.equal(elongatedLane.valid, true);
+
+  // Overlaps existing structure
+  const overlapping = validateRegionFit({
+    rect: { left: 180, top: 150, width: 120, height: 120 },
+    existingBoxes: existing,
+    prompt: "blacksmith",
+    scale: "town",
+  });
+  assert.equal(overlapping.valid, false);
+  if (!overlapping.valid) {
+    assert.equal(overlapping.code, "overlap");
+    assert.equal(overlapping.overlappingId, "struct-1");
+  }
+
+  // Open area on top of background map is valid
+  const clearSpot = validateRegionFit({
+    rect: { left: 320, top: 120, width: 140, height: 130 },
+    existingBoxes: existing,
+    prompt: "blacksmith",
+    scale: "town",
+  });
+  assert.equal(clearSpot.valid, true);
+});
+
+test("fitAspectInsideRect preserves intrinsic aspect ratio centered inside target region", () => {
+  const fitted = fitAspectInsideRect(
+    { left: 100, top: 100, width: 200, height: 200 },
+    2, // 2:1 landscape SVG
+  );
+  assert.equal(fitted.width, 200);
+  assert.equal(fitted.height, 100);
+  assert.equal(fitted.left, 100);
+  assert.equal(fitted.top, 150);
 });

@@ -1,6 +1,8 @@
 import "./style.css";
+import { generateDrawing } from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
 import { setupFullscreenControl } from "./fullscreen";
+import { buildInkPrompt } from "./inkStyle";
 import { renderParchment } from "./parchment";
 import { createParchmentLayer } from "./parchmentLayer";
 
@@ -19,7 +21,23 @@ function boot(): void {
     throw new Error("Cartographer stage elements failed to initialize.");
   }
 
-  const parchmentLayer = createParchmentLayer({ stage });
+  const parchmentLayer = createParchmentLayer({
+    stage,
+    initialScale: "town",
+    generateItem: ({ subject, scale, tier, role, bypassCache }) => {
+      const built = buildInkPrompt({
+        subject,
+        scale,
+        tier,
+        kind: role === "map" ? "map" : role === "npc" ? "npc" : "drawing",
+      });
+      return generateDrawing({
+        prompt: built.prompt,
+        kind: built.kind,
+        ...(bypassCache !== undefined ? { bypassCache } : {}),
+      });
+    },
+  });
 
   let resizeFrame: number | undefined;
   const redraw = (): void => {
