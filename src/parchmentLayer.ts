@@ -81,6 +81,10 @@ import {
 } from "./regionFit";
 import { renderHandInkedFrame } from "./handInkedFrame";
 import {
+  createRegionSketchPad,
+  type RegionSketchPadController,
+} from "./sketchPad";
+import {
   computeRasterTargetDimensions,
   createSvgRasterCache,
   shouldReRasterize,
@@ -156,6 +160,7 @@ export interface ParchmentItemSnapshot {
 
 export interface GenerateParchmentItemRequest {
   subject: string;
+  referenceImage?: string;
   scale: MapScale;
   tier: number;
   role: ParchmentLayerRole;
@@ -560,6 +565,12 @@ const ACTION_GLYPHS = {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 12.6 Q8.4 15.6 10.2 17.6 Q14.2 11.8 19.2 6.4"/></svg>`,
   cancel:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 6.4 Q12 12 17.6 17.6"/><path d="M17.6 6.4 Q12 12 6.4 17.6"/></svg>`,
+  pen:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5 Q8.6 17.4 12.8 15.2 L19.2 8.6 Q18.4 5.9 15.4 4.8 L8.8 11.2 Q6.6 15.4 4.5 19.5 Z"/><path d="M4.5 19.5 L10.6 13.4"/><circle cx="11.5" cy="12.5" r="1.1" fill="currentColor" stroke="none"/></svg>`,
+  sketchEraser:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 15.6 L13.4 6.8 Q15 5.4 16.8 7 L19.6 9.8 Q21 11.4 19.4 13 L13 19.2 L7.6 19.2 Z"/><path d="M9.6 11 L15.8 16.8"/><path d="M4 20.6 L18.5 20.6" stroke-dasharray="2.5 2.5"/></svg>`,
+  textMode:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 6.8 Q12 5.9 18.6 6.8"/><path d="M5.4 6.8 L5.2 9.1"/><path d="M18.6 6.8 L18.8 9.1"/><path d="M12 6.5 Q11.7 12.5 12 18.6"/><path d="M8.6 18.6 Q12 18.2 15.4 18.6"/></svg>`,
 } as const;
 
 function makeGlyphImg(svgMarkup: string, inkColor = "#1f1208"): HTMLImageElement {
@@ -1030,7 +1041,7 @@ export function createParchmentLayer({
 
   dockHost.append(statusBanner, scalePopover, npcCreatorForm, toolDock);
 
-  // --- Region Selection Marquee & Floating Prompt Popover ---
+  // --- Region Selection Marquee, Freehand Ink Sketch Pad & Circular Mode/Tool Controls ---
   const regionMarquee = document.createElement("div");
   regionMarquee.className = "parchment-region-marquee";
   regionMarquee.hidden = true;
@@ -1039,51 +1050,145 @@ export function createParchmentLayer({
   marqueeFrameSvg.setAttribute("class", "ink-frame-svg");
   marqueeFrameSvg.setAttribute("aria-hidden", "true");
 
+  const sketchCanvas = document.createElement("canvas");
+  sketchCanvas.className = "parchment-sketch-canvas";
+  sketchCanvas.setAttribute("aria-label", "Freehand ink sketch pad inside selected region");
+  sketchCanvas.dataset["interactive"] = "false";
+  sketchCanvas.dataset["sketchTool"] = "pen";
+
   const regionTag = document.createElement("div");
   regionTag.className = "parchment-region-tag";
-  regionMarquee.append(marqueeFrameSvg, regionTag);
+  regionMarquee.append(marqueeFrameSvg, sketchCanvas, regionTag);
 
   const regionWarning = document.createElement("div");
   regionWarning.className = "parchment-region-warning";
   regionWarning.setAttribute("role", "alert");
   regionWarning.hidden = true;
 
-  const regionPromptBox = document.createElement("form");
-  regionPromptBox.className = "parchment-region-prompt";
-  regionPromptBox.hidden = true;
-  regionPromptBox.setAttribute("aria-label", "Draw in selected parchment region");
+  // Two circular mode buttons above the selected region: Ink Pen (default) & Text.
+  const regionModeRing = document.createElement("div");
+  regionModeRing.id = "parchment-region-mode-ring";
+  regionModeRing.className = "parchment-region-mode-ring";
+  regionModeRing.hidden = true;
+  regionModeRing.setAttribute("role", "radiogroup");
+  regionModeRing.setAttribute("aria-label", "Region drawing input mode");
 
-  const promptHeader = document.createElement("div");
-  promptHeader.className = "parchment-prompt-header";
-  const promptTitle = document.createElement("span");
-  promptTitle.className = "parchment-prompt-title";
-  const promptSizeHint = document.createElement("span");
-  promptSizeHint.className = "parchment-prompt-size";
-  promptHeader.append(promptTitle, promptSizeHint);
+  const regionModeSketchBtn = createActionCircleButton(
+    ACTION_GLYPHS.pen,
+    "Ink Pen mode",
+    "Ink Pen mode — sketch freehand directly inside the selected region",
+  );
+  regionModeSketchBtn.dataset["regionMode"] = "sketch";
+  regionModeSketchBtn.setAttribute("role", "radio");
+  regionModeSketchBtn.setAttribute("aria-checked", "true");
+
+  const regionModeTextBtn = createActionCircleButton(
+    ACTION_GLYPHS.textMode,
+    "Text mode",
+    "Text mode — describe the structure in words (optional with sketch, or text-only)",
+  );
+  regionModeTextBtn.dataset["regionMode"] = "text";
+  regionModeTextBtn.setAttribute("role", "radio");
+  regionModeTextBtn.setAttribute("aria-checked", "false");
+
+  const regionTextAttachedPip = document.createElement("span");
+  regionTextAttachedPip.className = "parchment-circle-pip";
+  regionTextAttachedPip.hidden = true;
+  regionModeTextBtn.appendChild(regionTextAttachedPip);
+
+  regionModeRing.append(regionModeSketchBtn, regionModeTextBtn);
+
+  // Floating box-free circular controls below the selected region (no rectangular prompt box).
+  const regionControlsBar = document.createElement("div");
+  regionControlsBar.id = "parchment-region-controls";
+  regionControlsBar.className = "parchment-region-controls";
+  regionControlsBar.hidden = true;
+  regionControlsBar.setAttribute("role", "dialog");
+  regionControlsBar.setAttribute("aria-label", "Sketch or describe structure in selected region");
+
+  // Circular Ink Pen tools + Confirm / Cancel row (shown in Ink Pen mode).
+  const regionSketchRing = document.createElement("div");
+  regionSketchRing.className = "parchment-region-circle-row";
+  regionSketchRing.setAttribute("role", "toolbar");
+  regionSketchRing.setAttribute("aria-label", "Sketch pen, eraser, confirm, and cancel");
+
+  const sketchPenBtn = createActionCircleButton(
+    ACTION_GLYPHS.pen,
+    "Ink Pen tool",
+    "Ink Pen · Medium — click again to cycle nib size (Fine / Medium / Bold)",
+  );
+  sketchPenBtn.dataset["sketchTool"] = "pen";
+  const sketchPenSizeDot = document.createElement("span");
+  sketchPenSizeDot.className = "parchment-size-indicator parchment-size-indicator--pen";
+  sketchPenBtn.appendChild(sketchPenSizeDot);
+
+  const sketchEraserBtn = createActionCircleButton(
+    ACTION_GLYPHS.sketchEraser,
+    "Eraser tool",
+    "Eraser · Medium — click to erase strokes, click again to cycle size",
+  );
+  sketchEraserBtn.dataset["sketchTool"] = "eraser";
+  const sketchEraserSizeDot = document.createElement("span");
+  sketchEraserSizeDot.className = "parchment-size-indicator parchment-size-indicator--eraser";
+  sketchEraserBtn.appendChild(sketchEraserSizeDot);
+
+  const sketchConfirmBtn = createActionCircleButton(
+    ACTION_GLYPHS.confirm,
+    "Confirm region drawing",
+    "Confirm & generate ink drawing from sketch / text",
+    "confirm",
+  );
+  sketchConfirmBtn.dataset["regionAction"] = "confirm";
+
+  const sketchCancelBtn = createActionCircleButton(
+    ACTION_GLYPHS.cancel,
+    "Cancel region selection",
+    "Cancel selection and discard sketch (Esc)",
+    "danger",
+  );
+  sketchCancelBtn.dataset["regionAction"] = "cancel";
+
+  regionSketchRing.append(
+    sketchPenBtn,
+    sketchEraserBtn,
+    sketchConfirmBtn,
+    sketchCancelBtn,
+  );
+
+  // Minimal underline-only text form (shown only when player clicks the circular Text mode button).
+  const regionTextForm = document.createElement("form");
+  regionTextForm.className = "parchment-region-text-form";
+  regionTextForm.hidden = true;
+  regionTextForm.setAttribute("aria-label", "Describe structure or map in text");
 
   const promptInputRow = document.createElement("div");
-  promptInputRow.className = "parchment-prompt-row";
+  promptInputRow.className = "parchment-region-text-row";
   const promptInput = document.createElement("input");
   promptInput.type = "text";
-  promptInput.className = "parchment-prompt-input";
+  promptInput.className = "parchment-region-text-input";
   promptInput.setAttribute("aria-label", "Structure or map prompt");
 
-  const promptSubmitBtn = document.createElement("button");
-  promptSubmitBtn.type = "submit";
-  promptSubmitBtn.className = "parchment-prompt-submit";
-  promptSubmitBtn.textContent = "Draw";
+  const textConfirmBtn = createActionCircleButton(
+    ACTION_GLYPHS.confirm,
+    "Confirm text drawing",
+    "Confirm & ink structure (Enter)",
+    "confirm",
+  );
+  textConfirmBtn.type = "submit";
+  textConfirmBtn.dataset["regionAction"] = "confirm-text";
 
-  const promptCancelBtn = document.createElement("button");
-  promptCancelBtn.type = "button";
-  promptCancelBtn.className = "parchment-prompt-cancel";
-  promptCancelBtn.textContent = "×";
-  promptCancelBtn.title = "Cancel selection (Esc)";
-  promptCancelBtn.setAttribute("aria-label", "Cancel region selection");
+  const textCancelBtn = createActionCircleButton(
+    ACTION_GLYPHS.cancel,
+    "Cancel region selection",
+    "Cancel selection and discard sketch (Esc)",
+    "danger",
+  );
+  textCancelBtn.dataset["regionAction"] = "cancel-text";
 
-  promptInputRow.append(promptInput, promptSubmitBtn, promptCancelBtn);
+  promptInputRow.append(promptInput, textConfirmBtn, textCancelBtn);
 
   const suggestionRow = document.createElement("div");
-  suggestionRow.className = "parchment-prompt-chips";
+  suggestionRow.className = "parchment-region-text-chips";
   for (const suggestion of TOWN_PROMPT_SUGGESTIONS) {
     const chip = document.createElement("button");
     chip.type = "button";
@@ -1093,15 +1198,18 @@ export function createParchmentLayer({
       promptInput.value = suggestion;
       promptInput.focus();
       clearPromptInlineError();
+      syncRegionControlsUi();
     });
     suggestionRow.appendChild(chip);
   }
 
+  regionTextForm.append(promptInputRow, suggestionRow);
+
   const promptErrorEl = document.createElement("div");
-  promptErrorEl.className = "parchment-prompt-error";
+  promptErrorEl.className = "parchment-region-inline-error";
   promptErrorEl.hidden = true;
 
-  regionPromptBox.append(promptHeader, promptInputRow, suggestionRow, promptErrorEl);
+  regionControlsBar.append(regionSketchRing, regionTextForm, promptErrorEl);
 
   // --- Uncommitted Preview Confirm / Cancel Bar (resource icons + grants + circular confirm/cancel) ---
   const previewConfirmCard = document.createElement("div");
@@ -1405,7 +1513,8 @@ export function createParchmentLayer({
     resourceFlyLayer,
     regionMarquee,
     regionWarning,
-    regionPromptBox,
+    regionModeRing,
+    regionControlsBar,
     previewConfirmCard,
     selectionBox,
   );
@@ -1465,6 +1574,7 @@ export function createParchmentLayer({
     landmarksDirty = true;
   };
 
+  let regionMode: "sketch" | "text" = "sketch";
   let pendingRegion:
     | {
         rect: RectBox;
@@ -2372,13 +2482,106 @@ export function createParchmentLayer({
     promptErrorEl.hidden = true;
   };
 
+  let sketchPad: RegionSketchPadController | undefined;
+
+  const syncRegionControlsUi = (): void => {
+    const isSketch = regionMode === "sketch";
+    const isGenerating = Boolean(pendingRegion?.generating);
+    const hasText = promptInput.value.trim().length > 0;
+    const hasSketch = sketchPad?.hasInk() ?? false;
+
+    regionModeSketchBtn.dataset["active"] = isSketch ? "true" : "false";
+    regionModeSketchBtn.setAttribute("aria-checked", String(isSketch));
+    regionModeSketchBtn.disabled = isGenerating;
+
+    regionModeTextBtn.dataset["active"] = !isSketch ? "true" : "false";
+    regionModeTextBtn.setAttribute("aria-checked", String(!isSketch));
+    regionModeTextBtn.disabled = isGenerating;
+    regionTextAttachedPip.hidden = !hasText;
+
+    regionSketchRing.hidden = !isSketch;
+    regionTextForm.hidden = isSketch;
+
+    const activeSketchTool = sketchPad?.getTool() ?? "pen";
+    const penPreset = sketchPad?.getPenSize();
+    const eraserPreset = sketchPad?.getEraserSize();
+
+    sketchPenBtn.dataset["active"] = activeSketchTool === "pen" ? "true" : "false";
+    sketchPenBtn.disabled = isGenerating;
+    if (penPreset) {
+      sketchPenSizeDot.style.width = `${penPreset.dotPx}px`;
+      sketchPenSizeDot.style.height = `${penPreset.dotPx}px`;
+      setInkTooltip(
+        sketchPenBtn,
+        activeSketchTool === "pen"
+          ? `Ink Pen · ${penPreset.label} (click to cycle Fine / Medium / Bold)`
+          : `Switch to Ink Pen (${penPreset.label})`,
+        "bottom",
+      );
+    }
+
+    sketchEraserBtn.dataset["active"] = activeSketchTool === "eraser" ? "true" : "false";
+    sketchEraserBtn.disabled = isGenerating;
+    if (eraserPreset) {
+      sketchEraserSizeDot.style.width = `${eraserPreset.dotPx}px`;
+      sketchEraserSizeDot.style.height = `${eraserPreset.dotPx}px`;
+      setInkTooltip(
+        sketchEraserBtn,
+        activeSketchTool === "eraser"
+          ? `Eraser · ${eraserPreset.label} (click to cycle Small / Medium / Large)`
+          : `Switch to Eraser (${eraserPreset.label})`,
+        "bottom",
+      );
+    }
+
+    sketchConfirmBtn.disabled = isGenerating;
+    sketchCancelBtn.disabled = isGenerating;
+    textConfirmBtn.disabled = isGenerating;
+    textCancelBtn.disabled = isGenerating;
+    promptInput.disabled = isGenerating;
+
+    const confirmHint =
+      hasSketch && hasText
+        ? `Confirm & ink sketch + "${promptInput.value.trim()}"`
+        : hasSketch
+          ? "Confirm & ink structure from your sketch"
+          : hasText
+            ? `Confirm & ink "${promptInput.value.trim()}"`
+            : "Sketch inside the frame or switch to Text mode, then confirm";
+    setInkTooltip(sketchConfirmBtn, confirmHint, "bottom");
+    setInkTooltip(textConfirmBtn, `${confirmHint} (Enter)`, "bottom");
+
+    const meta = MAP_SCALES.find((entry) => entry.id === activeScale) ?? MAP_SCALES[0]!;
+    promptInput.placeholder = hasSketch
+      ? "Optional label for your sketch (e.g. tavern, watchtower)..."
+      : meta.placeholder;
+
+    const canSketchNow = Boolean(pendingRegion && !isGenerating && isSketch);
+    sketchPad?.setInteractive(canSketchNow);
+    regionMarquee.dataset["sketchActive"] = canSketchNow ? "true" : "false";
+  };
+
+  sketchPad = createRegionSketchPad({
+    canvas: sketchCanvas,
+    onStrokeChange: () => {
+      clearPromptInlineError();
+      syncRegionControlsUi();
+    },
+  });
+
   const dismissPendingRegion = (): void => {
     window.clearTimeout(invalidMarqueeTimer);
     pendingRegion = undefined;
+    regionMode = "sketch";
+    sketchPad?.setInteractive(false);
+    sketchPad?.clear();
     regionMarquee.hidden = true;
     delete regionMarquee.dataset["state"];
+    delete regionMarquee.dataset["sketchActive"];
     regionWarning.hidden = true;
-    regionPromptBox.hidden = true;
+    regionModeRing.hidden = true;
+    regionControlsBar.hidden = true;
+    promptInput.value = "";
     clearPromptInlineError();
   };
 
@@ -2417,10 +2620,9 @@ export function createParchmentLayer({
       }
     }
 
-    promptTitle.textContent = progression.sandboxMode
-      ? `Draw (${meta.label} · Sandbox)`
-      : `Draw (${meta.label} scale)`;
-    promptInput.placeholder = meta.placeholder;
+    promptInput.placeholder = sketchPad?.hasInk()
+      ? "Optional label for your sketch (e.g. tavern, watchtower)..."
+      : meta.placeholder;
     suggestionRow.hidden = activeScale !== "town";
   };
 
@@ -4734,7 +4936,9 @@ export function createParchmentLayer({
   const showFitWarningAtRegion = (rect: RectBox, message: string): void => {
     window.clearTimeout(invalidMarqueeTimer);
     renderMarquee(rect, "invalid", "Cannot fit");
-    regionPromptBox.hidden = true;
+    regionModeRing.hidden = true;
+    regionControlsBar.hidden = true;
+    sketchPad?.setInteractive(false);
     regionWarning.textContent = message;
     regionWarning.hidden = false;
     positionFloatingNearRect(regionWarning, rect, 290, 56);
@@ -4748,43 +4952,109 @@ export function createParchmentLayer({
     }, 3600);
   };
 
+  const positionRegionControls = (rect: RectBox): void => {
+    const { width: stageW, height: stageH } = getStageSize();
+    const centerX = rect.left + rect.width * 0.5;
+    const margin = 14;
+
+    // Position the two circular mode buttons (Ink Pen / Text) centered just above the region.
+    const modeRingW = 92;
+    const modeRingH = 40;
+    const modeLeft = clamp(centerX - modeRingW * 0.5, margin, Math.max(margin, stageW - modeRingW - margin));
+    const modeTop =
+      rect.top >= modeRingH + 22
+        ? rect.top - modeRingH - 12
+        : Math.min(stageH - modeRingH - 124, rect.top + 8);
+    regionModeRing.style.left = `${Math.round(modeLeft)}px`;
+    regionModeRing.style.top = `${Math.round(Math.max(margin, modeTop))}px`;
+
+    // Position circular sketch tools / minimal text line centered just below the region.
+    const controlsW = regionMode === "text" ? Math.min(340, stageW - 28) : 196;
+    const controlsH = regionMode === "text" ? (activeScale === "town" ? 96 : 64) : 56;
+    const controlsLeft = clamp(
+      centerX - controlsW * 0.5,
+      margin,
+      Math.max(margin, stageW - controlsW - margin),
+    );
+    const belowTop = rect.top + rect.height + 12;
+    const bottomLimit = Math.max(margin, stageH - controlsH - 76);
+    const controlsTop =
+      belowTop <= bottomLimit
+        ? belowTop
+        : Math.max(margin, rect.top - controlsH - 60);
+    regionControlsBar.style.left = `${Math.round(controlsLeft)}px`;
+    regionControlsBar.style.top = `${Math.round(controlsTop)}px`;
+  };
+
   const openRegionPrompt = (rect: RectBox): void => {
     window.clearTimeout(invalidMarqueeTimer);
     pendingRegion = { rect, generating: false };
+    regionMode = "sketch";
     regionWarning.hidden = true;
     renderMarquee(
       rect,
       "valid",
-      `${Math.round(rect.width)}×${Math.round(rect.height)}px`,
+      `${Math.round(rect.width)}×${Math.round(rect.height)}px · Sketch`,
     );
-    promptSizeHint.textContent = `${Math.round(rect.width)}×${Math.round(rect.height)}px`;
+    sketchPad?.resize(rect.width, rect.height);
+    sketchPad?.clear();
+    sketchPad?.setTool("pen");
     promptInput.value = "";
-    promptInput.disabled = false;
-    promptSubmitBtn.disabled = false;
     clearPromptInlineError();
 
-    regionPromptBox.hidden = false;
-    positionFloatingNearRect(
-      regionPromptBox,
-      rect,
-      320,
-      activeScale === "town" ? 132 : 96,
-    );
-    promptInput.focus();
+    regionModeRing.hidden = false;
+    regionControlsBar.hidden = false;
+    syncRegionControlsUi();
+    positionRegionControls(rect);
   };
 
-  const onRegionPromptSubmit = async (event: SubmitEvent): Promise<void> => {
-    event.preventDefault();
+  const setPendingRegionMode = (nextMode: "sketch" | "text"): void => {
+    if (!pendingRegion || pendingRegion.generating) {
+      return;
+    }
+    regionMode = nextMode;
+    clearPromptInlineError();
+    const rect = pendingRegion.rect;
+    regionTag.textContent =
+      nextMode === "sketch"
+        ? `${Math.round(rect.width)}×${Math.round(rect.height)}px · Sketch`
+        : `${Math.round(rect.width)}×${Math.round(rect.height)}px · Text`;
+    syncRegionControlsUi();
+    positionRegionControls(rect);
+    if (nextMode === "text") {
+      promptInput.focus();
+    }
+  };
+
+  const submitPendingRegion = async (): Promise<void> => {
     if (!pendingRegion || pendingRegion.generating) {
       return;
     }
 
-    const subject = promptInput.value.trim();
+    const rawText = promptInput.value.trim();
+    const referenceImage = sketchPad?.exportReferencePng();
+    const hasReferenceImage = Boolean(referenceImage);
     const targetRole = defaultRoleForScale(activeScale);
+
+    if (!rawText && !hasReferenceImage) {
+      const hint =
+        regionMode === "sketch"
+          ? "Sketch inside the frame or switch to Text mode before confirming."
+          : "Describe what to draw or switch to Ink Pen mode to sketch.";
+      promptErrorEl.textContent = hint;
+      promptErrorEl.hidden = false;
+      showStatusMessage(hint, "warning", 3800);
+      if (regionMode === "text") {
+        promptInput.focus();
+      }
+      return;
+    }
+
     const fit = validateRegionFit({
       rect: pendingRegion.rect,
       existingBoxes: getExistingBoxes(),
-      prompt: subject,
+      prompt: rawText,
+      hasReferenceImage,
       scale: activeScale,
       targetRole,
     });
@@ -4794,7 +5064,9 @@ export function createParchmentLayer({
       promptErrorEl.hidden = false;
       renderMarquee(pendingRegion.rect, "invalid", "Cannot fit");
       showStatusMessage(fit.message, "warning", 4800);
-      promptInput.focus();
+      if (regionMode === "text") {
+        promptInput.focus();
+      }
       return;
     }
 
@@ -4826,12 +5098,15 @@ export function createParchmentLayer({
     // Do NOT deduct resources upfront — evaluate dynamically via Gemini and preview with Confirm/Cancel!
     pendingRegion.generating = true;
     clearPromptInlineError();
-    promptInput.disabled = true;
-    promptSubmitBtn.disabled = true;
-    regionPromptBox.hidden = true;
-    renderMarquee(targetRect, "generating", `Inking "${subject}"…`);
+    regionModeRing.hidden = true;
+    regionControlsBar.hidden = true;
+    sketchPad?.setInteractive(false);
+    regionMarquee.dataset["sketchActive"] = "false";
+
+    const statusSubject = rawText || "your sketch";
+    renderMarquee(targetRect, "generating", `Inking ${rawText ? `"${rawText}"` : "sketch"}…`);
     showStatusMessage(
-      `Sketching "${subject}" & appraising town value (${activeScale} scale)…`,
+      `Inking ${statusSubject} & appraising town value (${activeScale} scale)…`,
       "info",
     );
 
@@ -4839,7 +5114,8 @@ export function createParchmentLayer({
       const mapContext = getMapContext();
       const [result, evalResult] = await Promise.all([
         generateItem({
-          subject,
+          subject: rawText,
+          ...(referenceImage !== undefined ? { referenceImage } : {}),
           scale: activeScale,
           tier: MIN_STRUCTURE_TIER,
           role: targetRole,
@@ -4847,7 +5123,8 @@ export function createParchmentLayer({
         }),
         evaluateStructure
           ? evaluateStructure({
-              subject,
+              ...(rawText ? { subject: rawText } : {}),
+              ...(referenceImage !== undefined ? { referenceImage } : {}),
               scale: activeScale,
               tier: MIN_STRUCTURE_TIER,
               regionAreaRatio,
@@ -4861,23 +5138,28 @@ export function createParchmentLayer({
       if (!result.ok) {
         if (pendingRegion) {
           pendingRegion.generating = false;
-          promptInput.disabled = false;
-          promptSubmitBtn.disabled = false;
           renderMarquee(targetRect, "invalid", "Retry");
-          regionPromptBox.hidden = false;
+          regionModeRing.hidden = false;
+          regionControlsBar.hidden = false;
+          syncRegionControlsUi();
+          positionRegionControls(targetRect);
           promptErrorEl.textContent = formatApiError(result.error);
           promptErrorEl.hidden = false;
-          promptInput.focus();
+          if (regionMode === "text") {
+            promptInput.focus();
+          }
         }
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
       }
 
+      const fallbackSubject =
+        rawText || (targetRole === "map" ? "Sketched Map" : "Sketched Structure");
       const evaluation =
         evalResult && evalResult.ok
           ? evalResult.data.evaluation
           : computeFallbackStructureEconomy({
-              subject,
+              subject: fallbackSubject,
               scale: activeScale,
               tier: MIN_STRUCTURE_TIER,
               regionAreaRatio,
@@ -4885,6 +5167,8 @@ export function createParchmentLayer({
             });
       const source: "gemini" | "fallback" =
         evalResult && evalResult.ok ? "gemini" : "fallback";
+      const resolvedSubject =
+        rawText || evaluation.inferredSubject?.trim() || fallbackSubject;
 
       const prepared = prepareSvgForParchment(result.data.svg, {
         monochromeInk: true,
@@ -4904,8 +5188,8 @@ export function createParchmentLayer({
       dismissPendingRegion();
       openPreview({
         kind: "structure",
-        subject,
-        label: formatStructureLabel(subject, MIN_STRUCTURE_TIER),
+        subject: resolvedSubject,
+        label: formatStructureLabel(resolvedSubject, MIN_STRUCTURE_TIER),
         npcRole: undefined,
         role: targetRole,
         scaleLevel: activeScale,
@@ -4939,10 +5223,11 @@ export function createParchmentLayer({
       const msg = error instanceof Error ? error.message : "Failed to generate drawing.";
       if (pendingRegion) {
         pendingRegion.generating = false;
-        promptInput.disabled = false;
-        promptSubmitBtn.disabled = false;
         renderMarquee(targetRect, "invalid", "Error");
-        regionPromptBox.hidden = false;
+        regionModeRing.hidden = false;
+        regionControlsBar.hidden = false;
+        syncRegionControlsUi();
+        positionRegionControls(targetRect);
         promptErrorEl.textContent = msg;
         promptErrorEl.hidden = false;
       }
@@ -4950,11 +5235,76 @@ export function createParchmentLayer({
     }
   };
 
-  regionPromptBox.addEventListener("submit", (event) => {
-    void onRegionPromptSubmit(event);
+  regionModeRing.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
   });
 
-  promptCancelBtn.addEventListener("click", () => {
+  regionControlsBar.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+  });
+
+  regionModeSketchBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setPendingRegionMode("sketch");
+  });
+
+  regionModeTextBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setPendingRegionMode("text");
+  });
+
+  sketchPenBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!pendingRegion || pendingRegion.generating || !sketchPad) {
+      return;
+    }
+    if (sketchPad.getTool() === "pen") {
+      const next = sketchPad.cyclePenSize();
+      regionTag.textContent = `Ink Pen · ${next.label}`;
+    } else {
+      sketchPad.setTool("pen");
+      regionTag.textContent = `Ink Pen · ${sketchPad.getPenSize().label}`;
+    }
+    syncRegionControlsUi();
+  });
+
+  sketchEraserBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!pendingRegion || pendingRegion.generating || !sketchPad) {
+      return;
+    }
+    if (sketchPad.getTool() === "eraser") {
+      const next = sketchPad.cycleEraserSize();
+      regionTag.textContent = `Eraser · ${next.label}`;
+    } else {
+      sketchPad.setTool("eraser");
+      regionTag.textContent = `Eraser · ${sketchPad.getEraserSize().label}`;
+    }
+    syncRegionControlsUi();
+  });
+
+  sketchConfirmBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    void submitPendingRegion();
+  });
+
+  sketchCancelBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    dismissPendingRegion();
+  });
+
+  promptInput.addEventListener("input", () => {
+    clearPromptInlineError();
+    syncRegionControlsUi();
+  });
+
+  regionTextForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitPendingRegion();
+  });
+
+  textCancelBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
     dismissPendingRegion();
   });
 
@@ -6024,6 +6374,7 @@ export function createParchmentLayer({
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
     discardPendingPreview(true);
+    sketchPad?.destroy();
     svgRasterCache.dispose();
     listeners.clear();
     progressionListeners.clear();

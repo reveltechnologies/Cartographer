@@ -255,6 +255,7 @@ export interface BuildInkPromptOptions {
   scale: MapScale;
   tier?: number;
   kind?: DrawingKind;
+  hasReferenceImage?: boolean;
 }
 
 /**
@@ -269,40 +270,51 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
   const tier = options.tier ?? 1;
   const tierDesc = getTierDescriptor(tier);
   const subjectWithoutArticle = cleanSubject.replace(/^(?:a|an|the)\s+/i, "");
+  const hasRef = Boolean(options.hasReferenceImage);
 
   if (options.kind === "npc") {
     const tierAdj = tier > 1 ? `${tierDesc.title.toLowerCase()} ` : "";
     const hasMedieval = /^medieval\b/i.test(subjectWithoutArticle);
     const medievalPrefix = hasMedieval ? "" : "medieval ";
+    const refClause = hasRef ? " matching this reference sketch" : "";
     return {
       kind: "npc",
-      prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle}, ${NPC_INK_STYLE_SUFFIX}`,
+      prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle || "townsperson"}${refClause}, ${NPC_INK_STYLE_SUFFIX}`,
     };
   }
 
   if (options.scale === "region" || options.scale === "continent" || options.kind === "map") {
     // F13 map mode requires clean "map of <place>" wording without extra style meta-clauses.
+    if (hasRef && !cleanSubject) {
+      return {
+        kind: "map",
+        prompt: "map matching this hand-drawn reference sketch",
+      };
+    }
     const mapCore = /\bmap\b/i.test(cleanSubject)
       ? cleanSubject
       : `map of ${cleanSubject}`;
     return {
       kind: "map",
-      prompt: mapCore,
+      prompt: hasRef ? `${mapCore} matching this reference sketch` : mapCore,
     };
   }
 
-  const architecturalSubject = normalizeStructureSubject(subjectWithoutArticle);
+  const architecturalSubject = cleanSubject
+    ? normalizeStructureSubject(subjectWithoutArticle)
+    : "architectural building landmark exterior with pitched roof, walls, and doorway";
+  const refClause = hasRef ? " matching this hand-drawn reference sketch" : "";
 
   if (options.scale === "district") {
     return {
       kind: "drawing",
-      prompt: `a ${tierDesc.architecturalDetail} town district ${architecturalSubject}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
+      prompt: `a ${tierDesc.architecturalDetail} town district ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
     };
   }
 
   // Default: town-first scale (small town structures, landmarks, lanes).
   return {
     kind: "drawing",
-    prompt: `a ${tierDesc.architecturalDetail} town ${architecturalSubject}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
+    prompt: `a ${tierDesc.architecturalDetail} town ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
   };
 }

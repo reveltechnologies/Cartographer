@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { DEFAULT_ESPRESSO_BASE_URL, redactSecrets } from "./env.js";
 import { SlidingWindowRateLimiter } from "./rateLimiter.js";
 import {
@@ -8,6 +9,7 @@ import {
 } from "./svgCache.js";
 import {
   ApiServiceError,
+  type ApiProvider,
   type DrawingKind,
   type EspressoDrawRequest,
   type EspressoDrawResult,
@@ -20,6 +22,73 @@ export const ESPRESSO_RATE_LIMIT_PER_SECOND = 2;
 export const ESPRESSO_RATE_LIMIT_WINDOW_MS = 1_000;
 export const ESPRESSO_DEFAULT_TIMEOUT_MS = 300_000;
 export const ESPRESSO_MAX_PROMPT_LENGTH = 8_000;
+export const ESPRESSO_MAX_REFERENCE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+const REFERENCE_IMAGE_DATA_URL_RE =
+  /^data:(image\/(?:png|jpeg|jpg));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+export interface ValidatedReferenceImage {
+  mimeType: "image/png" | "image/jpeg";
+  base64Data: string;
+  dataUrl: string;
+  byteLength: number;
+  sha256: string;
+}
+
+export function validateReferenceImageDataUrl(
+  raw: string,
+  provider: ApiProvider = "espresso",
+): ValidatedReferenceImage {
+  const trimmed = raw.trim();
+  const match = REFERENCE_IMAGE_DATA_URL_RE.exec(trimmed);
+  if (!match?.[1] || !match[2]) {
+    throw new ApiServiceError({
+      status: 400,
+      code: "invalid_request",
+      param: "referenceImage",
+      provider,
+      retryable: false,
+      message:
+        "Reference image must be a base64 data URL with MIME type image/png or image/jpeg.",
+    });
+  }
+
+  const rawMime = match[1].toLowerCase();
+  const mimeType: "image/png" | "image/jpeg" =
+    rawMime === "image/png" ? "image/png" : "image/jpeg";
+  const base64Data = match[2].replace(/\s+/g, "");
+  const decoded = Buffer.from(base64Data, "base64");
+  if (decoded.byteLength === 0) {
+    throw new ApiServiceError({
+      status: 400,
+      code: "invalid_request",
+      param: "referenceImage",
+      provider,
+      retryable: false,
+      message: "Reference image payload is empty.",
+    });
+  }
+  if (decoded.byteLength > ESPRESSO_MAX_REFERENCE_IMAGE_BYTES) {
+    throw new ApiServiceError({
+      status: 413,
+      code: "request_too_large",
+      param: "referenceImage",
+      provider,
+      retryable: false,
+      message: "Reference image exceeds the 5 MB size limit.",
+    });
+  }
+
+  const dataUrl = `data:${mimeType};base64,${base64Data}`;
+  const sha256 = crypto.createHash("sha256").update(decoded).digest("hex");
+  return {
+    mimeType,
+    base64Data,
+    dataUrl,
+    byteLength: decoded.byteLength,
+    sha256,
+  };
+}
 
 export const ESPRESSO_SUPPORTED_LANGUAGES: ReadonlySet<string> = new Set([
   "en",
@@ -252,19 +321,25 @@ export class EspressoClient {
 
   async generateDrawing(request: EspressoDrawRequest): Promise<EspressoDrawResult> {
     const rawPrompt = typeof request.prompt === "string" ? request.prompt.trim() : "";
-    if (!rawPrompt) {
+    const rawReferenceImage =
+      typeof request.referenceImage === "string" ? request.referenceImage.trim() : "";
+    const validatedImage = rawReferenceImage
+      ? validateReferenceImageDataUrl(rawReferenceImage, "espresso")
+      : undefined;
+
+    if (!rawPrompt && !validatedImage) {
       throw new ApiServiceError({
         status: 400,
         code: "invalid_request",
         param: "prompt",
         provider: "espresso",
         retryable: false,
-        message: "Prompt must be a non-empty string.",
+        message: "Provide either a non-empty prompt or a reference image.",
       });
     }
 
     const kind: DrawingKind = request.kind ?? "auto";
-    const resolvedPrompt = resolveEspressoPrompt(rawPrompt, kind);
+    const resolvedPrompt = rawPrompt ? resolveEspressoPrompt(rawPrompt, kind) : "";
     if (resolvedPrompt.length > ESPRESSO_MAX_PROMPT_LENGTH) {
       throw new ApiServiceError({
         status: 413,
@@ -295,6 +370,9 @@ export class EspressoClient {
       labels,
       language,
       photo,
+      ...(validatedImage !== undefined
+        ? { referenceImageHash: validatedImage.sha256 }
+        : {}),
     });
 
     if (!request.bypassCache) {
@@ -322,8 +400,11 @@ export class EspressoClient {
 
     const execution = this.fetchAndCache({
       cacheKey,
-      prompt: rawPrompt,
+      prompt: rawPrompt || "[reference sketch]",
       resolvedPrompt,
+      ...(validatedImage !== undefined
+        ? { referenceImageDataUrl: validatedImage.dataUrl }
+        : {}),
       kind,
       labels,
       language,
@@ -348,6 +429,7 @@ export class EspressoClient {
     cacheKey: string;
     prompt: string;
     resolvedPrompt: string;
+    referenceImageDataUrl?: string;
     kind: DrawingKind;
     labels: boolean;
     language: string;
@@ -355,9 +437,21 @@ export class EspressoClient {
   }): Promise<CachedSvgEntry> {
     await this.rateLimiter.acquire();
 
+    const userContent: unknown = params.referenceImageDataUrl
+      ? [
+          {
+            type: "image_url",
+            image_url: { url: params.referenceImageDataUrl },
+          },
+          ...(params.resolvedPrompt
+            ? [{ type: "text", text: params.resolvedPrompt }]
+            : []),
+        ]
+      : params.resolvedPrompt;
+
     const payload: Record<string, unknown> = {
       model: ESPRESSO_MODEL,
-      messages: [{ role: "user", content: params.resolvedPrompt }],
+      messages: [{ role: "user", content: userContent }],
     };
     if (params.labels) {
       payload["labels"] = true;

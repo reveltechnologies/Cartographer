@@ -13,6 +13,7 @@ export interface SvgCacheKeyInput {
   labels: boolean;
   language: string;
   photo: boolean;
+  referenceImageHash?: string;
 }
 
 export interface CachedSvgEntry {
@@ -51,13 +52,17 @@ export function normalizePromptForCache(prompt: string): string {
 }
 
 export function buildSvgCacheKey(input: SvgCacheKeyInput): string {
-  const canonical = JSON.stringify({
+  const payload: Record<string, unknown> = {
     v: 1,
     prompt: normalizePromptForCache(input.resolvedPrompt),
     labels: input.labels,
     language: input.language,
     photo: input.photo,
-  });
+  };
+  if (input.referenceImageHash) {
+    payload["referenceImageHash"] = input.referenceImageHash;
+  }
+  const canonical = JSON.stringify(payload);
   return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 

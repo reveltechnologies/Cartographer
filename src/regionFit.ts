@@ -33,6 +33,7 @@ export interface ValidateRegionFitInput {
   rect: RectBox;
   existingBoxes: ReadonlyArray<ExistingPlacedBox>;
   prompt?: string;
+  hasReferenceImage?: boolean;
   scale?: MapScale;
   targetRole?: "map" | "structure" | "npc";
 }
@@ -86,15 +87,22 @@ export function rectsOverlap(a: RectBox, b: RectBox, inset = OVERLAP_INSET_PX): 
  * existing placed structures/NPCs.
  */
 export function validateRegionFit(input: ValidateRegionFitInput): FitValidationResult {
-  const { rect, existingBoxes, prompt, scale = "town", targetRole = "structure" } = input;
+  const {
+    rect,
+    existingBoxes,
+    prompt,
+    hasReferenceImage = false,
+    scale = "town",
+    targetRole = "structure",
+  } = input;
   const width = Math.max(0, rect.width);
   const height = Math.max(0, rect.height);
 
-  if (prompt !== undefined && prompt.trim().length === 0) {
+  if (prompt !== undefined && prompt.trim().length === 0 && !hasReferenceImage) {
     return {
       valid: false,
       code: "empty_prompt",
-      message: "Enter what to draw in this area (e.g. tavern, blacksmith, well, lane).",
+      message: "Sketch inside the region or enter what to draw (e.g. tavern, blacksmith, well, lane).",
     };
   }
 

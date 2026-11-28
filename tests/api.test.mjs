@@ -645,3 +645,130 @@ test("HTTP server exposes health, F13 draw, and Gemini NPC endpoints without lea
     }
   });
 });
+
+test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference images with validation and caching", async () => {
+  await withTempDir(async (dir) => {
+    const samplePngA =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    const samplePngB =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    const capturedPayloads = [];
+    const client = new EspressoClient({
+      apiKey: "espresso-ref-secret",
+      baseUrl: "https://example.invalid/v1",
+      cache: new SvgPromptCache({ cacheDir: path.join(dir, "ref-cache") }),
+      fetchImpl: async (_url, init) => {
+        capturedPayloads.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><path d="M10 10 L118 118" fill="none" stroke="#111"/></svg>`,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    // Reference image + optional text sends OpenAI multimodal content array
+    const first = await client.generateDrawing({
+      prompt: "stone watchtower matching this reference sketch",
+      referenceImage: samplePngA,
+      kind: "drawing",
+    });
+    assert.equal(first.cached, false);
+    assert.equal(capturedPayloads.length, 1);
+    const firstContent = capturedPayloads[0].messages[0].content;
+    assert.ok(Array.isArray(firstContent));
+    assert.equal(firstContent[0].type, "image_url");
+    assert.equal(firstContent[0].image_url.url, samplePngA);
+    assert.equal(firstContent[1].type, "text");
+
+    // Same reference image + prompt hits memory cache
+    const cachedHit = await client.generateDrawing({
+      prompt: "stone watchtower matching this reference sketch",
+      referenceImage: samplePngA,
+      kind: "drawing",
+    });
+    assert.equal(cachedHit.cached, true);
+    assert.equal(capturedPayloads.length, 1);
+
+    // Reference image only (empty prompt) is accepted and does not collide with different sketch
+    const sketchOnly = await client.generateDrawing({
+      referenceImage: samplePngB,
+      kind: "drawing",
+    });
+    assert.equal(sketchOnly.cached, false);
+    assert.notEqual(sketchOnly.cacheKey, first.cacheKey);
+    const secondContent = capturedPayloads[1].messages[0].content;
+    assert.ok(Array.isArray(secondContent));
+    assert.equal(secondContent.length, 1);
+    assert.equal(secondContent[0].type, "image_url");
+
+    // Rejects invalid MIME type cleanly with 400
+    await assert.rejects(
+      () => client.generateDrawing({ referenceImage: "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }),
+      (err) => err instanceof ApiServiceError && err.status === 400 && err.param === "referenceImage",
+    );
+
+    // Rejects >5 MB reference image with 413
+    const hugeBase64 = Buffer.alloc(5 * 1024 * 1024 + 64, 1).toString("base64");
+    await assert.rejects(
+      () => client.generateDrawing({ referenceImage: `data:image/png;base64,${hugeBase64}` }),
+      (err) => err instanceof ApiServiceError && err.status === 413 && err.param === "referenceImage",
+    );
+
+    // Gemini evaluateStructure sends inlineData and returns inferredSubject when subject is empty
+    let capturedGeminiBody;
+    const compiler = new GeminiNpcCompiler({
+      apiKey: "gemini-ref-secret",
+      model: "gemini-3.8-flash",
+      fetchImpl: async (_url, init) => {
+        capturedGeminiBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        cost: { ink: 14, coins: 18, supplies: 6 },
+                        housingSlots: 2,
+                        visitYield: { ink: 3, coins: 8, supplies: 4 },
+                        sizeCategory: "medium",
+                        concealsInside: true,
+                        inferredSubject: "Stone Watchtower",
+                        summary: "Sturdy sketched stone watchtower overlooking the lane.",
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    const evalRes = await compiler.evaluateStructure({
+      referenceImage: samplePngA,
+      scale: "town",
+      tier: 1,
+      regionAreaRatio: 0.08,
+      widthPx: 220,
+      heightPx: 190,
+    });
+    assert.equal(evalRes.evaluation.inferredSubject, "Stone Watchtower");
+    assert.equal(evalRes.evaluation.housingSlots, 2);
+    const geminiParts = capturedGeminiBody.contents[0].parts;
+    assert.equal(geminiParts[0].inlineData.mimeType, "image/png");
+    assert.ok(geminiParts[0].inlineData.data.length > 10);
+  });
+});

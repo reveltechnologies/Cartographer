@@ -13,7 +13,7 @@ import type {
   NpcLoopStep,
 } from "./types.js";
 
-const MAX_BODY_BYTES = 128 * 1024;
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const LOCALHOST_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
 export interface ApiHttpServerHandle {
@@ -82,7 +82,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
         code: "request_too_large",
         provider: "server",
         retryable: false,
-        message: "Request body exceeds the 128 KB limit.",
+        message: "Request body exceeds the 8 MB limit.",
       } satisfies ApiErrorPayload;
     }
     chunks.push(buf);
@@ -134,9 +134,13 @@ function parseDrawingKind(value: unknown): DrawingKind | undefined {
 }
 
 function parseDrawRequest(body: Record<string, unknown>): EspressoDrawRequest {
-  const req: EspressoDrawRequest = {
-    prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
-  };
+  const req: EspressoDrawRequest = {};
+  if (typeof body["prompt"] === "string") {
+    req.prompt = body["prompt"];
+  }
+  if (typeof body["referenceImage"] === "string" && body["referenceImage"].trim()) {
+    req.referenceImage = body["referenceImage"];
+  }
   const kind = parseDrawingKind(body["kind"]);
   if (kind !== undefined) {
     req.kind = kind;
@@ -190,7 +194,6 @@ function parseEvaluateStructureRequest(
   body: Record<string, unknown>,
 ): EvaluateStructureRequest {
   const req: EvaluateStructureRequest = {
-    subject: typeof body["subject"] === "string" ? body["subject"] : "",
     scale: parseMapScale(body["scale"]),
     tier: typeof body["tier"] === "number" && Number.isFinite(body["tier"]) ? body["tier"] : 1,
     regionAreaRatio:
@@ -198,6 +201,12 @@ function parseEvaluateStructureRequest(
         ? body["regionAreaRatio"]
         : 0.06,
   };
+  if (typeof body["subject"] === "string") {
+    req.subject = body["subject"];
+  }
+  if (typeof body["referenceImage"] === "string" && body["referenceImage"].trim()) {
+    req.referenceImage = body["referenceImage"];
+  }
   if (typeof body["widthPx"] === "number" && Number.isFinite(body["widthPx"])) {
     req.widthPx = body["widthPx"];
   }

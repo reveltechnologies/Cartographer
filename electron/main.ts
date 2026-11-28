@@ -60,9 +60,13 @@ function registerIpcHandlers(service: CartographerApiService): void {
 
   ipcMain.handle("api:generate-drawing", (_event, rawRequest: unknown) => {
     const body = isRecord(rawRequest) ? rawRequest : {};
-    const request: EspressoDrawRequest = {
-      prompt: typeof body["prompt"] === "string" ? body["prompt"] : "",
-    };
+    const request: EspressoDrawRequest = {};
+    if (typeof body["prompt"] === "string") {
+      request.prompt = body["prompt"];
+    }
+    if (typeof body["referenceImage"] === "string" && body["referenceImage"].trim()) {
+      request.referenceImage = body["referenceImage"];
+    }
     const kind = body["kind"];
     if (
       kind === "auto" ||
@@ -114,7 +118,6 @@ function registerIpcHandlers(service: CartographerApiService): void {
         ? rawScale
         : "town";
     const request: EvaluateStructureRequest = {
-      subject: typeof body["subject"] === "string" ? body["subject"] : "",
       scale,
       tier:
         typeof body["tier"] === "number" && Number.isFinite(body["tier"])
@@ -126,6 +129,12 @@ function registerIpcHandlers(service: CartographerApiService): void {
           ? body["regionAreaRatio"]
           : 0.06,
     };
+    if (typeof body["subject"] === "string") {
+      request.subject = body["subject"];
+    }
+    if (typeof body["referenceImage"] === "string" && body["referenceImage"].trim()) {
+      request.referenceImage = body["referenceImage"];
+    }
     if (typeof body["widthPx"] === "number" && Number.isFinite(body["widthPx"])) {
       request.widthPx = body["widthPx"];
     }

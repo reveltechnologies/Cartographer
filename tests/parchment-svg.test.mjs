@@ -16,6 +16,11 @@ import {
   validateRegionFit,
 } from "../src/regionFit.ts";
 import {
+  cycleSketchSizeIndex,
+  ERASER_SIZE_PRESETS,
+  PEN_SIZE_PRESETS,
+} from "../src/sketchPad.ts";
+import {
   computeRasterTargetDimensions,
   createSvgRasterCache,
   shouldReRasterize,
@@ -359,4 +364,71 @@ test("svgRasterizer computes stable bucketed HiDPI dimensions and avoids re-rast
   assert.equal(res, undefined);
   assert.equal(cache.getCached("data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E", 200, 150, 1.33, 1), undefined);
   cache.dispose();
+});
+
+test("sketch-and-text region flow validates reference sketches, builds sketch ink prompts, and cycles pen/eraser sizes", () => {
+  // Fit validation permits empty text when a reference sketch is drawn, while still enforcing size/overlap
+  const existing = [
+    { id: "s1", label: "Tavern", role: "structure", rect: { left: 100, top: 100, width: 120, height: 120 } },
+  ];
+  const emptyWithoutSketch = validateRegionFit({
+    rect: { left: 300, top: 120, width: 160, height: 140 },
+    existingBoxes: existing,
+    prompt: "",
+    hasReferenceImage: false,
+    scale: "town",
+  });
+  assert.equal(emptyWithoutSketch.valid, false);
+  if (!emptyWithoutSketch.valid) {
+    assert.equal(emptyWithoutSketch.code, "empty_prompt");
+  }
+
+  const sketchOnlyValid = validateRegionFit({
+    rect: { left: 300, top: 120, width: 160, height: 140 },
+    existingBoxes: existing,
+    prompt: "",
+    hasReferenceImage: true,
+    scale: "town",
+  });
+  assert.equal(sketchOnlyValid.valid, true);
+
+  const sketchOverlap = validateRegionFit({
+    rect: { left: 150, top: 130, width: 140, height: 130 },
+    existingBoxes: existing,
+    prompt: "",
+    hasReferenceImage: true,
+    scale: "town",
+  });
+  assert.equal(sketchOverlap.valid, false);
+  if (!sketchOverlap.valid) {
+    assert.equal(sketchOverlap.code, "overlap");
+  }
+
+  // Sketch ink prompts preserve architecture-only guardrails & bold ink style with or without text
+  const sketchPromptNoText = buildInkPrompt({
+    subject: "",
+    scale: "town",
+    tier: 1,
+    kind: "drawing",
+    hasReferenceImage: true,
+  });
+  assert.match(sketchPromptNoText.prompt, /reference sketch/i);
+  assert.match(sketchPromptNoText.prompt, /no people/i);
+
+  const sketchPromptWithText = buildInkPrompt({
+    subject: "windmill",
+    scale: "town",
+    tier: 1,
+    kind: "drawing",
+    hasReferenceImage: true,
+  });
+  assert.match(sketchPromptWithText.prompt, /windmill/i);
+  assert.match(sketchPromptWithText.prompt, /reference sketch/i);
+
+  // Pen & eraser size presets cycle cleanly through Fine/Medium/Bold & Small/Medium/Large
+  assert.equal(PEN_SIZE_PRESETS.length, 3);
+  assert.equal(ERASER_SIZE_PRESETS.length, 3);
+  assert.equal(cycleSketchSizeIndex(0, PEN_SIZE_PRESETS.length), 1);
+  assert.equal(cycleSketchSizeIndex(1, PEN_SIZE_PRESETS.length), 2);
+  assert.equal(cycleSketchSizeIndex(2, PEN_SIZE_PRESETS.length), 0);
 });

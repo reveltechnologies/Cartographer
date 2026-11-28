@@ -3,6 +3,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   redactSecrets,
 } from "./env.js";
+import { validateReferenceImageDataUrl } from "./espressoClient.js";
 import {
   ApiServiceError,
   type CompiledNpcLoop,
@@ -163,6 +164,7 @@ const STRUCTURE_EVALUATION_SCHEMA = {
     },
     concealsInside: { type: "BOOLEAN" },
     summary: { type: "STRING" },
+    inferredSubject: { type: "STRING" },
   },
   required: [
     "cost",
@@ -176,7 +178,7 @@ const STRUCTURE_EVALUATION_SCHEMA = {
 
 const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "You are the town economy appraiser for Cartographer, a living hand-drawn medieval parchment map game.",
-  "Evaluate a newly drawn building or landmark based on its subject, drawn parchment footprint size, tier, and map scale.",
+  "Evaluate a newly drawn building or landmark based on its subject, optional hand-drawn reference sketch image, drawn parchment footprint size, tier, and map scale.",
   "Economy guidelines:",
   "- Resources are Ink, Coins, and Supplies. Players start with 60 Ink, 80 Coins, 40 Supplies.",
   "- Larger drawn footprints and higher tiers/scales MUST cost more AND grant better housing/yields than small ones.",
@@ -184,6 +186,7 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "- housingSlots (integer 0 to 8): lodging/dwelling/workshop buildings grant housing slots proportional to size & tier (e.g. small cottage/workshop: 1-2, medium tavern/inn/house: 2-3, large tavern/inn/manor: 3-5). Non-habitable landmarks like a stone well, cobblestone lane, road, bridge, gate, or statue grant 0 housing slots.",
   "- visitYield (ink 0-18, coins 0-28, supplies 0-22): resources produced each time a WORKING NPC visits or works at this structure. Match the building's trade (e.g. tavern yields coins + ink; blacksmith/bakery/mill yields supplies + coins; market yields coins + supplies; library/chapel yields ink + coins) and scale up with footprint size and tier.",
   "- concealsInside (boolean): true for enclosed roofed buildings with interiors that hide an NPC who enters them (tavern, inn, house, home, cottage, blacksmith, bakery, chapel, guildhall, tower, barn, library, shop). false for open-air landmarks where an NPC remains visible outdoors (stone well, cobblestone lane, road, street, bridge, market stall, plaza, square, garden, fountain, gate arch, dock).",
+  "- inferredSubject: when a hand-drawn sketch image is provided without a text label (or with a generic label), identify the sketched medieval building/landmark in 1 to 3 concise words (e.g. 'Timber Cottage', 'Watchtower', 'Windmill', 'Stone Bridge', 'Tavern').",
   "- summary: a concise 1-sentence appraisal (max 90 chars).",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
@@ -574,17 +577,23 @@ function validateStructureEvaluation(
       ? rawSize
       : fallbackSize;
 
+  const inferredSubject =
+    typeof raw["inferredSubject"] === "string" && raw["inferredSubject"].trim()
+      ? raw["inferredSubject"].trim().slice(0, 48)
+      : undefined;
+  const effectiveSubject = subject || inferredSubject || "Sketched Structure";
+
   const concealsInside =
     typeof raw["concealsInside"] === "boolean"
       ? raw["concealsInside"]
-      : !OPEN_AIR_STRUCTURE_RE.test(subject);
+      : !OPEN_AIR_STRUCTURE_RE.test(effectiveSubject);
 
   const summary =
     typeof raw["summary"] === "string" && raw["summary"].trim()
       ? raw["summary"].trim().slice(0, 140)
-      : `${sizeCategory} ${subject} (+${housingSlots} housing)`;
+      : `${sizeCategory} ${effectiveSubject} (+${housingSlots} housing)`;
 
-  return {
+  const spec: StructureEconomySpec = {
     cost,
     housingSlots,
     visitYield,
@@ -592,6 +601,10 @@ function validateStructureEvaluation(
     concealsInside,
     summary,
   };
+  if (inferredSubject !== undefined) {
+    spec.inferredSubject = inferredSubject;
+  }
+  return spec;
 }
 
 function validateDraftedNpc(
@@ -679,6 +692,7 @@ export class GeminiNpcCompiler {
     userPrompt: string,
     responseSchema: Record<string, unknown>,
     contextLabel: string,
+    inlineImage?: { mimeType: "image/png" | "image/jpeg"; data: string },
   ): Promise<unknown> {
     if (!this.isConfigured()) {
       throw new ApiServiceError({
@@ -691,6 +705,16 @@ export class GeminiNpcCompiler {
     }
 
     const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`;
+    const userParts: Array<Record<string, unknown>> = [];
+    if (inlineImage) {
+      userParts.push({
+        inlineData: {
+          mimeType: inlineImage.mimeType,
+          data: inlineImage.data,
+        },
+      });
+    }
+    userParts.push({ text: userPrompt });
 
     let response: Response;
     try {
@@ -707,7 +731,7 @@ export class GeminiNpcCompiler {
           contents: [
             {
               role: "user",
-              parts: [{ text: userPrompt }],
+              parts: userParts,
             },
           ],
           generationConfig: {
@@ -833,14 +857,20 @@ export class GeminiNpcCompiler {
   ): Promise<EvaluateStructureResult> {
     const subject =
       typeof request.subject === "string" ? request.subject.trim() : "";
-    if (!subject) {
+    const rawReferenceImage =
+      typeof request.referenceImage === "string" ? request.referenceImage.trim() : "";
+    const validatedImage = rawReferenceImage
+      ? validateReferenceImageDataUrl(rawReferenceImage, "gemini")
+      : undefined;
+
+    if (!subject && !validatedImage) {
       throw new ApiServiceError({
         status: 400,
         code: "invalid_request",
         param: "subject",
         provider: "gemini",
         retryable: false,
-        message: "Structure subject must be a non-empty string.",
+        message: "Provide a structure subject or a reference sketch image.",
       });
     }
     if (subject.length > 600) {
@@ -869,7 +899,10 @@ export class GeminiNpcCompiler {
         : "standard";
 
     const lines = [
-      `Structure Subject: ${subject}`,
+      `Structure Subject: ${subject || "(inferred from attached hand-drawn reference sketch)"}`,
+      ...(validatedImage
+        ? ["Reference Sketch: Attached inline. Appraise the depicted building/landmark and provide a concise 1-3 word inferredSubject."]
+        : []),
       `Map Scale: ${scale}`,
       `Structure Tier: T${tier}`,
       `Drawn Footprint: ${dims} (${areaPercent}% of parchment sheet -> ${sizeCategory} footprint)`,
@@ -883,6 +916,9 @@ export class GeminiNpcCompiler {
       lines.join("\n"),
       STRUCTURE_EVALUATION_SCHEMA,
       "evaluating structure economy",
+      validatedImage
+        ? { mimeType: validatedImage.mimeType, data: validatedImage.base64Data }
+        : undefined,
     );
 
     const evaluation = validateStructureEvaluation(parsedJson, sizeCategory, subject);

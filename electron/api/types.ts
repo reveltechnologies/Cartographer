@@ -17,7 +17,8 @@ export type ApiResult<T> =
 export type DrawingKind = "auto" | "map" | "npc" | "drawing" | "diagram" | "chart";
 
 export interface EspressoDrawRequest {
-  prompt: string;
+  prompt?: string;
+  referenceImage?: string;
   kind?: DrawingKind;
   labels?: boolean;
   language?: string;
@@ -116,10 +117,12 @@ export interface StructureEconomySpec {
   sizeCategory: StructureSizeCategory;
   concealsInside: boolean;
   summary: string;
+  inferredSubject?: string;
 }
 
 export interface EvaluateStructureRequest {
-  subject: string;
+  subject?: string;
+  referenceImage?: string;
   scale: "town" | "district" | "region" | "continent";
   tier: number;
   regionAreaRatio: number;

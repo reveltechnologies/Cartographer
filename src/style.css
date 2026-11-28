@@ -986,6 +986,36 @@ body {
   display: none;
 }
 
+.parchment-region-marquee[data-sketch-active="true"] {
+  background: rgba(250, 242, 220, 0.16);
+}
+
+.parchment-sketch-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  mix-blend-mode: multiply;
+  touch-action: none;
+  pointer-events: none;
+}
+
+.parchment-sketch-canvas[data-interactive="true"] {
+  pointer-events: auto;
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 29 Q9.5 25.2 16.2 22.3 L27.6 10.6 Q26.1 6.3 21.4 4.4 L9.7 15.8 Q6.8 22.5 3 29 Z' fill='%23efe3c6' stroke='%231c1007' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M3 29 L12.8 19.2' stroke='%231c1007' stroke-width='1.7' stroke-linecap='round'/%3E%3Ccircle cx='14' cy='18' r='1.7' fill='%231c1007'/%3E%3C/svg%3E")
+      3 29,
+    crosshair;
+}
+
+.parchment-sketch-canvas[data-interactive="true"][data-sketch-tool="eraser"] {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 21.5 L17 8 Q19 6.2 21.4 8.2 L26.4 13 Q28.2 15 26.2 17.2 L16.5 27 L9 27 L4 22.5 Z' fill='%23f4e2ce' stroke='%237c2210' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M10.5 14.8 L19.8 23.4' stroke='%237c2210' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E")
+      6 25,
+    cell;
+}
+
 .parchment-region-marquee[data-state="invalid"] {
   background: rgba(176, 48, 24, 0.07);
 }
@@ -1011,6 +1041,7 @@ body {
   font-size: 11px;
   font-style: italic;
   white-space: nowrap;
+  pointer-events: none;
 }
 
 .parchment-region-marquee[data-state="invalid"] .parchment-region-tag {
@@ -1039,26 +1070,162 @@ body {
   display: none;
 }
 
-.parchment-region-prompt {
+/* Two circular mode buttons above selected region: Ink Pen (default) & Text (no square box) */
+.parchment-region-mode-ring {
   position: absolute;
-  width: min(320px, calc(100vw - 24px));
-  padding: 9px 11px;
-  border-radius: 0;
-  border: 1px solid rgba(36, 22, 11, 0.58);
-  outline: 1px solid rgba(36, 22, 11, 0.16);
-  outline-offset: -3px;
-  background: #efe3c6;
-  color: #22140a;
-  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.16);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  pointer-events: auto;
+  z-index: 6;
+}
+
+.parchment-region-mode-ring[hidden] {
+  display: none;
+}
+
+/* Floating box-free circular tools & minimal ruled text line below selected region */
+.parchment-region-controls {
+  position: absolute;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 7px;
+  padding: 0;
+  border: none;
+  background: transparent;
   pointer-events: auto;
+  z-index: 6;
+}
+
+.parchment-region-controls[hidden] {
+  display: none;
+}
+
+.parchment-region-circle-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.parchment-region-circle-row[hidden] {
+  display: none;
+}
+
+/* Visual stroke/eraser size dot indicator tucked on the lower-right rim of Pen/Eraser circles */
+.parchment-size-indicator {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  border-radius: 50%;
+  pointer-events: none;
+  transition: width 120ms ease, height 120ms ease;
+}
+
+.parchment-size-indicator--pen {
+  background: #1c1007;
+  border: 1.5px solid #efe3c6;
+  box-shadow: 0 0 0 1px rgba(28, 16, 7, 0.55);
+}
+
+.parchment-size-indicator--eraser {
+  background: #f5ebd1;
+  border: 1.8px solid #7c2210;
+  box-shadow: 0 0 0 1px rgba(245, 235, 209, 0.85);
+}
+
+/* Small ink dot showing optional text is attached while in Ink Pen mode */
+.parchment-circle-pip {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #1e4219;
+  border: 1.5px solid #efe3c6;
+  pointer-events: none;
+}
+
+.parchment-circle-pip[hidden] {
+  display: none;
+}
+
+/* Box-free underline-only text writing line shown when Text mode circle is active */
+.parchment-region-text-form {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(336px, calc(100vw - 28px));
+  padding: 0;
+  border: none;
+  background: transparent;
   user-select: text;
   -webkit-user-select: text;
 }
 
-.parchment-region-prompt[hidden] {
+.parchment-region-text-form[hidden] {
+  display: none;
+}
+
+.parchment-region-text-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.parchment-region-text-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  border-bottom: 1.8px solid #24160b;
+  border-radius: 0;
+  background: rgba(244, 234, 208, 0.86);
+  color: #1c1007;
+  font-family: inherit;
+  font-size: 13px;
+  font-style: italic;
+}
+
+.parchment-region-text-input:focus {
+  outline: none;
+  border-bottom-color: #140a04;
+  background: rgba(248, 240, 218, 0.96);
+}
+
+.parchment-region-text-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.parchment-region-text-chips[hidden] {
+  display: none;
+}
+
+.parchment-region-inline-error {
+  max-width: min(320px, calc(100vw - 28px));
+  padding: 3px 8px;
+  border-left: 2px solid #7c2210;
+  background: rgba(244, 226, 206, 0.95);
+  color: #721d0c;
+  font-size: 11.5px;
+  font-style: italic;
+  line-height: 1.32;
+  text-align: center;
+}
+
+.parchment-region-inline-error[hidden] {
   display: none;
 }
 
