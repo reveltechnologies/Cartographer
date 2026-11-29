@@ -12,6 +12,7 @@ import type {
   EvaluateNpcFitRequest,
   EvaluateStructureRedrawRequest,
   EvaluateStructureRequest,
+  LocateStructureAnchorsRequest,
   NormalizeNpcStepRequest,
   NpcActionType,
   NpcFitStructureInput,
@@ -237,6 +238,9 @@ function parseEvaluateStructureRequest(
   if (existingCategories) {
     req.existingCategories = existingCategories;
   }
+  if (typeof body["isMainBuilding"] === "boolean") {
+    req.isMainBuilding = body["isMainBuilding"];
+  }
   return req;
 }
 
@@ -403,6 +407,26 @@ function parseDraftNpcRequest(body: Record<string, unknown>): DraftNpcRequest {
   const existingCategories = parseStringArray(body["existingCategories"]);
   if (existingCategories) {
     req.existingCategories = existingCategories;
+  }
+  if (typeof body["isRuler"] === "boolean") {
+    req.isRuler = body["isRuler"];
+  }
+  if (typeof body["mainBuildingName"] === "string" && body["mainBuildingName"].trim()) {
+    req.mainBuildingName = body["mainBuildingName"].trim();
+  }
+  return req;
+}
+
+function parseLocateStructureAnchorsRequest(
+  body: Record<string, unknown>,
+): LocateStructureAnchorsRequest {
+  const req: LocateStructureAnchorsRequest = {
+    subject: typeof body["subject"] === "string" ? body["subject"] : "Structure",
+    concealsInside: Boolean(body["concealsInside"]),
+    imageDataUrl: typeof body["imageDataUrl"] === "string" ? body["imageDataUrl"] : "",
+  };
+  if (typeof body["summary"] === "string" && body["summary"].trim()) {
+    req.summary = body["summary"].trim();
   }
   return req;
 }
@@ -700,6 +724,33 @@ async function handleRequest(
           provider: "server",
           retryable: false,
           message: "Failed to handle NPC drafting request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/locate-anchors") {
+    try {
+      const body = await readJsonBody(req);
+      const result = await service.locateStructureAnchors(
+        parseLocateStructureAnchorsRequest(body),
+      );
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle structure anchor location request.",
         });
       }
     }

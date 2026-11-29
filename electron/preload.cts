@@ -16,6 +16,8 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  LocateStructureAnchorsRequest,
+  LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
 } from "./api/types.js";
@@ -91,5 +93,11 @@ contextBridge.exposeInMainWorld("cartographerApi", {
     request: CategorizeBlueprintRequest,
   ): Promise<ApiResult<CategorizeBlueprintResult>> {
     return ipcRenderer.invoke("api:categorize-blueprint", request);
+  },
+
+  locateStructureAnchors(
+    request: LocateStructureAnchorsRequest,
+  ): Promise<ApiResult<LocateStructureAnchorsResult>> {
+    return ipcRenderer.invoke("api:locate-anchors", request);
   },
 });

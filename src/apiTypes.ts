@@ -125,6 +125,22 @@ export interface StructureConversionSpec {
   description: string;
 }
 
+export interface NormalizedPoint {
+  /** Normalized X coordinate within the rendered artwork box (0 = left, 0.5 = center, 1 = right). */
+  x: number;
+  /** Normalized Y coordinate within the rendered artwork box (0 = top, 0.5 = middle, 1 = bottom). */
+  y: number;
+}
+
+export interface StructureAnchors {
+  /** Primary entrance / doorway coordinate where NPCs walk to enter or visit. */
+  door?: NormalizedPoint;
+  /** Optional exterior work/interaction spot (e.g. forge yard, well rim, stall counter). */
+  workSpot?: NormalizedPoint;
+  /** Optional exterior resting/porch/garden spot. */
+  restSpot?: NormalizedPoint;
+}
+
 export interface StructureEconomySpec {
   cost: EconomyResourceBundle;
   housingSlots: number;
@@ -133,6 +149,16 @@ export interface StructureEconomySpec {
   workRoles?: string[];
   supportsRest?: boolean;
   sizeCategory: StructureSizeCategory;
+  /** Gemini-decided common-sense relative map scale multiplier (e.g. 0.55 prop, 1.0 cottage, 1.8 giant/castle). */
+  recommendedScale?: number;
+  /** Gemini-defined positional anchors (door, workSpot, restSpot) in normalized [0..1] box coordinates. */
+  anchors?: StructureAnchors;
+  /** True when the request fits Cartographer's medieval + balanced fantasy/tinkerer theme. */
+  themeAllowed?: boolean;
+  /** Clear warning/rejection message when themeAllowed is false. */
+  themeWarning?: string;
+  /** True when this structure is the founding Main Building (>= +1 to all core resources). */
+  isMainBuilding?: boolean;
   concealsInside: boolean;
   summary: string;
   category?: RegionCreationCategory;
@@ -151,6 +177,7 @@ export interface EvaluateStructureRequest {
   heightPx?: number;
   existingLandmarks?: string;
   existingCategories?: string[];
+  isMainBuilding?: boolean;
 }
 
 export interface EvaluateStructureResult {
@@ -191,6 +218,8 @@ export interface DraftNpcRequest {
   scale?: "town" | "district" | "region" | "continent";
   mapContext?: string;
   existingCategories?: string[];
+  isRuler?: boolean;
+  mainBuildingName?: string;
 }
 
 export interface DraftedNpcSpec {
@@ -202,6 +231,14 @@ export interface DraftedNpcSpec {
   foodUpkeep: number;
   canWork: boolean;
   grantsWorkYield: boolean;
+  /** Gemini-decided common-sense relative NPC size multiplier (e.g. 0.42 tiny fairy, 0.72 human, 1.7 giant). */
+  recommendedScale?: number;
+  /** True when the request fits Cartographer's medieval + balanced fantasy/tinkerer theme. */
+  themeAllowed?: boolean;
+  /** Clear warning/rejection message when themeAllowed is false. */
+  themeWarning?: string;
+  /** True when this NPC is the founding King/Ruler of the realm. */
+  isRuler?: boolean;
   catalogCategory?: string;
   loop: CompiledNpcLoop;
 }
@@ -210,6 +247,19 @@ export interface DraftNpcResult {
   draft: DraftedNpcSpec;
   model: string;
   draftedAt: string;
+}
+
+export interface LocateStructureAnchorsRequest {
+  subject: string;
+  summary?: string;
+  concealsInside: boolean;
+  imageDataUrl: string;
+}
+
+export interface LocateStructureAnchorsResult {
+  anchors: StructureAnchors;
+  model: string;
+  locatedAt: string;
 }
 
 export interface NpcFitStructureInput {

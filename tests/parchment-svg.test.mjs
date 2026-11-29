@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  beginInkPenTravel,
+  computePenSweepPose,
+  createInitialInkPenState,
+  requestInkPenReturn,
+  stepInkPenState,
+} from "../src/activeInkPen.ts";
+import {
   buildCategorySummaries,
   CATALOG_ALL_FILTER,
   CATALOG_FAVORITES_FILTER,
@@ -841,3 +848,114 @@ test("blueprintCatalog persists remembered structures/NPCs, handles Favorites/Se
   assert.equal(afterDeleteReload.getAll().length, 2);
   assert.equal(afterDeleteReload.getById(joker.id), undefined);
 });
+
+test("buildInkPrompt enforces strict 2D front perspective and full bottom-to-toe NPC framing", () => {
+  const keep = buildInkPrompt({ subject: "royal keep", scale: "town", tier: 1 });
+  assert.match(keep.prompt, /strictly flat 2D orthographic front-facing elevation view/i);
+  assert.match(keep.prompt, /zero 3D angle/i);
+  assert.match(keep.prompt, /no isometric tilt/i);
+  assert.match(keep.prompt, /no distant foreshortening/i);
+
+  const tree = buildInkPrompt({ subject: "giant ancient oak", scale: "town", category: "nature" });
+  assert.match(tree.prompt, /strictly flat 2D orthographic front-facing elevation view/i);
+  assert.match(tree.prompt, /no diagonal perspective/i);
+
+  const npc = buildInkPrompt({ subject: "medieval king with crown", scale: "town", kind: "npc" });
+  assert.equal(npc.kind, "npc");
+  assert.match(npc.prompt, /full-body standing character/i);
+  assert.match(npc.prompt, /from boots and feet at the bottom to head at the top/i);
+  assert.match(npc.prompt, /not waist-up/i);
+  assert.match(npc.prompt, /strictly flat 2D straight-on front-facing view/i);
+  assert.match(npc.prompt, /zero 3D angle/i);
+});
+
+test("activeInkPen smoothly interpolates travel -> drawing -> returning with zero teleport spikes and enforces busy lock", () => {
+  const home = { x: 640, y: 740 };
+  const targetRect = { left: 220, top: 180, width: 200, height: 180 };
+  const state = createInitialInkPenState(home);
+
+  assert.equal(state.phase, "idle");
+  assert.equal(state.x, home.x);
+  assert.equal(state.y, home.y);
+
+  // Starting transitions idle -> traveling at exact home position (zero initial snap)
+  assert.equal(beginInkPenTravel(state, home, targetRect, 200), true);
+  assert.equal(state.phase, "traveling");
+  assert.equal(state.x, home.x);
+  assert.equal(state.y, home.y);
+
+  // Mutual exclusion: cannot start a second drawing while traveling, drawing, or returning
+  assert.equal(beginInkPenTravel(state, home, targetRect), false);
+
+  const phasesSeen = new Set([state.phase]);
+  let maxFrameJump = 0;
+  let prevX = state.x;
+  let prevY = state.y;
+
+  // Advance through traveling into drawing
+  for (let i = 0; i < 60 && state.phase === "traveling"; i += 1) {
+    stepInkPenState(state, 16, home);
+    const stepDist = Math.hypot(state.x - prevX, state.y - prevY);
+    if (stepDist > maxFrameJump) maxFrameJump = stepDist;
+    prevX = state.x;
+    prevY = state.y;
+    phasesSeen.add(state.phase);
+  }
+  assert.equal(state.phase, "drawing");
+  // Arrival pose matches computePenSweepPose(targetRect, 0) seamlessly
+  const entry = computePenSweepPose(targetRect, 0);
+  assert.ok(Math.abs(state.x - entry.x) < 1e-6);
+  assert.ok(Math.abs(state.y - entry.y) < 1e-6);
+  assert.equal(beginInkPenTravel(state, home, targetRect), false);
+
+  // Sweep across the target area for ~320ms then request return (simulating generation finishing)
+  for (let i = 0; i < 20; i += 1) {
+    stepInkPenState(state, 16, home);
+    const stepDist = Math.hypot(state.x - prevX, state.y - prevY);
+    if (stepDist > maxFrameJump) maxFrameJump = stepDist;
+    prevX = state.x;
+    prevY = state.y;
+  }
+  const returnStartX = state.x;
+  const returnStartY = state.y;
+  requestInkPenReturn(state, home, false);
+  assert.equal(state.phase, "returning");
+  // Returning starts from exact current coordinates (zero teleport)
+  assert.equal(state.x, returnStartX);
+  assert.equal(state.y, returnStartY);
+  assert.equal(beginInkPenTravel(state, home, targetRect), false);
+
+  // Simulate viewport/fullscreen resize moving home dock slightly mid-return
+  const resizedHome = { x: 660, y: 760 };
+  for (let i = 0; i < 80 && state.phase !== "idle"; i += 1) {
+    stepInkPenState(state, 16, resizedHome);
+    const stepDist = Math.hypot(state.x - prevX, state.y - prevY);
+    if (stepDist > maxFrameJump) maxFrameJump = stepDist;
+    prevX = state.x;
+    prevY = state.y;
+    phasesSeen.add(state.phase);
+  }
+
+  assert.equal(state.phase, "idle");
+  assert.equal(state.x, resizedHome.x);
+  assert.equal(state.y, resizedHome.y);
+  assert.equal(state.rotationDeg, 0);
+  assert.equal(state.scale, 1);
+  assert.ok(phasesSeen.has("traveling"));
+  assert.ok(phasesSeen.has("drawing"));
+  assert.ok(phasesSeen.has("returning"));
+  // No frame ever jumped more than 60px over a ~650px flight (smooth cubic easing)
+  assert.ok(maxFrameJump < 60, `Expected smooth motion, saw jump of ${maxFrameJump.toFixed(1)}px`);
+
+  // Once idle, a new drawing can start cleanly; immediateReturn mid-travel also never teleports
+  assert.equal(beginInkPenTravel(state, resizedHome, targetRect), true);
+  stepInkPenState(state, 120, resizedHome);
+  const midX = state.x;
+  const midY = state.y;
+  requestInkPenReturn(state, resizedHome, true);
+  assert.equal(state.phase, "returning");
+  assert.equal(state.x, midX);
+  assert.equal(state.y, midY);
+});
+
+

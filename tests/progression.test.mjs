@@ -18,10 +18,16 @@ import {
   computeNpcStepReward,
   computePlacementReward,
   createInitialProgressionState,
+  defaultStructureAnchors,
   doesStructureConcealInside,
+  enforceMainBuildingSpec,
+  enforceRulerNpcSpec,
+  evaluateMedievalThemeGuardrail,
   evaluateScaleUnlock,
   getActiveLimits,
+  getFoundingStage,
   grantResources,
+  inferRecommendedScale,
   isNonWorkingNpcRole,
   NPC_SPAWN_COST,
   REDRAW_COST,
@@ -537,3 +543,110 @@ test("Structure interior concealment and non-working playful NPCs (e.g. Joker/Ba
   assert.equal(workingYield.resources.supplies, farmEcon.visitYield.supplies);
   assert.ok(workingYield.renown > 0);
 });
+
+test("Medieval theme guardrail, common-sense sizing, and Main Building + King/Ruler opening flow", () => {
+  // Medieval theme allows authentic medieval, medieval fantasy, and eccentric medieval tinkerers
+  assert.equal(evaluateMedievalThemeGuardrail("Royal Stone Keep").allowed, true);
+  assert.equal(evaluateMedievalThemeGuardrail("woodland fairy with glowing wings").allowed, true);
+  assert.equal(evaluateMedievalThemeGuardrail("medieval Tesla brass-coil inventor").allowed, true);
+
+  // Rejects clearly modern / sci-fi / absurd off-theme requests with a clear warning
+  const skyscraper = evaluateMedievalThemeGuardrail("glass skyscraper office tower");
+  assert.equal(skyscraper.allowed, false);
+  assert.ok(skyscraper.warning && skyscraper.warning.length > 10);
+
+  const jet = evaluateMedievalThemeGuardrail("fighter jet on runway");
+  assert.equal(jet.allowed, false);
+
+  const smartphone = evaluateMedievalThemeGuardrail("ceo holding a smartphone");
+  assert.equal(smartphone.allowed, false);
+
+  // Common-sense sizing respects scale hierarchy and explicit size modifiers ("tiny", "giant")
+  const tinyFairy = inferRecommendedScale("tiny woodland fairy", "npc");
+  const humanBaker = inferRecommendedScale("medieval baker", "npc");
+  const giantKnight = inferRecommendedScale("giant stone golem", "npc");
+  assert.ok(tinyFairy < humanBaker);
+  assert.ok(humanBaker < giantKnight);
+
+  const wellScale = inferRecommendedScale("stone well", "structure");
+  const cottageScale = inferRecommendedScale("cottage", "structure");
+  const keepScale = inferRecommendedScale("royal keep", "structure");
+  const giantTreeScale = inferRecommendedScale("giant ancient oak", "structure");
+  assert.ok(wellScale < cottageScale);
+  assert.ok(cottageScale < keepScale);
+  assert.ok(keepScale < giantTreeScale);
+
+  // Founding stages progress: need_main_building -> need_ruler -> founded
+  assert.equal(getFoundingStage([]), "need_main_building");
+  assert.equal(
+    getFoundingStage([{ role: "structure", isMainBuilding: true }]),
+    "need_ruler",
+  );
+  assert.equal(
+    getFoundingStage([
+      { role: "structure", isMainBuilding: true },
+      { role: "npc", isRuler: true },
+    ]),
+    "founded",
+  );
+
+  // Main Building guarantees >= +1 to ALL 3 core resources, >= 2 housing, rest support, and door anchor
+  const rawCottage = computeFallbackStructureEconomy({
+    subject: "humble hall",
+    scale: "town",
+    regionAreaRatio: 0.08,
+  });
+  const mainBldg = enforceMainBuildingSpec(rawCottage, "Royal Keep");
+  assert.equal(mainBldg.isMainBuilding, true);
+  assert.ok(mainBldg.visitYield.ink >= 1);
+  assert.ok(mainBldg.visitYield.coins >= 1);
+  assert.ok(mainBldg.visitYield.supplies >= 1);
+  assert.ok(mainBldg.housingSlots >= 2);
+  assert.equal(mainBldg.supportsRest, true);
+  assert.ok(mainBldg.anchors?.door);
+
+  // Founding Ruler guarantees productive governance + rest at Main Building and fits cleanly
+  const rulerDraft = enforceRulerNpcSpec(
+    computeFallbackNpcDraft({
+      prompt: "Medieval King",
+      landmarkNames: ["Royal Keep"],
+      isRuler: true,
+      mainBuildingName: "Royal Keep",
+    }),
+    "Royal Keep",
+  );
+  assert.equal(rulerDraft.isRuler, true);
+  assert.equal(rulerDraft.canWork, true);
+  assert.equal(rulerDraft.grantsWorkYield, true);
+  assert.equal(rulerDraft.foodUpkeep, 1);
+
+  const rulerFit = computeFallbackNpcFit({
+    npcName: rulerDraft.npcName,
+    role: rulerDraft.role,
+    canWork: rulerDraft.canWork,
+    steps: rulerDraft.loop.steps.map((s) => ({
+      order: s.order,
+      action: s.action,
+      target: s.target,
+      summary: s.summary,
+    })),
+    structures: [
+      {
+        id: "main-keep",
+        label: "Royal Keep",
+        subject: "royal keep",
+        housingSlots: mainBldg.housingSlots,
+        concealsInside: true,
+        supportsRest: true,
+        hasWorkYield: true,
+        hasPatronConversion: false,
+        hasWorkerConversion: false,
+        workRoles: mainBldg.workRoles ?? [],
+      },
+    ],
+  });
+  assert.equal(rulerFit.canWorkNow, true);
+  assert.equal(rulerFit.canRestNow, true);
+  assert.ok(defaultStructureAnchors("tavern", true, "structure").door);
+});
+

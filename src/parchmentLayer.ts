@@ -15,15 +15,22 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  LocateStructureAnchorsRequest,
+  LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
   NpcActionType,
   NpcFitStructureInput,
   NpcLoopStep,
   RegionCreationCategory,
+  StructureAnchors,
   StructureConversionSpec,
   StructureSizeCategory,
 } from "./apiTypes";
+import {
+  createActiveInkPenController,
+  type ActiveInkPenPhase,
+} from "./activeInkPen";
 import {
   buildCategorySummaries,
   CATALOG_ALL_FILTER,
@@ -38,8 +45,10 @@ import {
 import {
   classifyCreationCategory,
   formatStructureLabel,
+  MAIN_BUILDING_SUGGESTIONS,
   MAP_SCALES,
   MIN_STRUCTURE_TIER,
+  RULER_NPC_SUGGESTIONS,
   TOWN_NPC_PRESETS,
   TOWN_PROMPT_SUGGESTIONS,
   type MapScale,
@@ -75,13 +84,19 @@ import {
   computeFallbackStructureRedraw,
   computePlacementReward,
   createInitialProgressionState,
+  defaultStructureAnchors,
   doesStructureConcealInside,
+  enforceMainBuildingSpec,
+  enforceRulerNpcSpec,
+  evaluateMedievalThemeGuardrail,
   evaluateScaleUnlock,
   formatCostShort,
   formatMissingResources,
   formatRewardShort,
   getActiveLimits,
+  getFoundingStage,
   grantResources,
+  inferRecommendedScale,
   isNonWorkingNpcRole,
   isScaleUnlocked,
   NPC_SPAWN_COST,
@@ -91,6 +106,7 @@ import {
   SCALE_RULES,
   spendResources,
   unlockMapScale,
+  type FoundingStage,
   type ProgressionState,
   type ResourceBundle,
   type SettlementCounts,
@@ -149,6 +165,10 @@ export interface PlaceSvgInput {
   workRoles?: string[];
   supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
+  recommendedScale?: number;
+  anchors?: StructureAnchors;
+  isMainBuilding?: boolean;
+  isRuler?: boolean;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
   concealsInside?: boolean;
@@ -182,6 +202,10 @@ export interface ParchmentItemSnapshot {
   conversion?: StructureConversionSpec;
   supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
+  recommendedScale?: number;
+  anchors?: StructureAnchors;
+  isMainBuilding?: boolean;
+  isRuler?: boolean;
   concealsInside?: boolean;
   canWork?: boolean;
   grantsWorkYield?: boolean;
@@ -236,6 +260,10 @@ export type ParchmentNpcStepNormalizer = (
 export type ParchmentBlueprintCategorizer = (
   request: CategorizeBlueprintRequest,
 ) => Promise<ApiResult<CategorizeBlueprintResult>>;
+
+export type ParchmentStructureAnchorLocator = (
+  request: LocateStructureAnchorsRequest,
+) => Promise<ApiResult<LocateStructureAnchorsResult>>;
 
 export interface ProgressionSnapshot {
   resources: ResourceBundle;
@@ -295,6 +323,10 @@ interface ParchmentItemState {
   workRoles: string[];
   supportsRest: boolean;
   sizeCategory: StructureSizeCategory | undefined;
+  recommendedScale: number | undefined;
+  anchors: StructureAnchors | undefined;
+  isMainBuilding: boolean;
+  isRuler: boolean;
   creationCategory: RegionCreationCategory;
   drawingPrompt: string | undefined;
   concealsInside: boolean;
@@ -359,6 +391,10 @@ interface PendingPreviewState {
   workRoles?: string[];
   supportsRest?: boolean;
   sizeCategory: StructureSizeCategory | undefined;
+  recommendedScale?: number;
+  anchors?: StructureAnchors;
+  isMainBuilding?: boolean;
+  isRuler?: boolean;
   creationCategory?: RegionCreationCategory;
   catalogCategory?: string;
   drawingPrompt?: string;
@@ -395,6 +431,7 @@ export interface ParchmentLayerOptions {
   draftNpc?: ParchmentNpcDrafter;
   normalizeStep?: ParchmentNpcStepNormalizer;
   categorizeBlueprint?: ParchmentBlueprintCategorizer;
+  locateAnchors?: ParchmentStructureAnchorLocator;
   initialScale?: MapScale;
   onChange?: ParchmentChangeListener;
 }
@@ -431,6 +468,7 @@ export interface ParchmentLayerController {
   getSelectedId(): string | null;
   getTool(): ParchmentToolMode;
   setTool(tool: ParchmentToolMode): void;
+  isPenBusy(): boolean;
   getItems(): ReadonlyArray<ParchmentItemSnapshot>;
   getScale(): MapScale;
   setScale(scale: MapScale): void;
@@ -582,6 +620,96 @@ export function computeItemBox(
   const top = item.centerY * safeH - height * 0.5;
 
   return { left, top, width, height };
+}
+
+const EXPLICIT_SIZE_MODIFIER_RE =
+  /\b(tiny|miniature|mini|wee|petite|small|large|big|tall|huge|giant|colossal|gigantic|massive|enormous|towering|monumental)\b/i;
+
+/**
+ * Computes common-sense preview dimensions/scale from Gemini's `recommendedScale`
+ * relative to the parchment stage while preserving aspect ratio and respecting
+ * explicit size modifiers like "giant" or "tiny".
+ */
+export function computeCommonSensePreviewBounds(input: {
+  role: ParchmentLayerRole;
+  recommendedScale?: number;
+  aspectRatio: number;
+  stageWidth: number;
+  stageHeight: number;
+  drawnRect?: RectBox;
+  promptText?: string;
+}): {
+  regionBounds?: { widthRatio: number; heightRatio: number };
+  scale: number;
+} {
+  const safeW = Math.max(input.stageWidth, 1);
+  const safeH = Math.max(input.stageHeight, 1);
+  const ratio = Math.max(0.15, Math.min(8, input.aspectRatio || 1));
+
+  if (input.role === "npc") {
+    const scale = clamp(input.recommendedScale ?? 0.72, 0.35, 2.0);
+    return { scale };
+  }
+
+  if (input.role === "map") {
+    if (input.drawnRect) {
+      return {
+        regionBounds: {
+          widthRatio: Math.max(36, input.drawnRect.width) / safeW,
+          heightRatio: Math.max(36, input.drawnRect.height) / safeH,
+        },
+        scale: 1,
+      };
+    }
+    return { scale: 1 };
+  }
+
+  // Structure / landmark / nature: combine Gemini's common-sense map scale with
+  // the drawn footprint (giving strong weight to explicit modifiers like "giant" / "tiny").
+  const recScale = clamp(input.recommendedScale ?? 1.0, 0.45, 2.2);
+  const baseSpan = Math.min(safeW, safeH) * STRUCTURE_BASE_STAGE_FRACTION;
+  const recommendedSpan = baseSpan * recScale;
+  const hasExplicitSize = EXPLICIT_SIZE_MODIFIER_RE.test(input.promptText ?? "");
+
+  let targetSpan = recommendedSpan;
+  if (input.drawnRect) {
+    const drawnSpan = Math.max(input.drawnRect.width, input.drawnRect.height);
+    const weight = hasExplicitSize ? 0.88 : 0.65;
+    targetSpan = recommendedSpan * weight + drawnSpan * (1 - weight);
+  }
+
+  let width: number;
+  let height: number;
+  if (ratio >= 1) {
+    width = targetSpan;
+    height = width / ratio;
+  } else {
+    height = targetSpan;
+    width = height * ratio;
+  }
+
+  const maxW = safeW * 0.64;
+  const maxH = safeH * 0.68;
+  if (width > maxW) {
+    const k = maxW / width;
+    width *= k;
+    height *= k;
+  }
+  if (height > maxH) {
+    const k = maxH / height;
+    width *= k;
+    height *= k;
+  }
+  width = Math.max(48, width);
+  height = Math.max(48, height);
+
+  return {
+    regionBounds: {
+      widthRatio: width / safeW,
+      heightRatio: height / safeH,
+    },
+    scale: 1,
+  };
 }
 
 export function sortItemsForRender<T extends { role: ParchmentLayerRole; order: number }>(
@@ -786,6 +914,18 @@ function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   if (item.sizeCategory !== undefined) {
     snapshot.sizeCategory = item.sizeCategory;
   }
+  if (item.recommendedScale !== undefined) {
+    snapshot.recommendedScale = item.recommendedScale;
+  }
+  if (item.anchors !== undefined) {
+    snapshot.anchors = item.anchors;
+  }
+  if (item.isMainBuilding) {
+    snapshot.isMainBuilding = true;
+  }
+  if (item.isRuler) {
+    snapshot.isRuler = true;
+  }
   if (item.insideStructureId !== undefined) {
     snapshot.insideStructureId = item.insideStructureId;
   }
@@ -813,6 +953,7 @@ export function createParchmentLayer({
   draftNpc,
   normalizeStep,
   categorizeBlueprint,
+  locateAnchors,
   initialScale = "town",
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
@@ -1106,6 +1247,24 @@ export function createParchmentLayer({
   regionTag.className = "parchment-region-tag";
   regionMarquee.append(marqueeFrameSvg, sketchCanvas, regionTag);
 
+  // Persistent decoupled generation frame: stays visible on the parchment across
+  // dock/selection/popover/fullscreen clicks until generation completes or errors.
+  const activeGenFrame = document.createElement("div");
+  activeGenFrame.id = "parchment-active-gen-frame";
+  activeGenFrame.className = "parchment-region-marquee parchment-active-gen-frame";
+  activeGenFrame.dataset["state"] = "generating";
+  activeGenFrame.setAttribute("role", "status");
+  activeGenFrame.setAttribute("aria-live", "polite");
+  activeGenFrame.hidden = true;
+
+  const activeGenFrameSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  activeGenFrameSvg.setAttribute("class", "ink-frame-svg");
+  activeGenFrameSvg.setAttribute("aria-hidden", "true");
+
+  const activeGenTag = document.createElement("div");
+  activeGenTag.className = "parchment-region-tag";
+  activeGenFrame.append(activeGenFrameSvg, activeGenTag);
+
   const regionWarning = document.createElement("div");
   regionWarning.className = "parchment-region-warning";
   regionWarning.setAttribute("role", "alert");
@@ -1274,7 +1433,47 @@ export function createParchmentLayer({
     npcSuggestionRow.appendChild(chip);
   }
 
-  regionTextForm.append(promptInputRow, suggestionRow, npcSuggestionRow);
+  const mainBuildingSuggestionRow = document.createElement("div");
+  mainBuildingSuggestionRow.className = "parchment-region-text-chips";
+  mainBuildingSuggestionRow.hidden = true;
+  for (const suggestion of MAIN_BUILDING_SUGGESTIONS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "parchment-prompt-chip";
+    chip.textContent = `★ ${suggestion}`;
+    chip.addEventListener("click", () => {
+      promptInput.value = suggestion;
+      promptInput.focus();
+      clearPromptInlineError();
+      syncRegionControlsUi();
+    });
+    mainBuildingSuggestionRow.appendChild(chip);
+  }
+
+  const rulerSuggestionRow = document.createElement("div");
+  rulerSuggestionRow.className = "parchment-region-text-chips";
+  rulerSuggestionRow.hidden = true;
+  for (const suggestion of RULER_NPC_SUGGESTIONS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "parchment-prompt-chip";
+    chip.textContent = `♛ ${suggestion}`;
+    chip.addEventListener("click", () => {
+      promptInput.value = suggestion;
+      promptInput.focus();
+      clearPromptInlineError();
+      syncRegionControlsUi();
+    });
+    rulerSuggestionRow.appendChild(chip);
+  }
+
+  regionTextForm.append(
+    promptInputRow,
+    suggestionRow,
+    npcSuggestionRow,
+    mainBuildingSuggestionRow,
+    rulerSuggestionRow,
+  );
 
   const promptErrorEl = document.createElement("div");
   promptErrorEl.className = "parchment-region-inline-error";
@@ -1589,6 +1788,7 @@ export function createParchmentLayer({
     rewardPopupsLayer,
     resourceFlyLayer,
     regionMarquee,
+    activeGenFrame,
     regionWarning,
     regionModeRing,
     regionControlsBar,
@@ -1670,14 +1870,32 @@ export function createParchmentLayer({
     catalogPagerRow,
   );
 
+  // --- Medieval Founding Charter Banner (guides placing Main Building + King/Ruler at map start) ---
+  const foundingBanner = document.createElement("div");
+  foundingBanner.id = "parchment-founding-banner";
+  foundingBanner.className = "parchment-founding-banner";
+  foundingBanner.setAttribute("role", "status");
+  foundingBanner.setAttribute("aria-live", "polite");
+
+  const foundingBadge = document.createElement("span");
+  foundingBadge.className = "parchment-founding-step";
+  const foundingCopy = document.createElement("span");
+  foundingCopy.className = "parchment-founding-copy";
+  const foundingActionBtn = document.createElement("button");
+  foundingActionBtn.type = "button";
+  foundingActionBtn.className = "parchment-founding-btn";
+  foundingBanner.append(foundingBadge, foundingCopy, foundingActionBtn);
+  foundingBanner.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+
   // Insert directly after #parchment-canvas so DOM order is:
-  // canvas -> artLayer (isolated multiply group for silhouette cutout) -> selectionLayer -> resourceHud -> dockHost -> stationary npcInspector -> stationary catalogSheet -> fullscreen HUD -> dev panel.
+  // canvas -> artLayer (isolated multiply group for silhouette cutout) -> selectionLayer -> resourceHud -> foundingBanner -> dockHost -> stationary npcInspector -> stationary catalogSheet -> fullscreen HUD -> dev panel.
   const canvas = stage.querySelector("#parchment-canvas");
   if (canvas?.nextSibling) {
     stage.insertBefore(artLayer, canvas.nextSibling);
     stage.insertBefore(selectionLayer, artLayer.nextSibling);
     stage.insertBefore(resourceHud, selectionLayer.nextSibling);
-    stage.insertBefore(dockHost, resourceHud.nextSibling);
+    stage.insertBefore(foundingBanner, resourceHud.nextSibling);
+    stage.insertBefore(dockHost, foundingBanner.nextSibling);
     stage.insertBefore(npcInspector, dockHost.nextSibling);
     stage.insertBefore(catalogSheet, npcInspector.nextSibling);
   } else {
@@ -1685,6 +1903,7 @@ export function createParchmentLayer({
       artLayer,
       selectionLayer,
       resourceHud,
+      foundingBanner,
       dockHost,
       npcInspector,
       catalogSheet,
@@ -1765,6 +1984,25 @@ export function createParchmentLayer({
     landmarksDirty = true;
   };
 
+  interface ActiveGenerationState {
+    id: number;
+    kind: BlueprintKind;
+    rect: RectBox;
+    normRect: {
+      leftRatio: number;
+      topRatio: number;
+      widthRatio: number;
+      heightRatio: number;
+    };
+    statusLabel: string;
+    redrawItemId?: string;
+    regionDraft: RegionEditDraft;
+    aborted: boolean;
+  }
+
+  let nextGenerationId = 1;
+  let activeGeneration: ActiveGenerationState | undefined;
+
   let regionMode: "sketch" | "text" = "sketch";
   let pendingRegion:
     | {
@@ -1776,6 +2014,127 @@ export function createParchmentLayer({
         previousReferenceImage?: string;
       }
     | undefined;
+
+  let syncPenBusyUi: () => void = () => {};
+
+  const activeInkPen = createActiveInkPenController({
+    hostLayer: selectionLayer,
+    stageElement: stage,
+    getHomeAnchorElement: () =>
+      drawToolBtn.querySelector<HTMLElement>(".parchment-dock-icon") ?? drawToolBtn,
+    createPenIcon: (size) =>
+      createInkIconElement("tool-draw", {
+        size,
+        className: "parchment-active-pen-icon",
+      }),
+    onStateChange: (_busy: boolean, _phase: ActiveInkPenPhase) => {
+      syncPenBusyUi();
+    },
+  });
+
+  const isPenBusy = (): boolean =>
+    activeGeneration !== undefined || activeInkPen.isBusy();
+
+  const renderActiveGenerationFrame = (): void => {
+    if (!activeGeneration) {
+      activeGenFrame.hidden = true;
+      return;
+    }
+    const rect = activeGeneration.rect;
+    activeGenFrame.hidden = false;
+    activeGenFrame.style.left = `${rect.left}px`;
+    activeGenFrame.style.top = `${rect.top}px`;
+    activeGenFrame.style.width = `${rect.width}px`;
+    activeGenFrame.style.height = `${rect.height}px`;
+    activeGenFrame.dataset["state"] = "generating";
+    activeGenFrame.dataset["kind"] = activeGeneration.redrawItemId
+      ? "redraw"
+      : activeGeneration.kind;
+    activeGenTag.textContent = activeGeneration.statusLabel;
+    renderHandInkedFrame(activeGenFrameSvg, rect.width, rect.height, {
+      variant: "generating",
+      seed: 31 + (activeGeneration.id % 17),
+    });
+  };
+
+  const syncActiveGenerationLayout = (stageW: number, stageH: number): void => {
+    if (!activeGeneration) {
+      return;
+    }
+    const safeW = Math.max(stageW, 1);
+    const safeH = Math.max(stageH, 1);
+    const nextW = clamp(
+      activeGeneration.normRect.widthRatio * safeW,
+      36,
+      Math.max(36, safeW - 16),
+    );
+    const nextH = clamp(
+      activeGeneration.normRect.heightRatio * safeH,
+      36,
+      Math.max(36, safeH - 16),
+    );
+    const nextLeft = clamp(
+      activeGeneration.normRect.leftRatio * safeW,
+      8,
+      Math.max(8, safeW - nextW - 8),
+    );
+    const nextTop = clamp(
+      activeGeneration.normRect.topRatio * safeH,
+      8,
+      Math.max(8, safeH - nextH - 8),
+    );
+    activeGeneration.rect = {
+      left: nextLeft,
+      top: nextTop,
+      width: nextW,
+      height: nextH,
+    };
+    renderActiveGenerationFrame();
+    activeInkPen.updateTargetRect(activeGeneration.rect);
+  };
+
+  const updateActiveGenerationLabel = (
+    gen: ActiveGenerationState,
+    statusLabel: string,
+  ): void => {
+    if (gen.aborted || activeGeneration !== gen) {
+      return;
+    }
+    gen.statusLabel = statusLabel;
+    activeGenTag.textContent = statusLabel;
+  };
+
+  const finishActiveGeneration = (
+    gen: ActiveGenerationState,
+    options?: { immediateReturn?: boolean },
+  ): boolean => {
+    if (gen.aborted || activeGeneration !== gen) {
+      return false;
+    }
+    activeGeneration = undefined;
+    activeGenFrame.hidden = true;
+    activeInkPen.finish({
+      immediateReturn: Boolean(options?.immediateReturn),
+    });
+    syncPenBusyUi();
+    return true;
+  };
+
+  const abortActiveGeneration = (): void => {
+    if (activeGeneration) {
+      if (activeGeneration.redrawItemId) {
+        const redrawTarget = items.get(activeGeneration.redrawItemId);
+        if (redrawTarget) {
+          delete redrawTarget.element.dataset["redrawing"];
+        }
+      }
+      activeGeneration.aborted = true;
+      activeGeneration = undefined;
+    }
+    activeGenFrame.hidden = true;
+    activeInkPen.resetImmediate();
+    syncPenBusyUi();
+  };
 
   let pendingPreview: PendingPreviewState | undefined;
 
@@ -2415,13 +2774,169 @@ export function createParchmentLayer({
     }
   };
 
+  const getMainBuildingItem = (): ParchmentItemState | undefined => {
+    for (const item of items.values()) {
+      if (item.role === "structure" && item.isMainBuilding) {
+        return item;
+      }
+    }
+    return undefined;
+  };
+
+  const getActiveFoundingStage = (): FoundingStage => {
+    if (progression.sandboxMode) {
+      return "founded";
+    }
+    return getFoundingStage(Array.from(items.values()));
+  };
+
+  const syncFoundingBanner = (): void => {
+    const stageState = getActiveFoundingStage();
+    foundingBanner.dataset["stage"] = stageState;
+    if (stageState === "founded") {
+      foundingBanner.hidden = true;
+      delete addNpcBtn.dataset["foundingHighlight"];
+      delete drawToolBtn.dataset["foundingHighlight"];
+      return;
+    }
+
+    foundingBanner.hidden = false;
+    if (stageState === "need_main_building") {
+      foundingBadge.textContent = "Charter I · Main Building";
+      foundingCopy.textContent =
+        "Drag on the parchment to draw your founding Keep, Royal Hall, or Stronghold (yields +Ink, +Coins & +Food).";
+      foundingActionBtn.textContent =
+        activeTool === "draw" ? "Drag on Parchment" : "Draw Main Building";
+      foundingActionBtn.dataset["foundingAction"] = "draw-main";
+      drawToolBtn.dataset["foundingHighlight"] = "true";
+      delete addNpcBtn.dataset["foundingHighlight"];
+    } else {
+      const mainBldg = getMainBuildingItem();
+      const bldgName = mainBldg?.label || "Main Building";
+      foundingBadge.textContent = "Charter II · King / Ruler";
+      foundingCopy.textContent = `Crown a King, Queen, or Ruler to govern ${bldgName} and begin generating resources.`;
+      foundingActionBtn.textContent = "Inscribe Ruler";
+      foundingActionBtn.dataset["foundingAction"] = "create-ruler";
+      addNpcBtn.dataset["foundingHighlight"] = "true";
+      delete drawToolBtn.dataset["foundingHighlight"];
+    }
+  };
+
+  const renderSvgUrlToWhitePng = async (
+    svgDataUrl: string,
+    maxDim = 384,
+  ): Promise<string | undefined> => {
+    if (typeof document === "undefined" || typeof Image === "undefined") {
+      return undefined;
+    }
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || maxDim;
+          const natH = img.naturalHeight || maxDim;
+          const scale = Math.min(1, maxDim / Math.max(natW, natH, 1));
+          const w = Math.max(48, Math.round(natW * scale));
+          const h = Math.max(48, Math.round(natH * scale));
+          const canvasEl = document.createElement("canvas");
+          canvasEl.width = w;
+          canvasEl.height = h;
+          const ctx = canvasEl.getContext("2d");
+          if (!ctx) {
+            resolve(undefined);
+            return;
+          }
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvasEl.toDataURL("image/png"));
+        } catch {
+          resolve(undefined);
+        }
+      };
+      img.onerror = () => resolve(undefined);
+      img.src = svgDataUrl;
+    });
+  };
+
+  const anchorLocatingIds = new Set<string>();
+  const requestAsyncAnchorRefinement = (
+    item: ParchmentItemState,
+    blueprintId?: string,
+  ): void => {
+    if (!locateAnchors || item.role !== "structure" || anchorLocatingIds.has(item.id)) {
+      return;
+    }
+    anchorLocatingIds.add(item.id);
+    const targetId = item.id;
+    const rawSvgSnapshot = item.rawSvg;
+
+    void (async () => {
+      try {
+        const cleanInk = prepareSvgForParchment(rawSvgSnapshot, {
+          monochromeInk: true,
+          silhouetteCutout: false,
+        });
+        const pngDataUrl = await renderSvgUrlToWhitePng(cleanInk.dataUrl, 384);
+        if (!pngDataUrl) {
+          return;
+        }
+        const timeoutPromise = new Promise<undefined>((resolve) => {
+          window.setTimeout(() => resolve(undefined), 12_000);
+        });
+        const res = await Promise.race([
+          locateAnchors({
+            subject: item.subject,
+            ...(item.economySummary !== undefined
+              ? { summary: item.economySummary }
+              : {}),
+            concealsInside: item.concealsInside,
+            imageDataUrl: pngDataUrl,
+          }).catch(() => undefined),
+          timeoutPromise,
+        ]);
+        if (!res || !res.ok || !res.data.anchors) {
+          return;
+        }
+        const live = items.get(targetId);
+        if (!live || live.rawSvg !== rawSvgSnapshot) {
+          return;
+        }
+        live.anchors = res.data.anchors;
+        if (blueprintId) {
+          blueprintCatalog.updateAnchors(blueprintId, res.data.anchors);
+        }
+        invalidateLandmarksCache();
+        retargetAllNpcRuntimes();
+        emitChange();
+      } finally {
+        anchorLocatingIds.delete(targetId);
+      }
+    })();
+  };
+
   const getLandmarks = (): ParchmentLandmark[] => {
     if (!landmarksDirty) {
       return landmarksCache;
     }
+    const { width: stageW, height: stageH } = getStageSize();
+    const safeW = Math.max(stageW, 1);
+    const safeH = Math.max(stageH, 1);
     const landmarks: ParchmentLandmark[] = [];
     for (const item of items.values()) {
       if (item.role === "structure" || item.role === "map") {
+        const box = computeItemBox(
+          {
+            role: item.role,
+            centerX: item.centerX,
+            centerY: item.centerY,
+            scale: item.scale,
+            aspectRatio: item.sanitized.aspectRatio,
+            regionBounds: item.regionBounds,
+          },
+          safeW,
+          safeH,
+        );
         landmarks.push({
           id: item.id,
           subject: item.subject,
@@ -2429,6 +2944,10 @@ export function createParchmentLayer({
           role: item.role,
           centerX: item.centerX,
           centerY: item.centerY,
+          widthRatio: box.width / safeW,
+          heightRatio: box.height / safeH,
+          ...(item.anchors !== undefined ? { anchors: item.anchors } : {}),
+          ...(item.isMainBuilding ? { isMainBuilding: true } : {}),
           concealsInside: item.concealsInside,
           housingSlots: item.housingSlots,
           supportsRest: item.supportsRest,
@@ -2511,12 +3030,19 @@ export function createParchmentLayer({
     mode: "sketch" | "text",
   ): string => {
     const modeWord = mode === "sketch" ? "Sketch" : "Text";
+    const foundingStage = getActiveFoundingStage();
     if (kind === "npc") {
+      if (foundingStage === "need_ruler") {
+        return `♛ King / Ruler · ${modeWord}`;
+      }
       const counts = getSettlementCounts();
       const housingText = progression.sandboxMode
         ? "Sandbox"
         : `Housing ${counts.housingUsed ?? counts.npcs}/${counts.housingCapacity ?? 0}`;
       return `NPC · ${modeWord} · ${housingText}`;
+    }
+    if (foundingStage === "need_main_building") {
+      return `★ Main Building · ${modeWord}`;
     }
     return `${Math.round(rect.width)}×${Math.round(rect.height)}px · ${modeWord}`;
   };
@@ -2530,7 +3056,7 @@ export function createParchmentLayer({
       if (catalogOpen) {
         setCatalogOpen(false);
       }
-      dismissPendingRegion();
+      // Never wipe an active generation or pending creation area when inspecting scales.
       syncScaleUi();
     }
   };
@@ -3078,6 +3604,14 @@ export function createParchmentLayer({
   };
 
   const placeBlueprintFromCatalog = (id: string): boolean => {
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is currently drawing — wait for it to return before placing another blueprint.",
+        "info",
+        3000,
+      );
+      return false;
+    }
     const entry = blueprintCatalog.getById(id);
     if (!entry) {
       return false;
@@ -3198,6 +3732,34 @@ export function createParchmentLayer({
         ? { supportsRest: entry.supportsRest }
         : {}),
       sizeCategory: entry.sizeCategory,
+      ...(entry.recommendedScale !== undefined
+        ? { recommendedScale: entry.recommendedScale }
+        : {}),
+      ...(entry.anchors !== undefined ? { anchors: entry.anchors } : {}),
+      ...(entry.kind === "structure" && getActiveFoundingStage() === "need_main_building"
+        ? {
+            isMainBuilding: true,
+            housingSlots: Math.max(2, entry.housingSlots),
+            supportsRest: true,
+            visitYield: {
+              ink: Math.max(1, entry.visitYield?.ink ?? 2),
+              coins: Math.max(1, entry.visitYield?.coins ?? 3),
+              supplies: Math.max(1, entry.visitYield?.supplies ?? 2),
+            },
+          }
+        : entry.isMainBuilding
+          ? { isMainBuilding: true }
+          : {}),
+      ...(entry.kind === "npc" && getActiveFoundingStage() === "need_ruler"
+        ? {
+            isRuler: true,
+            canWork: true,
+            grantsWorkYield: true,
+            foodUpkeep: 1,
+          }
+        : entry.isRuler
+          ? { isRuler: true }
+          : {}),
       ...(entry.creationCategory !== undefined
         ? { creationCategory: entry.creationCategory }
         : {}),
@@ -3244,6 +3806,30 @@ export function createParchmentLayer({
     renderCatalogSheet();
   });
 
+  syncPenBusyUi = (): void => {
+    const busy = isPenBusy();
+    const phase = activeInkPen.getPhase();
+    stage.dataset["penBusy"] = busy ? "true" : "false";
+    stage.dataset["penPhase"] = phase;
+
+    drawToolBtn.dataset["penBusy"] = busy ? "true" : "false";
+    drawToolBtn.setAttribute("aria-disabled", String(busy));
+    setInkTooltip(
+      drawToolBtn,
+      busy
+        ? "Ink pen is actively drawing on the parchment — wait for it to return"
+        : "Draw Region (2) — drag on parchment to sketch ink structures",
+      "top",
+    );
+
+    addNpcBtn.dataset["penBusy"] = busy ? "true" : "false";
+    addNpcBtn.setAttribute("aria-disabled", String(busy));
+
+    redrawBtn.disabled =
+      busy ||
+      Boolean(selectedId && items.get(selectedId)?.busyAction !== undefined);
+  };
+
   const syncToolUi = (): void => {
     stage.dataset["tool"] = activeTool;
     artLayer.dataset["tool"] = activeTool;
@@ -3252,9 +3838,21 @@ export function createParchmentLayer({
       btn.dataset["active"] = active ? "true" : "false";
       btn.setAttribute("aria-checked", String(active));
     }
+    syncPenBusyUi();
+    syncFoundingBanner();
   };
 
   const setTool = (nextTool: ParchmentToolMode): void => {
+    // Prevent re-entering pen drawing while the ink pen is actively traveling/drawing/returning.
+    if (nextTool === "draw" && isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is busy drawing on the parchment — you can inspect NPCs or HUD while it finishes.",
+        "info",
+        3000,
+      );
+      return;
+    }
+
     activeTool = nextTool;
     syncToolUi();
     if (nextTool === "draw") {
@@ -3263,20 +3861,17 @@ export function createParchmentLayer({
       if (scalePopoverOpen) {
         setScalePopoverOpen(false);
       }
-      if (pendingRegion?.kind === "npc" && !pendingRegion.generating) {
-        dismissPendingRegion();
+      if (!pendingRegion) {
+        openContextualCatalog("structure");
       }
-      openContextualCatalog("structure");
     } else if (nextTool === "erase") {
       selectItem(null);
-      dismissPendingRegion();
-      discardPendingPreview();
       setCatalogOpen(false);
       if (scalePopoverOpen) {
         setScalePopoverOpen(false);
       }
     } else if (nextTool === "select") {
-      dismissPendingRegion();
+      // Keep any active generation or pending creation area intact while inspecting placed objects.
       setCatalogOpen(false);
     }
   };
@@ -3731,8 +4326,13 @@ export function createParchmentLayer({
 
     regionSketchRing.hidden = !isSketch;
     regionTextForm.hidden = isSketch;
-    suggestionRow.hidden = isNpc || activeScale !== "town";
-    npcSuggestionRow.hidden = !isNpc;
+    const foundingStage = getActiveFoundingStage();
+    const showMainChips = !isNpc && !pendingRegion?.redrawItemId && foundingStage === "need_main_building";
+    const showRulerChips = isNpc && foundingStage === "need_ruler";
+    mainBuildingSuggestionRow.hidden = !showMainChips;
+    rulerSuggestionRow.hidden = !showRulerChips;
+    suggestionRow.hidden = isNpc || showMainChips || activeScale !== "town";
+    npcSuggestionRow.hidden = !isNpc || showRulerChips;
 
     const activeSketchTool = sketchPad?.getTool() ?? "pen";
     const penPreset = sketchPad?.getPenSize();
@@ -3797,16 +4397,28 @@ export function createParchmentLayer({
     if (isRedraw) {
       suggestionRow.hidden = true;
       npcSuggestionRow.hidden = true;
+      mainBuildingSuggestionRow.hidden = true;
+      rulerSuggestionRow.hidden = true;
       promptInput.placeholder =
         "Optional edit notes (e.g. add chimney, expand roof, turn into bakery)...";
     } else if (isNpc) {
-      promptInput.placeholder = hasSketch
-        ? "Optional NPC notes or role (e.g. lantern keeper, baker, town joker)..."
-        : "Who joins your town? (e.g. tavern keeper, baker, guard, joker...)";
+      promptInput.placeholder =
+        foundingStage === "need_ruler"
+          ? hasSketch
+            ? "Optional title for your King/Ruler (e.g. King Aldric, Queen Isolde)..."
+            : "Crown your Ruler (e.g. Medieval King, Medieval Queen, Lord Steward)..."
+          : hasSketch
+            ? "Optional NPC notes or role (e.g. lantern keeper, baker, medieval fairy)..."
+            : "Who joins your medieval town? (e.g. baker, guard, fairy, tinkerer...)";
     } else {
-      promptInput.placeholder = hasSketch
-        ? "Optional notes for your sketch (e.g. lantern tree, tavern, crystal pond)..."
-        : meta.placeholder;
+      promptInput.placeholder =
+        foundingStage === "need_main_building"
+          ? hasSketch
+            ? "Optional name for your Main Building (e.g. Royal Keep, Town Hall)..."
+            : "Name your Main Building (e.g. Royal Keep, Town Hall, Stone Stronghold)..."
+          : hasSketch
+            ? "Optional notes for your sketch (e.g. lantern tree, tavern, stone well)..."
+            : meta.placeholder;
     }
 
     const canSketchNow = Boolean(pendingRegion && !isGenerating && isSketch);
@@ -3936,12 +4548,13 @@ export function createParchmentLayer({
   const setSandboxMode = (enabled: boolean): void => {
     progression.sandboxMode = enabled;
     syncScaleUi();
+    syncFoundingBanner();
     updateSelectionOverlay();
     emitProgressionChange();
     showStatusMessage(
       enabled
-        ? "Dev Sandbox enabled: free builds, upgrades, and all map scales unlocked."
-        : "Dev Sandbox disabled: town ledger costs and scale progression active.",
+        ? "Dev Sandbox enabled: free builds, founding bypass, and all map scales unlocked."
+        : "Dev Sandbox disabled: town ledger costs and medieval charter progression active.",
       "info",
       3600,
     );
@@ -4063,7 +4676,11 @@ export function createParchmentLayer({
 
     previewTitleEl.textContent = preview.redrawTargetId
       ? `Redraw · ${preview.label}`
-      : preview.label;
+      : preview.isMainBuilding
+        ? `★ ${preview.label}`
+        : preview.isRuler
+          ? `♛ ${preview.label}`
+          : preview.label;
     if (preview.kind === "npc") {
       const stepCount = preview.loop?.steps.length ?? 0;
       previewMetaEl.textContent =
@@ -4473,6 +5090,8 @@ export function createParchmentLayer({
       target.workRoles = preview.workRoles ? [...preview.workRoles] : [];
       target.supportsRest = preview.supportsRest ?? target.housingSlots > 0;
       target.sizeCategory = preview.sizeCategory;
+      target.recommendedScale = preview.recommendedScale ?? target.recommendedScale;
+      target.anchors = preview.anchors ?? target.anchors;
       target.creationCategory =
         preview.creationCategory ?? classifyCreationCategory(preview.subject);
       target.drawingPrompt = preview.drawingPrompt;
@@ -4510,7 +5129,7 @@ export function createParchmentLayer({
         );
       }
 
-      rememberBlueprintWithCategory({
+      const rememberedRedraw = rememberBlueprintWithCategory({
         kind: "structure",
         role: target.role,
         label: target.label,
@@ -4534,6 +5153,11 @@ export function createParchmentLayer({
         ...(target.workRoles.length > 0 ? { workRoles: [...target.workRoles] } : {}),
         supportsRest: target.supportsRest,
         ...(target.sizeCategory !== undefined ? { sizeCategory: target.sizeCategory } : {}),
+        ...(target.recommendedScale !== undefined
+          ? { recommendedScale: target.recommendedScale }
+          : {}),
+        ...(target.anchors !== undefined ? { anchors: target.anchors } : {}),
+        ...(target.isMainBuilding ? { isMainBuilding: true } : {}),
         creationCategory: target.creationCategory,
         ...(target.drawingPrompt !== undefined
           ? { drawingPrompt: target.drawingPrompt }
@@ -4554,6 +5178,7 @@ export function createParchmentLayer({
             ? "gemini"
             : "fallback",
       });
+      requestAsyncAnchorRefinement(target, rememberedRedraw.id);
 
       syncScaleUi();
       layout();
@@ -4618,6 +5243,7 @@ export function createParchmentLayer({
     setCatalogOpen(false);
 
     let placed: ParchmentItemSnapshot;
+    const prevFoundingStage = getActiveFoundingStage();
     try {
       placed = placeSvg({
         svg: preview.rawSvg,
@@ -4644,6 +5270,12 @@ export function createParchmentLayer({
           ? { supportsRest: preview.supportsRest }
           : {}),
         ...(preview.sizeCategory !== undefined ? { sizeCategory: preview.sizeCategory } : {}),
+        ...(preview.recommendedScale !== undefined
+          ? { recommendedScale: preview.recommendedScale }
+          : {}),
+        ...(preview.anchors !== undefined ? { anchors: preview.anchors } : {}),
+        ...(preview.isMainBuilding ? { isMainBuilding: true } : {}),
+        ...(preview.isRuler ? { isRuler: true } : {}),
         ...(preview.creationCategory !== undefined
           ? { creationCategory: preview.creationCategory }
           : {}),
@@ -4704,10 +5336,11 @@ export function createParchmentLayer({
       );
     }
 
+    let rememberedEntryId = preview.sourceBlueprintId;
     if (preview.sourceBlueprintId) {
       blueprintCatalog.markUsed(preview.sourceBlueprintId);
     } else {
-      rememberBlueprintWithCategory({
+      const savedEntry = rememberBlueprintWithCategory({
         kind: preview.kind,
         role: preview.role,
         label: placed.label,
@@ -4737,6 +5370,12 @@ export function createParchmentLayer({
         ...(preview.sizeCategory !== undefined
           ? { sizeCategory: preview.sizeCategory }
           : {}),
+        ...(preview.recommendedScale !== undefined
+          ? { recommendedScale: preview.recommendedScale }
+          : {}),
+        ...(preview.anchors !== undefined ? { anchors: preview.anchors } : {}),
+        ...(preview.isMainBuilding ? { isMainBuilding: true } : {}),
+        ...(preview.isRuler ? { isRuler: true } : {}),
         ...(preview.creationCategory !== undefined
           ? { creationCategory: preview.creationCategory }
           : {}),
@@ -4761,17 +5400,43 @@ export function createParchmentLayer({
             ? "gemini"
             : "fallback",
       });
+      rememberedEntryId = savedEntry.id;
+    }
+
+    const placedLive = items.get(placed.id);
+    if (
+      placedLive &&
+      placedLive.role === "structure" &&
+      !preview.sourceBlueprintId
+    ) {
+      requestAsyncAnchorRefinement(placedLive, rememberedEntryId);
     }
 
     syncScaleUi();
+    syncFoundingBanner();
     emitProgressionChange();
-    showStatusMessage(
-      preview.kind === "npc"
-        ? `Inked "${placed.label}" onto parchment (${preview.loop?.steps.length ?? 0}-step loop · ${preview.foodUpkeep} Food/loop).`
-        : `Inked "${placed.label}" onto parchment${preview.housingSlots > 0 ? ` (+${preview.housingSlots} housing)` : ""}.`,
-      "info",
-      3400,
-    );
+    const nextFoundingStage = getActiveFoundingStage();
+    if (prevFoundingStage === "need_main_building" && nextFoundingStage === "need_ruler") {
+      showStatusMessage(
+        `Main Building "${placed.label}" founded (+${preview.housingSlots} housing · +Ink/+Coins/+Food)! Next: crown your King or Ruler.`,
+        "info",
+        4600,
+      );
+    } else if (prevFoundingStage === "need_ruler" && nextFoundingStage === "founded") {
+      showStatusMessage(
+        `Realm founded! Ruler "${placed.label}" now governs your Main Building. Expand your medieval town!`,
+        "info",
+        4600,
+      );
+    } else {
+      showStatusMessage(
+        preview.kind === "npc"
+          ? `Inked "${placed.label}" onto parchment (${preview.loop?.steps.length ?? 0}-step loop · ${preview.foodUpkeep} Food/loop).`
+          : `Inked "${placed.label}" onto parchment${preview.housingSlots > 0 ? ` (+${preview.housingSlots} housing)` : ""}.`,
+        "info",
+        3400,
+      );
+    }
   };
 
   const reopenRegionPromptWithDraft = (draft: RegionEditDraft): void => {
@@ -5646,10 +6311,11 @@ export function createParchmentLayer({
 
     // Subtle hand-inked caption above the circular buttons
     if (isNpc) {
+      const rulerTag = selected.isRuler ? "♛ " : "";
       const traitText = !selected.canWork ? " · ♪ Playful" : "";
       actionCaption.textContent = selected.npcRole
-        ? `${selected.label} · ${selected.npcRole}${traitText}`
-        : `${selected.label}${traitText}`;
+        ? `${rulerTag}${selected.label} · ${selected.npcRole}${traitText}`
+        : `${rulerTag}${selected.label}${traitText}`;
       setInkTooltip(
         actionCaption,
         selected.npcRuntime
@@ -5658,7 +6324,7 @@ export function createParchmentLayer({
         "top",
       );
     } else {
-      const parts = [selected.label];
+      const parts = [selected.isMainBuilding ? `★ ${selected.label}` : selected.label];
       if (selected.housingSlots > 0) {
         parts.push(`+${selected.housingSlots} housing`);
       }
@@ -5692,12 +6358,14 @@ export function createParchmentLayer({
       ? "Free"
       : formatCostShort(REDRAW_COST);
     redrawBtn.hidden = !canGenerate;
-    redrawBtn.disabled = isBusy;
+    redrawBtn.disabled = isBusy || isPenBusy();
     setInkTooltip(
       redrawBtn,
       selected.busyAction === "redraw"
         ? "Redrawing ink artwork…"
-        : isNpc
+        : isPenBusy()
+          ? "Ink pen is currently drawing — wait for it to return"
+          : isNpc
           ? `Redraw NPC portrait (${redrawCostLabel})`
           : "Redraw on sketch canvas — edit ink/text with Gemini delta pricing (≥ 0)",
       "top",
@@ -5871,15 +6539,16 @@ export function createParchmentLayer({
       }
       positionRegionControls(pendingRegion.rect);
     }
+    if (activeGeneration) {
+      syncActiveGenerationLayout(stageW, stageH);
+    }
     updateSelectionOverlay();
     syncGlobalLoopHud();
   };
 
   const selectItem = (id: string | null): void => {
     const next = id && items.has(id) ? id : null;
-    if (next !== null && !pendingRegion?.generating) {
-      dismissPendingRegion();
-    }
+    // Never dismiss an active generation or pending creation area when selecting/inspecting items.
     if (next !== selectedId) {
       const nextItem = next ? items.get(next) : undefined;
       // Automatically open the stationary inspection sheet when clicking/selecting an NPC.
@@ -5959,6 +6628,14 @@ export function createParchmentLayer({
   };
 
   const removeItem = (id: string): boolean => {
+    if (activeGeneration?.redrawItemId === id) {
+      showStatusMessage(
+        "Cannot erase this structure while the ink pen is actively redrawing it.",
+        "warning",
+        3200,
+      );
+      return false;
+    }
     const item = items.get(id);
     if (!item) {
       return false;
@@ -5990,6 +6667,7 @@ export function createParchmentLayer({
     retargetAllNpcRuntimes();
     stopAnimationLoopIfIdle();
     syncScaleUi();
+    syncFoundingBanner();
     updateSelectionOverlay();
     syncGlobalLoopHud();
     emitProgressionChange();
@@ -6012,10 +6690,12 @@ export function createParchmentLayer({
     ladderPage = 0;
     lastLadderRenderKey = "";
     adjustingItemId = null;
+    abortActiveGeneration();
     dismissPendingRegion();
     discardPendingPreview(true);
     stopAnimationLoopIfIdle();
     syncScaleUi();
+    syncFoundingBanner();
     updateSelectionOverlay();
     syncGlobalLoopHud();
     emitProgressionChange();
@@ -6381,6 +7061,14 @@ export function createParchmentLayer({
   };
 
   const startStructureRedraw = async (id: string): Promise<void> => {
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is currently drawing — wait for it to return before starting a redraw.",
+        "info",
+        3200,
+      );
+      return;
+    }
     const item = items.get(id);
     if (!item || item.busyAction || item.role === "npc") {
       return;
@@ -6473,6 +7161,14 @@ export function createParchmentLayer({
     if (!generateItem) {
       return;
     }
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is currently drawing — wait for it to return before redrawing.",
+        "info",
+        3200,
+      );
+      return;
+    }
     const item = items.get(id);
     if (!item || item.busyAction) {
       return;
@@ -6492,6 +7188,21 @@ export function createParchmentLayer({
     emitProgressionChange();
 
     item.busyAction = "redraw";
+    const { width: stageW, height: stageH } = getStageSize();
+    const npcBox = computeItemBox(
+      {
+        role: item.role,
+        centerX: item.centerX,
+        centerY: item.centerY,
+        scale: item.scale,
+        aspectRatio: item.sanitized.aspectRatio,
+        regionBounds: item.regionBounds,
+      },
+      stageW,
+      stageH,
+    );
+    activeInkPen.start(npcBox);
+    syncPenBusyUi();
     layout();
     emitChange();
     showStatusMessage(`Redrawing "${item.label}" in monochrome ink…`, "info");
@@ -6508,12 +7219,14 @@ export function createParchmentLayer({
 
       const current = items.get(id);
       if (!current) {
+        activeInkPen.finish({ immediateReturn: true });
         return;
       }
 
       if (!result.ok) {
         refundResources(progression, REDRAW_COST);
         emitProgressionChange();
+        activeInkPen.finish({ immediateReturn: true });
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
       }
@@ -6531,6 +7244,7 @@ export function createParchmentLayer({
       current.rasterToken += 1;
       current.imgElement.src = prepared.dataUrl;
       triggerInkRevealOnElement(current.element);
+      activeInkPen.finish();
       if (!progression.sandboxMode) {
         animateResourceBundleToLedger(current.centerX, current.centerY, REDRAW_COST, "spend");
       }
@@ -6538,6 +7252,7 @@ export function createParchmentLayer({
     } catch (error) {
       refundResources(progression, REDRAW_COST);
       emitProgressionChange();
+      activeInkPen.finish({ immediateReturn: true });
       const msg = error instanceof Error ? error.message : "Failed to redraw SVG.";
       showStatusMessage(msg, "warning", 5200);
     } finally {
@@ -6547,6 +7262,7 @@ export function createParchmentLayer({
         layout();
         emitChange();
       }
+      syncPenBusyUi();
     }
   };
 
@@ -6768,12 +7484,29 @@ export function createParchmentLayer({
   };
 
   const openNpcCreationRegion = (): void => {
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is currently drawing — wait for it to return before starting another drawing.",
+        "info",
+        3200,
+      );
+      return;
+    }
     if (pendingRegion?.generating) {
       return;
     }
     if (pendingRegion?.kind === "npc") {
       dismissPendingRegion();
       setCatalogOpen(false);
+      return;
+    }
+    if (getActiveFoundingStage() === "need_main_building") {
+      setTool("draw");
+      showStatusMessage(
+        "Charter I: First drag on the parchment to draw your Main Building (Keep, Hall, or Stronghold) before crowning your Ruler.",
+        "warning",
+        4800,
+      );
       return;
     }
     if (scalePopoverOpen) {
@@ -6785,6 +7518,21 @@ export function createParchmentLayer({
     const rect = pickInitialNpcCreationRect(hasRememberedNpcs);
     openRegionPrompt(rect, "npc");
   };
+
+  foundingActionBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const action = foundingActionBtn.dataset["foundingAction"];
+    if (action === "create-ruler") {
+      openNpcCreationRegion();
+    } else {
+      setTool("draw");
+      showStatusMessage(
+        "Drag a region on the parchment to sketch or describe your Main Building (Keep, Royal Hall, or Stronghold).",
+        "info",
+        3800,
+      );
+    }
+  });
 
   const setPendingRegionMode = (nextMode: "sketch" | "text"): void => {
     if (!pendingRegion || pendingRegion.generating) {
@@ -6808,30 +7556,75 @@ export function createParchmentLayer({
     }
   };
 
-  const restoreRegionControlsAfterError = (
-    regionRef: NonNullable<typeof pendingRegion>,
-    targetRect: RectBox,
+  const startActiveGeneration = (input: {
+    kind: BlueprintKind;
+    rect: RectBox;
+    statusLabel: string;
+    redrawItemId?: string;
+    regionDraft: RegionEditDraft;
+  }): ActiveGenerationState | undefined => {
+    if (isPenBusy()) {
+      return undefined;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const safeW = Math.max(stageW, 1);
+    const safeH = Math.max(stageH, 1);
+    const gen: ActiveGenerationState = {
+      id: nextGenerationId++,
+      kind: input.kind,
+      rect: { ...input.rect },
+      normRect: {
+        leftRatio: input.rect.left / safeW,
+        topRatio: input.rect.top / safeH,
+        widthRatio: input.rect.width / safeW,
+        heightRatio: input.rect.height / safeH,
+      },
+      statusLabel: input.statusLabel,
+      ...(input.redrawItemId !== undefined
+        ? { redrawItemId: input.redrawItemId }
+        : {}),
+      regionDraft: input.regionDraft,
+      aborted: false,
+    };
+
+    // Hand off seamlessly from transient editing draft to persistent generation frame.
+    dismissPendingRegion(Boolean(input.redrawItemId));
+    setCatalogOpen(false);
+    activeGeneration = gen;
+    renderActiveGenerationFrame();
+    activeInkPen.start(gen.rect);
+    syncPenBusyUi();
+    return gen;
+  };
+
+  const restoreDraftAfterGenerationError = (
+    gen: ActiveGenerationState,
     tagLabel: string,
     errorMessage: string,
   ): void => {
-    regionRef.generating = false;
-    renderMarquee(targetRect, "invalid", tagLabel);
-    regionModeRing.hidden = false;
-    regionControlsBar.hidden = false;
-    syncRegionControlsUi();
-    positionRegionControls(targetRect);
+    if (!finishActiveGeneration(gen, { immediateReturn: true })) {
+      return;
+    }
+    reopenRegionPromptWithDraft(gen.regionDraft);
+    const currentRect = pendingRegion?.rect ?? gen.rect;
+    renderMarquee(currentRect, "invalid", tagLabel);
     promptErrorEl.textContent = errorMessage;
     promptErrorEl.hidden = false;
     if (regionMode === "text") {
       promptInput.focus();
     }
-    if (!regionRef.redrawItemId) {
-      openContextualCatalog(regionRef.kind);
-    }
+    showStatusMessage(errorMessage, "warning", 5200);
   };
 
   const submitPendingRegion = async (): Promise<void> => {
-    if (!pendingRegion || pendingRegion.generating) {
+    if (!pendingRegion || pendingRegion.generating || isPenBusy()) {
+      if (isPenBusy()) {
+        showStatusMessage(
+          "Ink pen is currently drawing — wait for it to return before starting another drawing.",
+          "info",
+          3000,
+        );
+      }
       return;
     }
 
@@ -6903,19 +7696,16 @@ export function createParchmentLayer({
         return;
       }
 
-      regionRef.generating = true;
-      setCatalogOpen(false);
-      clearPromptInlineError();
-      regionModeRing.hidden = true;
-      regionControlsBar.hidden = true;
-      sketchPad?.setInteractive(false);
-      regionMarquee.dataset["sketchActive"] = "false";
-
-      renderMarquee(
-        targetRect,
-        "generating",
-        `Appraising changes to "${targetItem.label}"…`,
-      );
+      const gen = startActiveGeneration({
+        kind: "structure",
+        rect: targetRect,
+        statusLabel: `Appraising changes to "${targetItem.label}"…`,
+        redrawItemId: targetItem.id,
+        regionDraft: savedRegionDraft,
+      });
+      if (!gen) {
+        return;
+      }
       showStatusMessage(
         `Appraising redraw changes & delta cost for "${targetItem.label}"…`,
         "info",
@@ -6958,7 +7748,7 @@ export function createParchmentLayer({
           ? await evaluateStructureRedraw(redrawReq).catch(() => undefined)
           : undefined;
 
-        if (pendingRegion !== regionRef) {
+        if (gen.aborted || activeGeneration !== gen) {
           return;
         }
 
@@ -6977,19 +7767,29 @@ export function createParchmentLayer({
           evalRes && evalRes.ok ? "gemini" : "fallback";
 
         const evaluation = evaluated.evaluation;
+        if (evaluation.themeAllowed === false) {
+          const warnMsg =
+            evaluation.themeWarning?.trim() ||
+            "Outside the medieval realm: redraws must fit the medieval world (medieval architecture, fantasy, or medieval tinkerers).";
+          restoreDraftAfterGenerationError(gen, "Off-theme", warnMsg);
+          return;
+        }
+        const finalEval = targetItem.isMainBuilding
+          ? enforceMainBuildingSpec(evaluation, evaluation.inferredSubject || targetItem.subject)
+          : evaluation;
         // Double-clamp deltaCost >= 0 on the client as well so erasures never grant free refunds.
         const deltaCost = clampNonNegativeBundle(evaluated.deltaCost);
         const resolvedSubject =
-          evaluation.inferredSubject?.trim() ||
+          finalEval.inferredSubject?.trim() ||
           rawText ||
           targetItem.subject;
         const resolvedCategory: RegionCreationCategory =
-          evaluation.category ?? classifyCreationCategory(resolvedSubject);
+          finalEval.category ?? classifyCreationCategory(resolvedSubject);
         const drawingSubject =
-          evaluation.drawingPrompt?.trim() ||
+          finalEval.drawingPrompt?.trim() ||
           (rawText ? `${targetItem.subject}, ${rawText}` : targetItem.subject);
 
-        renderMarquee(targetRect, "generating", `Re-inking "${resolvedSubject}"…`);
+        updateActiveGenerationLabel(gen, `Re-inking "${resolvedSubject}"…`);
         showStatusMessage(`Re-inking "${resolvedSubject}"…`, "info");
 
         const drawRes = await generateItem({
@@ -7002,14 +7802,12 @@ export function createParchmentLayer({
           bypassCache: true,
         });
 
-        if (pendingRegion !== regionRef) {
+        if (gen.aborted || activeGeneration !== gen) {
           return;
         }
 
         if (!drawRes.ok) {
-          const msg = formatApiError(drawRes.error);
-          restoreRegionControlsAfterError(regionRef, targetRect, "Retry", msg);
-          showStatusMessage(msg, "warning", 5200);
+          restoreDraftAfterGenerationError(gen, "Retry", formatApiError(drawRes.error));
           return;
         }
 
@@ -7017,18 +7815,20 @@ export function createParchmentLayer({
           monochromeInk: true,
           silhouetteCutout: targetItem.role !== "map",
         });
+        const liveSize = getStageSize();
+        const latestRect = gen.rect;
         const centerX = clamp(
-          (targetRect.left + targetRect.width * 0.5) / Math.max(stageW, 1),
+          (latestRect.left + latestRect.width * 0.5) / Math.max(liveSize.width, 1),
           0.04,
           0.96,
         );
         const centerY = clamp(
-          (targetRect.top + targetRect.height * 0.5) / Math.max(stageH, 1),
+          (latestRect.top + latestRect.height * 0.5) / Math.max(liveSize.height, 1),
           0.04,
           0.96,
         );
 
-        dismissPendingRegion(true);
+        finishActiveGeneration(gen);
         openPreview({
           kind: "structure",
           subject: resolvedSubject,
@@ -7044,39 +7844,44 @@ export function createParchmentLayer({
           centerY,
           scale: 1,
           regionBounds: {
-            widthRatio: Math.max(36, targetRect.width) / Math.max(stageW, 1),
-            heightRatio: Math.max(36, targetRect.height) / Math.max(stageH, 1),
+            widthRatio: Math.max(36, latestRect.width) / Math.max(liveSize.width, 1),
+            heightRatio: Math.max(36, latestRect.height) / Math.max(liveSize.height, 1),
           },
           regionAreaRatio,
           cost: deltaCost,
-          revisedTotalCost: evaluation.cost,
-          housingSlots: targetItem.role === "structure" ? evaluation.housingSlots : 0,
+          revisedTotalCost: finalEval.cost,
+          housingSlots: targetItem.role === "structure" ? finalEval.housingSlots : 0,
           housingCost: 0,
           foodUpkeep: 0,
-          visitYield: evaluation.visitYield,
-          ...(evaluation.conversion !== undefined
-            ? { conversion: evaluation.conversion }
+          visitYield: finalEval.visitYield,
+          ...(finalEval.conversion !== undefined
+            ? { conversion: finalEval.conversion }
             : {}),
-          ...(evaluation.workRoles !== undefined
-            ? { workRoles: evaluation.workRoles }
+          ...(finalEval.workRoles !== undefined
+            ? { workRoles: finalEval.workRoles }
             : {}),
-          ...(evaluation.supportsRest !== undefined
-            ? { supportsRest: evaluation.supportsRest }
+          ...(finalEval.supportsRest !== undefined
+            ? { supportsRest: finalEval.supportsRest }
             : {}),
-          sizeCategory: evaluation.sizeCategory,
+          sizeCategory: finalEval.sizeCategory,
+          ...(finalEval.recommendedScale !== undefined
+            ? { recommendedScale: finalEval.recommendedScale }
+            : {}),
+          ...(finalEval.anchors !== undefined ? { anchors: finalEval.anchors } : {}),
+          ...(targetItem.isMainBuilding ? { isMainBuilding: true } : {}),
           creationCategory: resolvedCategory,
-          ...(evaluation.catalogCategory !== undefined
-            ? { catalogCategory: evaluation.catalogCategory }
+          ...(finalEval.catalogCategory !== undefined
+            ? { catalogCategory: finalEval.catalogCategory }
             : {}),
           ...(drawingSubject ? { drawingPrompt: drawingSubject } : {}),
           regionDraft: savedRegionDraft,
           redrawTargetId: targetItem.id,
           changeSummary: evaluated.changeSummary,
           concealsInside:
-            targetItem.role === "structure" ? evaluation.concealsInside : false,
+            targetItem.role === "structure" ? finalEval.concealsInside : false,
           canWork: true,
           grantsWorkYield: true,
-          summary: evaluation.summary,
+          summary: finalEval.summary,
           source,
           loop: undefined,
           loopInstruction: undefined,
@@ -7084,10 +7889,7 @@ export function createParchmentLayer({
       } catch (error) {
         const msg =
           error instanceof Error ? error.message : "Failed to redraw structure.";
-        if (pendingRegion === regionRef) {
-          restoreRegionControlsAfterError(regionRef, targetRect, "Error", msg);
-        }
-        showStatusMessage(msg, "warning", 5200);
+        restoreDraftAfterGenerationError(gen, "Error", msg);
       }
       return;
     }
@@ -7104,22 +7906,18 @@ export function createParchmentLayer({
         return;
       }
 
-      regionRef.generating = true;
-      setCatalogOpen(false);
-      clearPromptInlineError();
-      regionModeRing.hidden = true;
-      regionControlsBar.hidden = true;
-      sketchPad?.setInteractive(false);
-      regionMarquee.dataset["sketchActive"] = "false";
-
       const statusSubject = rawText || "your NPC sketch";
-      renderMarquee(
-        targetRect,
-        "generating",
-        draftNpc
+      const gen = startActiveGeneration({
+        kind: "npc",
+        rect: targetRect,
+        statusLabel: draftNpc
           ? `Appraising ${rawText ? `"${rawText}"` : "NPC sketch"}…`
           : `Inking ${rawText ? `"${rawText}"` : "NPC sketch"}…`,
-      );
+        regionDraft: savedRegionDraft,
+      });
+      if (!gen) {
+        return;
+      }
       showStatusMessage(
         `Interpreting ${statusSubject} & drafting Gemini NPC routine…`,
         "info",
@@ -7129,6 +7927,8 @@ export function createParchmentLayer({
         const mapContext = getMapContext();
         const landmarkNames = getLandmarks().map((l) => l.label);
         const existingNpcCategories = blueprintCatalog.getDynamicCategories("npc");
+        const isFoundingRuler = getActiveFoundingStage() === "need_ruler";
+        const mainBuildingName = getMainBuildingItem()?.label;
 
         const draftRes = draftNpc
           ? await draftNpc({
@@ -7139,23 +7939,44 @@ export function createParchmentLayer({
               ...(existingNpcCategories.length > 0
                 ? { existingCategories: existingNpcCategories }
                 : {}),
+              ...(isFoundingRuler ? { isRuler: true } : {}),
+              ...(mainBuildingName !== undefined ? { mainBuildingName } : {}),
             }).catch(() => undefined)
           : undefined;
 
-        if (pendingRegion !== regionRef) {
+        if (gen.aborted || activeGeneration !== gen) {
           return;
         }
 
-        const draft =
+        const rawDraft =
           draftRes && draftRes.ok
             ? draftRes.data.draft
             : computeFallbackNpcDraft({
                 prompt: rawText,
                 hasReferenceImage,
                 landmarkNames,
+                ...(isFoundingRuler ? { isRuler: true } : {}),
+                ...(mainBuildingName !== undefined ? { mainBuildingName } : {}),
               });
         const source: "gemini" | "fallback" =
           draftRes && draftRes.ok ? "gemini" : "fallback";
+
+        // Medieval era theme check (reject off-theme/absurd characters before drawing).
+        const localThemeCheck = rawText
+          ? evaluateMedievalThemeGuardrail(rawText)
+          : { allowed: true };
+        if (rawDraft.themeAllowed === false || !localThemeCheck.allowed) {
+          const warnMsg =
+            rawDraft.themeWarning?.trim() ||
+            localThemeCheck.warning ||
+            "Outside the medieval realm: try a medieval townsfolk, ruler, artisan, fairy, or medieval tinkerer.";
+          restoreDraftAfterGenerationError(gen, "Off-theme", warnMsg);
+          return;
+        }
+
+        const draft = isFoundingRuler
+          ? enforceRulerNpcSpec(rawDraft, mainBuildingName)
+          : rawDraft;
 
         const latestCounts = getSettlementCounts();
         const housingRecheck = checkHousingCapacity(
@@ -7165,19 +7986,13 @@ export function createParchmentLayer({
           draft.housingCost,
         );
         if (!housingRecheck.allowed) {
-          restoreRegionControlsAfterError(
-            regionRef,
-            targetRect,
-            "Housing full",
-            housingRecheck.message,
-          );
-          showStatusMessage(housingRecheck.message, "warning", 5200);
+          restoreDraftAfterGenerationError(gen, "Housing full", housingRecheck.message);
           return;
         }
 
-        renderMarquee(targetRect, "generating", `Inking "${draft.npcName}"…`);
+        updateActiveGenerationLabel(gen, `Inking "${draft.npcName}"…`);
         showStatusMessage(
-          `Inking monochrome portrait for "${draft.npcName}" (${draft.role})…`,
+          `Inking full-body 2D portrait for "${draft.npcName}" (${draft.role})…`,
           "info",
         );
 
@@ -7190,14 +8005,12 @@ export function createParchmentLayer({
           bypassCache: isRegenFromBackToEdit,
         });
 
-        if (pendingRegion !== regionRef) {
+        if (gen.aborted || activeGeneration !== gen) {
           return;
         }
 
         if (!drawRes.ok) {
-          const msg = formatApiError(drawRes.error);
-          restoreRegionControlsAfterError(regionRef, targetRect, "Retry", msg);
-          showStatusMessage(msg, "warning", 5200);
+          restoreDraftAfterGenerationError(gen, "Retry", formatApiError(drawRes.error));
           return;
         }
 
@@ -7205,18 +8018,31 @@ export function createParchmentLayer({
           monochromeInk: true,
           silhouetteCutout: true,
         });
+        const liveSize = getStageSize();
+        const latestRect = gen.rect;
         const centerX = clamp(
-          (targetRect.left + targetRect.width * 0.5) / Math.max(stageW, 1),
+          (latestRect.left + latestRect.width * 0.5) / Math.max(liveSize.width, 1),
           0.04,
           0.96,
         );
         const centerY = clamp(
-          (targetRect.top + targetRect.height * 0.5) / Math.max(stageH, 1),
+          (latestRect.top + latestRect.height * 0.5) / Math.max(liveSize.height, 1),
           0.04,
           0.96,
         );
+        const recommendedScale =
+          draft.recommendedScale ??
+          inferRecommendedScale(`${rawText} ${draft.role}`, "npc");
+        const sized = computeCommonSensePreviewBounds({
+          role: "npc",
+          recommendedScale,
+          aspectRatio: prepared.aspectRatio,
+          stageWidth: liveSize.width,
+          stageHeight: liveSize.height,
+          promptText: rawText || draft.role,
+        });
 
-        dismissPendingRegion();
+        finishActiveGeneration(gen);
         openPreview({
           kind: "npc",
           subject: draft.appearance,
@@ -7230,11 +8056,8 @@ export function createParchmentLayer({
           sanitized: prepared,
           centerX,
           centerY,
-          scale: 1,
-          regionBounds: {
-            widthRatio: Math.max(36, targetRect.width) / Math.max(stageW, 1),
-            heightRatio: Math.max(36, targetRect.height) / Math.max(stageH, 1),
-          },
+          scale: sized.scale,
+          regionBounds: sized.regionBounds,
           regionAreaRatio,
           cost: draft.cost,
           housingSlots: 0,
@@ -7242,6 +8065,8 @@ export function createParchmentLayer({
           foodUpkeep: draft.foodUpkeep,
           visitYield: undefined,
           sizeCategory: undefined,
+          recommendedScale,
+          ...(draft.isRuler || isFoundingRuler ? { isRuler: true } : {}),
           ...(draft.catalogCategory !== undefined
             ? { catalogCategory: draft.catalogCategory }
             : {}),
@@ -7256,10 +8081,7 @@ export function createParchmentLayer({
         });
       } catch (error) {
         const msg = error instanceof Error ? error.message : "Failed to draft NPC.";
-        if (pendingRegion === regionRef) {
-          restoreRegionControlsAfterError(regionRef, targetRect, "Error", msg);
-        }
-        showStatusMessage(msg, "warning", 5200);
+        restoreDraftAfterGenerationError(gen, "Error", msg);
       }
       return;
     }
@@ -7300,22 +8122,18 @@ export function createParchmentLayer({
     }
 
     // Do NOT deduct resources upfront — evaluate dynamically via Gemini and preview with Confirm/Cancel!
-    regionRef.generating = true;
-    setCatalogOpen(false);
-    clearPromptInlineError();
-    regionModeRing.hidden = true;
-    regionControlsBar.hidden = true;
-    sketchPad?.setInteractive(false);
-    regionMarquee.dataset["sketchActive"] = "false";
-
     const statusSubject = rawText || "your sketch";
-    renderMarquee(
-      targetRect,
-      "generating",
-      evaluateStructure
+    const gen = startActiveGeneration({
+      kind: "structure",
+      rect: targetRect,
+      statusLabel: evaluateStructure
         ? `Interpreting ${rawText ? `"${rawText}"` : "sketch"}…`
         : `Inking ${rawText ? `"${rawText}"` : "sketch"}…`,
-    );
+      regionDraft: savedRegionDraft,
+    });
+    if (!gen) {
+      return;
+    }
     showStatusMessage(
       `Interpreting ${statusSubject} & appraising map value (${activeScale} scale)…`,
       "info",
@@ -7324,8 +8142,11 @@ export function createParchmentLayer({
     try {
       const mapContext = getMapContext();
       const existingCatalogCategories = blueprintCatalog.getDynamicCategories("structure");
-      // Run Gemini first so it classifies the player's true intent (nature, structure,
-      // landmark, or creative) and shapes a faithful prompt without forcing houses/buildings.
+      const isFoundingMainBuilding =
+        targetRole === "structure" && getActiveFoundingStage() === "need_main_building";
+
+      // Run Gemini first so it validates medieval theme, classifies the player's true intent,
+      // decides common-sense sizing & door anchors, and shapes a strict 2D front-view prompt.
       const evalResult = evaluateStructure
         ? await evaluateStructure({
             ...(rawText ? { subject: rawText } : {}),
@@ -7339,16 +8160,22 @@ export function createParchmentLayer({
             ...(existingCatalogCategories.length > 0
               ? { existingCategories: existingCatalogCategories }
               : {}),
+            ...(isFoundingMainBuilding ? { isMainBuilding: true } : {}),
           }).catch(() => undefined)
         : undefined;
 
-      if (pendingRegion !== regionRef) {
+      if (gen.aborted || activeGeneration !== gen) {
         return;
       }
 
       const fallbackSubject =
-        rawText || (targetRole === "map" ? "Sketched Map" : "Sketched Creation");
-      const evaluation =
+        rawText ||
+        (isFoundingMainBuilding
+          ? "Royal Keep"
+          : targetRole === "map"
+            ? "Sketched Map"
+            : "Sketched Creation");
+      const rawEvaluation =
         evalResult && evalResult.ok
           ? evalResult.data.evaluation
           : computeFallbackStructureEconomy({
@@ -7357,20 +8184,42 @@ export function createParchmentLayer({
               tier: MIN_STRUCTURE_TIER,
               regionAreaRatio,
               role: targetRole === "map" ? "map" : "structure",
+              ...(isFoundingMainBuilding ? { isMainBuilding: true } : {}),
             });
       const source: "gemini" | "fallback" =
         evalResult && evalResult.ok ? "gemini" : "fallback";
 
+      // Medieval era theme check (reject off-theme/absurd requests cleanly before drawing).
+      const localThemeCheck = rawText
+        ? evaluateMedievalThemeGuardrail(rawText)
+        : { allowed: true };
+      if (rawEvaluation.themeAllowed === false || !localThemeCheck.allowed) {
+        const warnMsg =
+          rawEvaluation.themeWarning?.trim() ||
+          localThemeCheck.warning ||
+          "Outside the medieval realm: try a medieval structure, fantasy landmark, or medieval-era workshop.";
+        restoreDraftAfterGenerationError(gen, "Off-theme", warnMsg);
+        return;
+      }
+
+      const evaluation = isFoundingMainBuilding
+        ? enforceMainBuildingSpec(
+            rawEvaluation,
+            rawText || rawEvaluation.inferredSubject || "Royal Keep",
+          )
+        : rawEvaluation;
+
       const resolvedSubject =
         rawText || evaluation.inferredSubject?.trim() || fallbackSubject;
-      const resolvedCategory: RegionCreationCategory =
-        evaluation.category ?? classifyCreationCategory(resolvedSubject);
+      const resolvedCategory: RegionCreationCategory = isFoundingMainBuilding
+        ? "structure"
+        : evaluation.category ?? classifyCreationCategory(resolvedSubject);
       const drawingSubject =
         evaluation.drawingPrompt?.trim() || (rawText || evaluation.inferredSubject?.trim() || "");
 
-      renderMarquee(targetRect, "generating", `Inking "${resolvedSubject}"…`);
+      updateActiveGenerationLabel(gen, `Inking "${resolvedSubject}"…`);
       showStatusMessage(
-        `Inking "${resolvedSubject}" (${resolvedCategory} · ${activeScale} scale)…`,
+        `Inking 2D front view of "${resolvedSubject}" (${resolvedCategory} · ${activeScale} scale)…`,
         "info",
       );
 
@@ -7384,14 +8233,12 @@ export function createParchmentLayer({
         bypassCache: isRegenFromBackToEdit,
       });
 
-      if (pendingRegion !== regionRef) {
+      if (gen.aborted || activeGeneration !== gen) {
         return;
       }
 
       if (!result.ok) {
-        const msg = formatApiError(result.error);
-        restoreRegionControlsAfterError(regionRef, targetRect, "Retry", msg);
-        showStatusMessage(msg, "warning", 5200);
+        restoreDraftAfterGenerationError(gen, "Retry", formatApiError(result.error));
         return;
       }
 
@@ -7399,18 +8246,40 @@ export function createParchmentLayer({
         monochromeInk: true,
         silhouetteCutout: targetRole !== "map",
       });
+      const liveSize = getStageSize();
+      const latestRect = gen.rect;
       const centerX = clamp(
-        (targetRect.left + targetRect.width * 0.5) / Math.max(stageW, 1),
+        (latestRect.left + latestRect.width * 0.5) / Math.max(liveSize.width, 1),
         0.04,
         0.96,
       );
       const centerY = clamp(
-        (targetRect.top + targetRect.height * 0.5) / Math.max(stageH, 1),
+        (latestRect.top + latestRect.height * 0.5) / Math.max(liveSize.height, 1),
         0.04,
         0.96,
       );
 
-      dismissPendingRegion();
+      const recommendedScale =
+        evaluation.recommendedScale ??
+        inferRecommendedScale(resolvedSubject, "structure", activeScale);
+      const sized = computeCommonSensePreviewBounds({
+        role: targetRole,
+        recommendedScale,
+        aspectRatio: prepared.aspectRatio,
+        stageWidth: liveSize.width,
+        stageHeight: liveSize.height,
+        drawnRect: latestRect,
+        promptText: rawText || resolvedSubject,
+      });
+      const resolvedAnchors =
+        evaluation.anchors ??
+        defaultStructureAnchors(
+          resolvedSubject,
+          targetRole === "structure" ? evaluation.concealsInside : false,
+          resolvedCategory,
+        );
+
+      finishActiveGeneration(gen);
       openPreview({
         kind: "structure",
         subject: resolvedSubject,
@@ -7424,11 +8293,8 @@ export function createParchmentLayer({
         sanitized: prepared,
         centerX,
         centerY,
-        scale: 1,
-        regionBounds: {
-          widthRatio: Math.max(36, targetRect.width) / Math.max(stageW, 1),
-          heightRatio: Math.max(36, targetRect.height) / Math.max(stageH, 1),
-        },
+        scale: sized.scale,
+        regionBounds: sized.regionBounds,
         regionAreaRatio,
         cost: evaluation.cost,
         housingSlots: targetRole === "structure" ? evaluation.housingSlots : 0,
@@ -7445,6 +8311,11 @@ export function createParchmentLayer({
           ? { supportsRest: evaluation.supportsRest }
           : {}),
         sizeCategory: evaluation.sizeCategory,
+        recommendedScale,
+        anchors: resolvedAnchors,
+        ...(isFoundingMainBuilding || evaluation.isMainBuilding
+          ? { isMainBuilding: true }
+          : {}),
         creationCategory: resolvedCategory,
         ...(evaluation.catalogCategory !== undefined
           ? { catalogCategory: evaluation.catalogCategory }
@@ -7462,10 +8333,7 @@ export function createParchmentLayer({
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Failed to generate drawing.";
-      if (pendingRegion === regionRef) {
-        restoreRegionControlsAfterError(regionRef, targetRect, "Error", msg);
-      }
-      showStatusMessage(msg, "warning", 5200);
+      restoreDraftAfterGenerationError(gen, "Error", msg);
     }
   };
 
@@ -8021,9 +8889,19 @@ export function createParchmentLayer({
     }
 
     if (activeTool !== "draw") {
+      // Clicking empty parchment in Select/Erase deselects placed objects without wiping
+      // any active generation or pending creation area.
       selectItem(null);
-      dismissPendingRegion();
       setCatalogOpen(false);
+      return;
+    }
+
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is currently drawing — wait for it to return before selecting a new area.",
+        "info",
+        3000,
+      );
       return;
     }
 
@@ -8098,13 +8976,24 @@ export function createParchmentLayer({
     }
 
     if (!finished.moved) {
+      // A stray click without dragging must not wipe an active pending area.
       selectItem(null);
-      dismissPendingRegion();
-      setCatalogOpen(false);
+      return;
+    }
+
+    if (isPenBusy()) {
       return;
     }
 
     const rect = getDraggedRect(finished);
+    if (getActiveFoundingStage() === "need_ruler") {
+      showFitWarningAtRegion(
+        rect,
+        "Charter II: Crown your King/Ruler first (click 'Inscribe Ruler' or Folk) so your Main Building begins producing resources.",
+      );
+      return;
+    }
+
     const fit = validateRegionFit({
       rect,
       existingBoxes: getExistingBoxes(),
@@ -8359,12 +9248,31 @@ export function createParchmentLayer({
           ? { ...NPC_SPAWN_COST }
           : { ...SCALE_RULES[scaleLevel].drawCost };
     const sizeCategory = input.sizeCategory ?? fallbackEcon?.sizeCategory;
+    const recommendedScale =
+      input.recommendedScale ??
+      fallbackEcon?.recommendedScale ??
+      (input.role === "npc"
+        ? inferRecommendedScale(`${input.npcRole ?? ""} ${subject}`, "npc")
+        : input.role === "structure"
+          ? inferRecommendedScale(subject, "structure", scaleLevel)
+          : undefined);
     const concealsInside =
       input.role === "structure"
         ? (input.concealsInside ??
           fallbackEcon?.concealsInside ??
           doesStructureConcealInside(subject, "structure"))
         : false;
+    const creationCategory =
+      input.creationCategory ?? classifyCreationCategory(subject);
+    const anchors =
+      input.role === "structure"
+        ? (input.anchors ??
+          fallbackEcon?.anchors ??
+          defaultStructureAnchors(subject, concealsInside, creationCategory))
+        : undefined;
+    const isMainBuilding =
+      input.role === "structure" && Boolean(input.isMainBuilding);
+    const isRuler = input.role === "npc" && Boolean(input.isRuler);
     const nonWorkingRole =
       input.role === "npc" &&
       isNonWorkingNpcRole(
@@ -8438,8 +9346,11 @@ export function createParchmentLayer({
       workRoles: [...workRoles],
       supportsRest,
       sizeCategory,
-      creationCategory:
-        input.creationCategory ?? classifyCreationCategory(subject),
+      recommendedScale,
+      anchors,
+      isMainBuilding,
+      isRuler,
+      creationCategory,
       drawingPrompt: input.drawingPrompt,
       concealsInside,
       canWork,
@@ -8490,6 +9401,7 @@ export function createParchmentLayer({
     ladderPage = 0;
     lastLadderRenderKey = "";
     syncScaleUi();
+    syncFoundingBanner();
     layout();
     if (npcRuntime?.status === "playing") {
       ensureAnimationLoopRunning();
@@ -8528,6 +9440,8 @@ export function createParchmentLayer({
     }
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
+    abortActiveGeneration();
+    activeInkPen.destroy();
     discardPendingPreview(true);
     unsubscribeCatalog();
     catalogThumbUrlCache.clear();
@@ -8543,6 +9457,7 @@ export function createParchmentLayer({
     artLayer.remove();
     selectionLayer.remove();
     resourceHud.remove();
+    foundingBanner.remove();
     dockHost.remove();
     npcInspector.remove();
     catalogSheet.remove();
@@ -8574,6 +9489,7 @@ export function createParchmentLayer({
     getSelectedId: () => selectedId,
     getTool: () => activeTool,
     setTool,
+    isPenBusy,
     getItems,
     getScale: () => activeScale,
     setScale,

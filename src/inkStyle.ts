@@ -43,6 +43,20 @@ export const TOWN_PROMPT_SUGGESTIONS: ReadonlyArray<string> = [
   "cobblestone lane",
 ];
 
+export const MAIN_BUILDING_SUGGESTIONS: ReadonlyArray<string> = [
+  "Royal Keep",
+  "Town Hall",
+  "Stone Stronghold",
+  "Lord's Manor",
+];
+
+export const RULER_NPC_SUGGESTIONS: ReadonlyArray<string> = [
+  "Medieval King",
+  "Medieval Queen",
+  "Lord Steward",
+  "High Sovereign",
+];
+
 export interface TownNpcPreset {
   id: string;
   name: string;
@@ -140,17 +154,23 @@ const TIER_DESCRIPTORS: ReadonlyArray<TierDescriptor> = [
 // Concise bold calligraphic dip-pen ink phrasing that F13 Espresso draws cleanly without tripping 422;
 // svgSanitizer.ts additionally converts painted fills into open parchment cores,
 // varied-weight bold dip-pen outlines, architectural corner overshoots, organic nib texture, and airy pen hatching.
+export const STRICT_2D_FRONT_VIEW_GUARDRAIL =
+  "strictly flat 2D orthographic front-facing elevation view, straight-on frontal silhouette, zero 3D angle, no diagonal perspective, no isometric tilt, no vanishing point depth, no distant foreshortening";
+
+export const NPC_FULL_BODY_FRAMING_GUARDRAIL =
+  "full-body standing character shown completely from boots and feet at the bottom to head at the top, entire legs and shoes clearly visible, strictly flat 2D straight-on front-facing view, zero 3D angle, no isometric tilt, no distant foreshortening, not a bust, not waist-up, not cropped";
+
 const STRUCTURE_NO_PEOPLE_GUARDRAIL =
-  "empty uninhabited architectural building exterior map landmark only, roof walls and doorway, strictly no people, no humans, no characters, no sitting workers, no figures, no portraits";
+  `empty uninhabited medieval architectural building exterior map landmark only, roof walls and doorway, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly no people, no humans, no characters, no sitting workers, no figures, no portraits`;
 
 const NATURE_NO_BUILDING_GUARDRAIL =
-  "pure natural organic scenery subject only, strictly uninhabited, no people, no humans, no characters, no portraits";
+  `pure medieval natural organic scenery subject only, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly uninhabited, no people, no humans, no characters, no portraits`;
 
 const LANDMARK_NO_PEOPLE_GUARDRAIL =
-  "isolated outdoor map landmark or prop only, strictly no people, no humans, no characters, no sitting workers, no portraits";
+  `isolated outdoor medieval map landmark or prop only, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly no people, no humans, no characters, no sitting workers, no portraits`;
 
 const CREATIVE_FAITHFUL_GUARDRAIL =
-  "faithful hand-drawn fantasy illustration of this exact subject only, strictly uninhabited, no people, no humans, no characters, no portraits";
+  `faithful hand-drawn medieval fantasy illustration of this exact subject only, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly uninhabited, no people, no humans, no characters, no portraits`;
 
 const STRUCTURE_INK_STYLE_SUFFIX =
   "bold hand-inked dip pen black ink architectural illustration, thick and thin nib linework, crisp dark outlines, open unshaded white interiors, clear gaps between lines, sparse curved ink hatching, no faint pencil lines, no solid black fills, no grey shading";
@@ -366,7 +386,7 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
     const refClause = hasRef ? " matching this reference sketch" : "";
     return {
       kind: "npc",
-      prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle || "townsperson"}${refClause}, ${NPC_INK_STYLE_SUFFIX}`,
+      prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle || "townsperson"}${refClause}, ${NPC_FULL_BODY_FRAMING_GUARDRAIL}, ${NPC_INK_STYLE_SUFFIX}`,
     };
   }
 

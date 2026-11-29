@@ -13,6 +13,7 @@ import type {
   EvaluateNpcFitRequest,
   EvaluateStructureRedrawRequest,
   EvaluateStructureRequest,
+  LocateStructureAnchorsRequest,
   NormalizeNpcStepRequest,
   NpcActionType,
   NpcFitStructureInput,
@@ -157,6 +158,9 @@ function registerIpcHandlers(service: CartographerApiService): void {
       if (cats.length > 0) {
         request.existingCategories = cats;
       }
+    }
+    if (typeof body["isMainBuilding"] === "boolean") {
+      request.isMainBuilding = body["isMainBuilding"];
     }
     return service.evaluateStructure(request);
   });
@@ -347,7 +351,26 @@ function registerIpcHandlers(service: CartographerApiService): void {
         request.existingCategories = cats;
       }
     }
+    if (typeof body["isRuler"] === "boolean") {
+      request.isRuler = body["isRuler"];
+    }
+    if (typeof body["mainBuildingName"] === "string" && body["mainBuildingName"].trim()) {
+      request.mainBuildingName = body["mainBuildingName"].trim();
+    }
     return service.draftNpc(request);
+  });
+
+  ipcMain.handle("api:locate-anchors", (_event, rawRequest: unknown) => {
+    const body = isRecord(rawRequest) ? rawRequest : {};
+    const request: LocateStructureAnchorsRequest = {
+      subject: typeof body["subject"] === "string" ? body["subject"] : "Structure",
+      concealsInside: Boolean(body["concealsInside"]),
+      imageDataUrl: typeof body["imageDataUrl"] === "string" ? body["imageDataUrl"] : "",
+    };
+    if (typeof body["summary"] === "string" && body["summary"].trim()) {
+      request.summary = body["summary"].trim();
+    }
+    return service.locateStructureAnchors(request);
   });
 
   ipcMain.handle("api:categorize-blueprint", (_event, rawRequest: unknown) => {

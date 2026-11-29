@@ -27,6 +27,8 @@ import {
   type EvaluateStructureRedrawResult,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
+  type LocateStructureAnchorsRequest,
+  type LocateStructureAnchorsResult,
   type NormalizeNpcStepRequest,
   type NormalizeNpcStepResult,
 } from "./types.js";
@@ -183,6 +185,17 @@ export class CartographerApiService {
   ): Promise<ApiResult<CategorizeBlueprintResult>> {
     try {
       const data = await this.gemini.categorizeBlueprint(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  async locateStructureAnchors(
+    request: LocateStructureAnchorsRequest,
+  ): Promise<ApiResult<LocateStructureAnchorsResult>> {
+    try {
+      const data = await this.gemini.locateStructureAnchors(request);
       return { ok: true, data };
     } catch (error) {
       return { ok: false, error: this.toSafeError(error, "gemini") };

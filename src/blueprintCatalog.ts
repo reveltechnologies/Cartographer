@@ -1,6 +1,8 @@
 import type {
   CompiledNpcLoop,
+  NormalizedPoint,
   RegionCreationCategory,
+  StructureAnchors,
   StructureConversionSpec,
   StructureSizeCategory,
 } from "./apiTypes";
@@ -42,6 +44,10 @@ export interface BlueprintEntry {
   workRoles?: string[];
   supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
+  recommendedScale?: number;
+  anchors?: StructureAnchors;
+  isMainBuilding?: boolean;
+  isRuler?: boolean;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
   concealsInside: boolean;
@@ -79,6 +85,10 @@ export interface RememberBlueprintInput {
   workRoles?: string[];
   supportsRest?: boolean;
   sizeCategory?: StructureSizeCategory;
+  recommendedScale?: number;
+  anchors?: StructureAnchors;
+  isMainBuilding?: boolean;
+  isRuler?: boolean;
   creationCategory?: RegionCreationCategory;
   drawingPrompt?: string;
   concealsInside: boolean;
@@ -136,6 +146,7 @@ export interface BlueprintCatalogStore {
     category: string,
     source?: "gemini" | "fallback",
   ): BlueprintEntry | undefined;
+  updateAnchors(id: string, anchors: StructureAnchors): BlueprintEntry | undefined;
   markUsed(id: string): BlueprintEntry | undefined;
   remove(id: string): boolean;
   clear(): void;
@@ -439,6 +450,38 @@ function parseBundle(raw: unknown): ResourceBundle {
   };
 }
 
+function parseAnchorPoint(raw: unknown): NormalizedPoint | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const x = raw["x"];
+  const y = raw["y"];
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) {
+    return undefined;
+  }
+  return {
+    x: Math.max(0.05, Math.min(0.95, x)),
+    y: Math.max(0.05, Math.min(0.98, y)),
+  };
+}
+
+function parseAnchors(raw: unknown): StructureAnchors | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const door = parseAnchorPoint(raw["door"]);
+  const workSpot = parseAnchorPoint(raw["workSpot"]);
+  const restSpot = parseAnchorPoint(raw["restSpot"]);
+  if (!door && !workSpot && !restSpot) {
+    return undefined;
+  }
+  const anchors: StructureAnchors = {};
+  if (door) anchors.door = door;
+  if (workSpot) anchors.workSpot = workSpot;
+  if (restSpot) anchors.restSpot = restSpot;
+  return anchors;
+}
+
 function parsePersistedEntry(raw: unknown): BlueprintEntry | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -610,6 +653,24 @@ function parsePersistedEntry(raw: unknown): BlueprintEntry | undefined {
     rawSize === "grand"
   ) {
     entry.sizeCategory = rawSize;
+  }
+  if (
+    typeof raw["recommendedScale"] === "number" &&
+    Number.isFinite(raw["recommendedScale"]) &&
+    raw["recommendedScale"] > 0.2 &&
+    raw["recommendedScale"] < 4
+  ) {
+    entry.recommendedScale = raw["recommendedScale"];
+  }
+  const parsedAnchors = parseAnchors(raw["anchors"]);
+  if (parsedAnchors) {
+    entry.anchors = parsedAnchors;
+  }
+  if (raw["isMainBuilding"] === true) {
+    entry.isMainBuilding = true;
+  }
+  if (raw["isRuler"] === true) {
+    entry.isRuler = true;
   }
   const rawCreation = raw["creationCategory"];
   if (
@@ -810,6 +871,18 @@ export function createBlueprintCatalogStore(
         ? { supportsRest: input.supportsRest }
         : {}),
       ...(input.sizeCategory !== undefined ? { sizeCategory: input.sizeCategory } : {}),
+      ...(input.recommendedScale !== undefined
+        ? { recommendedScale: input.recommendedScale }
+        : existing?.recommendedScale !== undefined
+          ? { recommendedScale: existing.recommendedScale }
+          : {}),
+      ...(input.anchors !== undefined
+        ? { anchors: input.anchors }
+        : existing?.anchors !== undefined
+          ? { anchors: existing.anchors }
+          : {}),
+      ...(input.isMainBuilding ? { isMainBuilding: true } : {}),
+      ...(input.isRuler ? { isRuler: true } : {}),
       ...(input.creationCategory !== undefined
         ? { creationCategory: input.creationCategory }
         : {}),
@@ -893,6 +966,20 @@ export function createBlueprintCatalogStore(
     return target;
   };
 
+  const updateAnchors = (
+    id: string,
+    anchors: StructureAnchors,
+  ): BlueprintEntry | undefined => {
+    const target = entries.find((e) => e.id === id);
+    if (!target) {
+      return undefined;
+    }
+    target.anchors = anchors;
+    persist();
+    emit();
+    return target;
+  };
+
   const markUsed = (id: string): BlueprintEntry | undefined => {
     const target = entries.find((e) => e.id === id);
     if (!target) {
@@ -940,6 +1027,7 @@ export function createBlueprintCatalogStore(
     remember,
     toggleFavorite,
     updateCategory,
+    updateAnchors,
     markUsed,
     remove,
     clear,

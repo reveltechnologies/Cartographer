@@ -5,6 +5,7 @@ import type {
   NpcActionType,
   NpcStepFitVerdict,
   RegionCreationCategory,
+  StructureAnchors,
   StructureConversionSpec,
   StructureEconomySpec,
   StructureSizeCategory,
@@ -500,13 +501,318 @@ const INK_LORE_RE =
   /\b(library|chapel|church|abbey|temple|shrine|tower|watchtower|gate|academy|scribe|scriptorium|alchemist|apothecary|lighthouse|observatory|lantern|magical|arcane|crystal|portal|astrolabe)\b/i;
 
 const RESTABLE_STRUCTURE_RE =
-  /\b(house|home|cottage|cabin|hut|homestead|dwelling|manor|villa|residence|dormitory|quarters|hostel|tavern|inn|alehouse|pub|lodge|garden|park|meadow|glade|shrine|chapel|tea\s*house|bathhouse|bench|campfire|bonfire)\b/i;
+  /\b(house|home|cottage|cabin|hut|homestead|dwelling|manor|villa|residence|dormitory|quarters|hostel|tavern|inn|alehouse|pub|lodge|garden|park|meadow|glade|shrine|chapel|tea\s*house|bathhouse|bench|campfire|bonfire|keep|stronghold|castle|hall|palace|citadel)\b/i;
 
 const PASSIVE_NON_WORK_ACTIONS: ReadonlySet<NpcActionType> = new Set([
   "rest",
   "wait",
   "move_to",
 ]);
+
+const RULER_ROLE_RE =
+  /\b(king|queen|ruler|monarch|sovereign|emperor|empress|lord|lady|duke|duchess|prince|princess|steward|regent|chancellor|baron|baroness|jarl|mayor)\b/i;
+
+const OFF_THEME_MODERN_RE =
+  /\b(skyscraper|high-?rise|parking\s+garage|parking\s+lot|gas\s+station|petrol\s+station|nuclear\s+(?:plant|reactor|missile|bomb)|power\s+plant|fighter\s+jet|airplane|aeroplane|helicopter|spaceship|starship|space\s+station|ufo|alien\s+saucer|astronaut|assault\s+rifle|machine\s+gun|sniper\s+rifle|handgun|pistol|bazooka|missile|tank\b|cyberpunk|neon\s+(?:mall|city|club|sign)|shopping\s+mall|supermarket|drive-?thru|fast\s+food|mcdonald|starbucks|smartphone|iphone|android\s+phone|laptop|desktop\s+computer|server\s+rack|data\s+center|internet|wi-?fi|television|microwave|refrigerator|washing\s+machine|sports\s+car|race\s+car|suv\b|pickup\s+truck|semi\s+truck|motorcycle|highway|freeway|subway\s+station|airport|rocket\s+launcher|laser\s+(?:gun|cannon|sword)|mecha|cyborg|android\s+robot|skibidi|meme\s+lord)\b/i;
+
+const MEDIEVAL_FANTASY_OR_TINKERER_ALLOW_RE =
+  /\b(medieval|fairy|faerie|pixie|elf|elven|dwarf|dwarven|goblin|orc|dragon|wizard|witch|mage|alchemist|enchanted|magic|magical|arcane|rune|potion|crystal|golem|clockwork|tinker|tinkerer|inventor|natural\s+philosopher|brass\s+coil|lightning\s+tower|tesla|alchemical)\b/i;
+
+/**
+ * Evaluates whether a player prompt fits Cartographer's medieval-era theme
+ * (allowing medieval fantasy such as fairies/magic and occasional eccentric
+ * medieval tinkerers/inventors, while rejecting clearly modern/sci-fi/absurd items).
+ */
+export function evaluateMedievalThemeGuardrail(text: string): {
+  allowed: boolean;
+  warning?: string;
+} {
+  const clean = text.trim();
+  if (!clean) {
+    return { allowed: true };
+  }
+  const modernMatch = OFF_THEME_MODERN_RE.exec(clean);
+  if (modernMatch) {
+    const offending = modernMatch[0];
+    return {
+      allowed: false,
+      warning: `Outside the medieval realm: "${offending}" does not fit this medieval parchment. Try a medieval building, fantasy landmark, or medieval-era craftsperson instead.`,
+    };
+  }
+  // Reject obvious keyboard-smash nonsense (e.g. "asdfghjklzxcv" with no vowels/spaces).
+  if (
+    clean.length >= 10 &&
+    !/\s/.test(clean) &&
+    !/[aeiouy]/i.test(clean) &&
+    !MEDIEVAL_FANTASY_OR_TINKERER_ALLOW_RE.test(clean)
+  ) {
+    return {
+      allowed: false,
+      warning:
+        "That request does not read like a medieval structure, landmark, or character. Describe a clear medieval or medieval-fantasy subject.",
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Infers a common-sense relative map scale multiplier for a structure or NPC,
+ * honoring explicit size modifiers ("giant", "colossal", "tiny", "miniature").
+ */
+export function inferRecommendedScale(
+  subject: string,
+  kind: "structure" | "npc",
+  scale: MapScale = "town",
+): number {
+  const text = subject.trim().toLowerCase();
+
+  // Explicit size modifiers always shift scale clearly.
+  const isColossal = /\b(colossal|gigantic|massive|enormous|towering|titan|behemoth|mega)\b/i.test(
+    text,
+  );
+  const isGiant = /\b(giant|huge|immense|grand|great|monumental|vast)\b/i.test(text);
+  const isLarge = /\b(large|big|tall|broad|sprawling|mighty)\b/i.test(text);
+  const isTiny = /\b(tiny|miniature|mini|wee|petite|micro|little|pocket|pixie|fairy|faerie|sprite|mouse|frog|cat|bird|squirrel)\b/i.test(
+    text,
+  );
+  const isSmall = /\b(small|modest|humble|compact|narrow|short|young|child|halfling|gnome|goblin)\b/i.test(
+    text,
+  );
+
+  if (kind === "npc") {
+    let base = 0.72; // Standard human medieval villager proportioned cleanly to buildings
+    if (/\b(dragon|ogre|troll|golem|ent|treant)\b/i.test(text)) {
+      base = 1.25;
+    } else if (/\b(mounted|horse|warhorse|knight\s+on|rider|carriage|cart)\b/i.test(text)) {
+      base = 0.96;
+    } else if (RULER_ROLE_RE.test(text)) {
+      base = 0.78;
+    }
+
+    if (isColossal) return Math.min(2.0, Number((base * 2.35).toFixed(2)));
+    if (isGiant) return Math.min(1.85, Number((base * 2.05).toFixed(2)));
+    if (isLarge) return Math.min(1.35, Number((base * 1.32).toFixed(2)));
+    if (isTiny) return Math.max(0.36, Number((base * 0.6).toFixed(2)));
+    if (isSmall) return Math.max(0.52, Number((base * 0.8).toFixed(2)));
+    return Number(base.toFixed(2));
+  }
+
+  // Structures, landmarks, and nature: common-sense map hierarchy.
+  let base = 1.0;
+  if (
+    /\b(castle|citadel|fortress|cathedral|palace|stronghold|monastery|abbey)\b/i.test(
+      text,
+    )
+  ) {
+    base = 1.42;
+  } else if (/\b(keep|royal\s+hall|town\s+hall|guildhall|manor|inn|tavern|windmill|mill|barn|granary|church|chapel|library|observatory)\b/i.test(text)) {
+    base = 1.18;
+  } else if (
+    /\b(well|signpost|lamppost|lantern|campfire|bonfire|bench|statue|barrel|crate|cart|mushroom|flower|bush|shrub|rock|boulder|shrine|stall)\b/i.test(
+      text,
+    )
+  ) {
+    base = 0.66;
+  } else if (/\b(cottage|hut|cabin|house|home|bakery|blacksmith|smithy|forge|shop|tree|oak|pine|willow|pond)\b/i.test(text)) {
+    base = 0.96;
+  }
+
+  const scaleAdjust = scale === "district" ? 1.06 : 1.0;
+  let result = base * scaleAdjust;
+  if (isColossal) result *= 1.65;
+  else if (isGiant) result *= 1.48;
+  else if (isLarge) result *= 1.22;
+  else if (isTiny) result *= 0.56;
+  else if (isSmall) result *= 0.78;
+
+  return Number(Math.max(0.45, Math.min(2.2, result)).toFixed(2));
+}
+
+/**
+ * Generates clean 2D front-elevation positional anchors (door, workSpot, restSpot)
+ * in normalized [0..1] artwork coordinates.
+ */
+export function defaultStructureAnchors(
+  subject: string,
+  concealsInside: boolean,
+  category: RegionCreationCategory,
+): StructureAnchors {
+  const clean = subject.trim().toLowerCase();
+  if (concealsInside || category === "structure") {
+    return {
+      door: { x: 0.5, y: 0.86 },
+      workSpot: { x: 0.5, y: 0.88 },
+      restSpot: { x: 0.82, y: 0.88 },
+    };
+  }
+  if (/\b(well|fountain|campfire|bonfire|pond|spring|statue)\b/i.test(clean)) {
+    return {
+      door: { x: 0.5, y: 0.84 },
+      workSpot: { x: 0.5, y: 0.84 },
+      restSpot: { x: 0.74, y: 0.84 },
+    };
+  }
+  return {
+    door: { x: 0.5, y: 0.85 },
+    workSpot: { x: 0.5, y: 0.85 },
+    restSpot: { x: 0.76, y: 0.86 },
+  };
+}
+
+export const MAIN_BUILDING_RULER_ROLES: ReadonlyArray<string> = [
+  "king",
+  "queen",
+  "ruler",
+  "monarch",
+  "sovereign",
+  "lord",
+  "lady",
+  "steward",
+  "chancellor",
+  "mayor",
+];
+
+/**
+ * Enforces Cartographer's founding Main Building guarantees so the player
+ * always receives >= +1 of every core resource (Ink, Coins, Food/Supplies),
+ * initial housing for the Ruler + early folk, rest support, and affordable founding cost.
+ */
+export function enforceMainBuildingSpec(
+  spec: StructureEconomySpec,
+  subject = "Royal Keep",
+): StructureEconomySpec {
+  const mergedRoles = Array.from(
+    new Set([
+      ...MAIN_BUILDING_RULER_ROLES,
+      ...(spec.workRoles ?? []),
+    ]),
+  ).slice(0, 10);
+
+  const visitYield: ResourceBundle = {
+    ink: Math.max(1, spec.visitYield.ink || 2),
+    coins: Math.max(1, spec.visitYield.coins || 3),
+    supplies: Math.max(1, spec.visitYield.supplies || 2),
+  };
+
+  // Keep the founding Main Building affordable within STARTING_RESOURCES while leaving room for the King/Ruler.
+  const cost: ResourceBundle = {
+    ink: Math.min(20, Math.max(8, spec.cost.ink)),
+    coins: Math.min(25, Math.max(10, spec.cost.coins)),
+    supplies: Math.min(10, Math.max(0, spec.cost.supplies)),
+  };
+
+  const housingSlots = Math.max(2, spec.housingSlots);
+  const anchors =
+    spec.anchors?.door
+      ? spec.anchors
+      : defaultStructureAnchors(subject, true, "structure");
+
+  return {
+    ...spec,
+    cost,
+    housingSlots,
+    visitYield,
+    workRoles: mergedRoles,
+    supportsRest: true,
+    concealsInside: true,
+    isMainBuilding: true,
+    recommendedScale: Math.max(1.15, spec.recommendedScale ?? 1.3),
+    anchors,
+    summary:
+      spec.summary && /\+\d/.test(spec.summary)
+        ? spec.summary
+        : `Main Building (+${housingSlots} housing · +${visitYield.ink} Ink +${visitYield.coins}c +${visitYield.supplies} Food)`,
+  };
+}
+
+/**
+ * Enforces Cartographer's founding King/Ruler guarantees so the Ruler governs
+ * the Main Building productively, rests there cleanly, stays affordable at map start,
+ * and consumes only 1 Food/loop so the founding realm is always net-positive.
+ */
+export function enforceRulerNpcSpec(
+  draft: DraftedNpcSpec,
+  mainBuildingName = "Royal Keep",
+): DraftedNpcSpec {
+  const targetBuilding = mainBuildingName.trim() || "Royal Keep";
+  const cost: ResourceBundle = {
+    ink: Math.min(12, Math.max(6, draft.cost.ink)),
+    coins: Math.min(18, Math.max(10, draft.cost.coins)),
+    supplies: Math.min(4, Math.max(0, draft.cost.supplies)),
+  };
+
+  const existingSteps = draft.loop.steps.slice();
+  const hasWorkStep = existingSteps.some(
+    (s) => s.action !== "rest" && s.action !== "wait" && s.action !== "move_to",
+  );
+  const hasRestStep = existingSteps.some((s) => s.action === "rest");
+
+  const finalSteps =
+    hasWorkStep && hasRestStep
+      ? existingSteps
+      : [
+          {
+            id: "step_1",
+            order: 1,
+            action: "interact" as NpcActionType,
+            target: targetBuilding,
+            summary: `Govern from ${targetBuilding}`,
+            durationTicks: 8,
+            entersInterior: true,
+          },
+          {
+            id: "step_2",
+            order: 2,
+            action: "rest" as NpcActionType,
+            target: targetBuilding,
+            summary: `Rest in ${targetBuilding}`,
+            durationTicks: 6,
+            entersInterior: true,
+          },
+        ];
+
+  return {
+    ...draft,
+    cost,
+    housingCost: 1,
+    foodUpkeep: 1,
+    canWork: true,
+    grantsWorkYield: true,
+    isRuler: true,
+    recommendedScale: draft.recommendedScale ?? inferRecommendedScale(draft.role || "king", "npc"),
+    loop: {
+      ...draft.loop,
+      canWork: true,
+      grantsWorkYield: true,
+      steps: finalSteps,
+      summary:
+        draft.loop.summary?.trim() ||
+        `${draft.npcName} governs and rests at ${targetBuilding}.`,
+    },
+  };
+}
+
+export type FoundingStage = "need_main_building" | "need_ruler" | "founded";
+
+export function getFoundingStage(
+  items: ReadonlyArray<{
+    role: "map" | "structure" | "npc";
+    isMainBuilding?: boolean;
+    isRuler?: boolean;
+  }>,
+): FoundingStage {
+  const hasMainBuilding = items.some(
+    (i) => i.role === "structure" && Boolean(i.isMainBuilding),
+  );
+  if (!hasMainBuilding) {
+    return "need_main_building";
+  }
+  const hasRuler = items.some((i) => i.role === "npc" && Boolean(i.isRuler));
+  if (!hasRuler) {
+    return "need_ruler";
+  }
+  return "founded";
+}
 
 /**
  * Returns true if the given role/prompt describes a whimsical, playful, or idle
@@ -567,8 +873,10 @@ export function computeFallbackStructureEconomy(input: {
   regionAreaRatio?: number;
   role?: "map" | "structure";
   category?: RegionCreationCategory;
+  isMainBuilding?: boolean;
 }): StructureEconomySpec {
   const subject = input.subject.trim() || "creation";
+  const themeCheck = evaluateMedievalThemeGuardrail(subject);
   const areaRatio = Number.isFinite(input.regionAreaRatio)
     ? Math.max(0.01, Math.min(0.6, input.regionAreaRatio!))
     : 0.06;
@@ -578,6 +886,8 @@ export function computeFallbackStructureEconomy(input: {
   const concealsInside =
     category === "structure" &&
     doesStructureConcealInside(subject, input.role ?? "structure");
+  const recommendedScale = inferRecommendedScale(subject, "structure", input.scale);
+  const anchors = defaultStructureAnchors(subject, concealsInside, category);
 
   const sizeMultiplier =
     sizeCategory === "grand"
@@ -694,7 +1004,7 @@ export function computeFallbackStructureEconomy(input: {
             ? `yields +${visitYield.ink} Ink`
             : "scenic landmark";
 
-  return {
+  const baseSpec: StructureEconomySpec = {
     cost,
     housingSlots,
     visitYield,
@@ -702,10 +1012,18 @@ export function computeFallbackStructureEconomy(input: {
     workRoles,
     supportsRest,
     sizeCategory,
+    recommendedScale,
+    anchors,
+    themeAllowed: themeCheck.allowed,
+    ...(themeCheck.warning !== undefined ? { themeWarning: themeCheck.warning } : {}),
     category,
     concealsInside,
     summary: `${sizeLabel} ${subject} · ${roleDesc}`,
   };
+
+  return input.isMainBuilding
+    ? enforceMainBuildingSpec(baseSpec, subject)
+    : baseSpec;
 }
 
 /**
@@ -752,16 +1070,24 @@ export function computeFallbackNpcDraft(input: {
   prompt?: string;
   hasReferenceImage?: boolean;
   landmarkNames?: ReadonlyArray<string>;
+  isRuler?: boolean;
+  mainBuildingName?: string;
 }): DraftedNpcSpec {
   const clean =
     (input.prompt ?? "").trim().replace(/\s+/g, " ") ||
-    (input.hasReferenceImage ? "sketched villager" : "town villager");
+    (input.isRuler
+      ? "medieval king"
+      : input.hasReferenceImage
+        ? "sketched villager"
+        : "town villager");
+  const themeCheck = evaluateMedievalThemeGuardrail(clean);
   const words = clean.split(" ");
   const role = clean.length <= 32 ? clean : words.slice(0, 4).join(" ");
   const roleTitle = role.charAt(0).toUpperCase() + role.slice(1);
-  const nonWorking = isNonWorkingNpcRole(clean);
+  const nonWorking = input.isRuler ? false : isNonWorkingNpcRole(clean);
   const canWork = !nonWorking;
   const grantsWorkYield = !nonWorking;
+  const recommendedScale = inferRecommendedScale(clean, "npc");
   const isSkilled =
     !nonWorking &&
     /\b(blacksmith|alchemist|knight|mage|wizard|captain|merchant|master|scholar|jeweler|armorer|apothecary)\b/i.test(
@@ -797,12 +1123,12 @@ export function computeFallbackNpcDraft(input: {
 
   const foodUpkeep = nonWorking ? 1 : isSkilled ? 3 : 2;
 
-  return {
+  const draft: DraftedNpcSpec = {
     npcName,
     role,
     appearance: nonWorking
-      ? `playful medieval ${role}`
-      : `medieval ${role}`,
+      ? `full-body playful medieval ${role} from boots to head`
+      : `full-body medieval ${role} from boots to head`,
     cost: nonWorking
       ? { ink: 6, coins: 8, supplies: 0 }
       : isSkilled
@@ -812,6 +1138,9 @@ export function computeFallbackNpcDraft(input: {
     foodUpkeep,
     canWork,
     grantsWorkYield,
+    recommendedScale,
+    themeAllowed: themeCheck.allowed,
+    ...(themeCheck.warning !== undefined ? { themeWarning: themeCheck.warning } : {}),
     loop: {
       npcName,
       role,
@@ -873,10 +1202,14 @@ export function computeFallbackNpcDraft(input: {
         },
       ],
       drawingPromptSuggestion: nonWorking
-        ? `playful medieval ${role}`
-        : `medieval ${role}`,
+        ? `full-body playful medieval ${role} from boots to head`
+        : `full-body medieval ${role} from boots to head`,
     },
   };
+
+  return input.isRuler
+    ? enforceRulerNpcSpec(draft, input.mainBuildingName ?? primaryTarget)
+    : draft;
 }
 
 export function checkPlacementCapacity(
@@ -954,6 +1287,10 @@ const ROLE_WORKPLACE_FAMILIES: ReadonlyArray<{
   {
     rolePattern: /\b(scribe|scholar|librarian|alchemist|apothecary|mage|wizard|priest|monk|astronomer|healer)\b/i,
     structurePattern: /\b(library|scriptorium|academy|alchemist|apothecary|chapel|church|abbey|temple|shrine|observatory|tower|magical|crystal|portal|garden)\b/i,
+  },
+  {
+    rolePattern: /\b(king|queen|ruler|monarch|sovereign|lord|lady|steward|regent|chancellor|mayor|baron|duke|prince|princess)\b/i,
+    structurePattern: /\b(keep|stronghold|hall|castle|palace|manor|citadel|throne|court|main)\b/i,
   },
   {
     rolePattern: /\b(carpenter|mason|builder|tailor|weaver|cobbler|potter|tanner|artisan|craftsman)\b/i,

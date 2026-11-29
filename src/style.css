@@ -2948,6 +2948,159 @@ body {
   color: #2c1a0b;
 }
 
+/* Medieval Founding Charter Banner (Main Building -> King/Ruler opening flow) */
+.parchment-founding-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(680px, calc(100vw - 380px));
+  padding: 6px 12px;
+  border: 1.25px solid rgba(36, 22, 11, 0.56);
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  background: rgba(244, 234, 206, 0.94);
+  color: #22140a;
+  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.14);
+  font-size: 11.5px;
+  line-height: 1.3;
+  pointer-events: auto;
+}
+
+.parchment-founding-banner[hidden] {
+  display: none;
+}
+
+.parchment-founding-step {
+  flex-shrink: 0;
+  font-weight: 700;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #5b2d0c;
+  padding-right: 8px;
+  border-right: 1px solid rgba(36, 22, 11, 0.28);
+}
+
+.parchment-founding-copy {
+  flex: 1;
+  min-width: 0;
+  color: #2c1a0b;
+}
+
+.parchment-founding-btn {
+  flex-shrink: 0;
+  border: 1.2px solid rgba(36, 22, 11, 0.62);
+  border-radius: 0;
+  background: rgba(36, 22, 11, 0.1);
+  color: #1c1006;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 110ms ease;
+}
+
+.parchment-founding-btn:hover,
+.parchment-founding-btn:focus-visible {
+  background: rgba(36, 22, 11, 0.2);
+  outline: none;
+}
+
+.parchment-dock-btn[data-founding-highlight="true"] {
+  box-shadow: 0 0 0 2px rgba(124, 56, 14, 0.55), 0 0 10px rgba(124, 56, 14, 0.24);
+}
+
+@media (max-width: 960px) {
+  .parchment-founding-banner {
+    top: 56px;
+    max-width: calc(100vw - 28px);
+  }
+}
+
+/* Persistent Active Generation Frame & Smooth Floating Active Ink Pen */
+.parchment-active-gen-frame {
+  pointer-events: none;
+  z-index: 6;
+}
+
+.parchment-active-pen {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  z-index: 16;
+  pointer-events: none;
+  will-change: transform;
+  transform-origin: center center;
+  filter: drop-shadow(0 5px 4px rgba(34, 20, 8, 0.28));
+}
+
+.parchment-active-pen[hidden] {
+  display: none;
+}
+
+.parchment-active-pen-icon {
+  display: block;
+  width: 44px;
+  height: 44px;
+  pointer-events: none;
+}
+
+.parchment-active-pen-nib {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #1e1208;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.parchment-active-pen[data-phase="drawing"] .parchment-active-pen-nib {
+  opacity: 0.72;
+  transform: scale(1);
+  animation: inkNibPulse 520ms ease-in-out infinite alternate;
+}
+
+@keyframes inkNibPulse {
+  from {
+    transform: scale(0.75);
+    opacity: 0.45;
+  }
+  to {
+    transform: scale(1.25);
+    opacity: 0.85;
+  }
+}
+
+.parchment-dock-btn[data-pen-busy="true"] {
+  cursor: not-allowed;
+}
+
+.parchment-dock-btn[data-tool="draw"][data-pen-busy="true"] .parchment-dock-icon {
+  opacity: 0.18;
+  transition: opacity 160ms ease;
+}
+
+.parchment-dock-btn[data-tool="draw"]:not([data-pen-busy="true"]) .parchment-dock-icon {
+  opacity: 1;
+  transition: opacity 160ms ease;
+}
+
+#parchment-add-npc-btn[data-pen-busy="true"] {
+  opacity: 0.48;
+}
+
 .dev-output-error {
   padding: 6px 8px;
   border-radius: 0;

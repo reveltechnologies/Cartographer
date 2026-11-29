@@ -15,6 +15,8 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  LocateStructureAnchorsRequest,
+  LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
 } from "./apiTypes";
@@ -49,6 +51,9 @@ export interface CartographerApiBridge {
   categorizeBlueprint(
     request: CategorizeBlueprintRequest,
   ): Promise<ApiResult<CategorizeBlueprintResult>>;
+  locateStructureAnchors(
+    request: LocateStructureAnchorsRequest,
+  ): Promise<ApiResult<LocateStructureAnchorsResult>>;
 }
 
 declare global {

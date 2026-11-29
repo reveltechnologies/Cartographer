@@ -16,6 +16,8 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  LocateStructureAnchorsRequest,
+  LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
 } from "./apiTypes";
@@ -219,6 +221,18 @@ export function categorizeBlueprint(
     return window.cartographerApi.categorizeBlueprint(request);
   }
   return fetchApiJson<CategorizeBlueprintResult>("/api/gemini/categorize-blueprint", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function locateStructureAnchors(
+  request: LocateStructureAnchorsRequest,
+): Promise<ApiResult<LocateStructureAnchorsResult>> {
+  if (window.cartographerApi) {
+    return window.cartographerApi.locateStructureAnchors(request);
+  }
+  return fetchApiJson<LocateStructureAnchorsResult>("/api/gemini/locate-anchors", {
     method: "POST",
     body: JSON.stringify(request),
   });

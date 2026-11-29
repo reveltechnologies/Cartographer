@@ -7,6 +7,7 @@ import {
   evaluateStructure,
   evaluateStructureRedraw,
   generateDrawing,
+  locateStructureAnchors,
   normalizeNpcStep,
 } from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
@@ -56,6 +57,7 @@ function boot(): void {
     draftNpc: (request) => draftNpc(request),
     normalizeStep: (request) => normalizeNpcStep(request),
     categorizeBlueprint: (request) => categorizeBlueprint(request),
+    locateAnchors: (request) => locateStructureAnchors(request),
   });
 
   let resizeFrame: number | undefined;

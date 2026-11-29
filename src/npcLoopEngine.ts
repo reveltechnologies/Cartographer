@@ -1,9 +1,11 @@
 import type {
   CompiledNpcLoop,
+  NormalizedPoint,
   NormalizeNpcStepRequest,
   NpcActionType,
   NpcLoopReaction,
   NpcLoopStep,
+  StructureAnchors,
 } from "./apiTypes";
 
 export interface ParchmentLandmark {
@@ -13,6 +15,13 @@ export interface ParchmentLandmark {
   role: "map" | "structure" | "npc";
   centerX: number;
   centerY: number;
+  /** Rendered width normalized to stage width (0..1), used to resolve positional anchors. */
+  widthRatio?: number;
+  /** Rendered height normalized to stage height (0..1), used to resolve positional anchors. */
+  heightRatio?: number;
+  /** Gemini-defined positional anchors (door, workSpot, restSpot) in normalized [0..1] box space. */
+  anchors?: StructureAnchors;
+  isMainBuilding?: boolean;
   concealsInside?: boolean;
   housingSlots?: number;
   supportsRest?: boolean;
@@ -319,12 +328,37 @@ export function buildMapContextFromLandmarks(
   return `Drawn landmarks on parchment: ${unique.join(", ")}`;
 }
 
+function resolveAnchorToStage(
+  landmark: ParchmentLandmark,
+  anchor: NormalizedPoint,
+): { x: number; y: number } {
+  const w =
+    typeof landmark.widthRatio === "number" &&
+    Number.isFinite(landmark.widthRatio) &&
+    landmark.widthRatio > 0
+      ? landmark.widthRatio
+      : 0.16;
+  const h =
+    typeof landmark.heightRatio === "number" &&
+    Number.isFinite(landmark.heightRatio) &&
+    landmark.heightRatio > 0
+      ? landmark.heightRatio
+      : 0.18;
+  const ax = clamp(anchor.x, 0.05, 0.95);
+  const ay = clamp(anchor.y, 0.05, 0.98);
+  return {
+    x: clamp(landmark.centerX + (ax - 0.5) * w, 0.05, 0.95),
+    y: clamp(landmark.centerY + (ay - 0.5) * h, 0.08, 0.94),
+  };
+}
+
 export function resolveStepTargetPosition(
   targetName: string,
   stepIndex: number,
   homeX: number,
   homeY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  action?: NpcActionType,
 ): {
   x: number;
   y: number;
@@ -371,7 +405,19 @@ export function resolveStepTargetPosition(
   if (bestLandmark && bestScore > 0) {
     const info = numbered.get(bestLandmark.id);
     const resolvedLabel = info?.displayName ?? bestLandmark.label;
+    const anchors = bestLandmark.anchors;
+
     if (isOutdoorSpot) {
+      const outdoorAnchor = anchors?.restSpot ?? anchors?.workSpot;
+      if (outdoorAnchor) {
+        const pt = resolveAnchorToStage(bestLandmark, outdoorAnchor);
+        return {
+          x: pt.x,
+          y: pt.y,
+          resolvedLabel: targetName.trim() || resolvedLabel,
+          matchedLandmarkId: bestLandmark.id,
+        };
+      }
       // Position visibly outside/in the garden beside the building.
       const side = hashString(`${bestLandmark.id}:garden:${stepIndex}`) % 2 === 0 ? 1 : -1;
       return {
@@ -382,7 +428,32 @@ export function resolveStepTargetPosition(
       };
     }
 
-    // Stand near the structure's lower doorway area (or center if concealing inside).
+    // Use Gemini-defined structural anchor coordinates (door / workSpot / restSpot)
+    // so NPCs walk cleanly to the building's actual doorway instead of a random offset.
+    if (anchors) {
+      const isWorkAction =
+        action === "craft" ||
+        action === "gather" ||
+        action === "trade" ||
+        action === "guard";
+      const chosenAnchor =
+        !bestLandmark.concealsInside && isWorkAction && anchors.workSpot
+          ? anchors.workSpot
+          : action === "rest" && !bestLandmark.concealsInside && anchors.restSpot
+            ? anchors.restSpot
+            : anchors.door ?? anchors.workSpot ?? anchors.restSpot;
+      if (chosenAnchor) {
+        const pt = resolveAnchorToStage(bestLandmark, chosenAnchor);
+        return {
+          x: pt.x,
+          y: pt.y,
+          resolvedLabel,
+          matchedLandmarkId: bestLandmark.id,
+        };
+      }
+    }
+
+    // Fallback when no explicit structural anchors were provided.
     const angleHash = hashString(`${bestLandmark.id}:${stepIndex}`) % 360;
     const radians = (angleHash * Math.PI) / 180;
     const offsetX = Math.cos(radians) * 0.036;
@@ -453,6 +524,7 @@ export function createNpcRuntime(
     currentX,
     currentY,
     landmarks,
+    firstStep.action,
   );
   const moveDurationMs = computeMoveDurationMs(
     currentX,
@@ -497,6 +569,7 @@ function assignRuntimeTarget(
     runtime.homeX,
     runtime.homeY,
     landmarks,
+    step.action,
   );
   const moveDurationMs = computeMoveDurationMs(fromX, fromY, resolved.x, resolved.y);
 
@@ -526,6 +599,7 @@ export function retargetNpcRuntime(
     runtime.homeX,
     runtime.homeY,
     landmarks,
+    step.action,
   );
   const targetMoved =
     Math.hypot(resolved.x - runtime.targetX, resolved.y - runtime.targetY) > 0.01;
@@ -706,10 +780,14 @@ export function advanceNpcRuntime(
     const finishedStep = getCurrentNpcStep(runtime);
     const finishedLandmarkId = runtime.matchedLandmarkId;
     const prevStatus = runtime.status;
+    // Preserve the NPC's real current position when transitioning to the next step so
+    // it never teleports to the new destination for a single frame before walking there.
+    const stayX = runtime.targetX;
+    const stayY = runtime.targetY;
     const { loopWrapped } = stepNpcToNext(
       runtime,
-      runtime.targetX,
-      runtime.targetY,
+      stayX,
+      stayY,
       landmarks,
     );
     completedStep = {
@@ -719,6 +797,14 @@ export function advanceNpcRuntime(
     };
     stepChanged = true;
     statusChanged = runtime.status !== prevStatus;
+    return {
+      x: stayX,
+      y: stayY,
+      stepChanged,
+      statusChanged,
+      reactionChanged,
+      completedStep,
+    };
   }
 
   return {

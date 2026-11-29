@@ -1040,5 +1040,129 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     assert.match(fitRes.workIssue ?? "", /forge/i);
     assert.equal(fitRes.canRestNow, false);
     assert.match(fitRes.restIssue ?? "", /rest/i);
+
+    // Main Building evaluation guarantees >= +1 all resources, door anchors, recommendedScale & themeAllowed;
+    // Off-theme evaluation returns themeAllowed=false with clear warning;
+    // locateStructureAnchors returns normalized door/work/rest coordinates over HTTP.
+    const medievalService = new CartographerApiService({
+      config: {
+        espressoApiKey: "test-espresso",
+        geminiApiKey: "test-gemini",
+        espressoBaseUrl: "https://example.invalid/v1",
+        geminiBaseUrl: "https://example.invalid/v1beta",
+        geminiModel: "gemini-3.8-flash",
+        port: 0,
+        cacheDir: path.join(dir, "medieval-cache"),
+        envFilePath: undefined,
+      },
+      geminiFetch: async (_url, init) => {
+        const bodyStr = String(init?.body ?? "");
+        let payload;
+        if (bodyStr.includes("Player Request Text: glass skyscraper")) {
+          payload = {
+            cost: { ink: 10, coins: 10, supplies: 0 },
+            housingSlots: 0,
+            visitYield: { ink: 0, coins: 0, supplies: 0 },
+            workRoles: [],
+            supportsRest: false,
+            sizeCategory: "grand",
+            recommendedScale: 1.5,
+            anchors: { door: { x: 0.5, y: 0.88 } },
+            themeAllowed: false,
+            themeWarning: "Outside the medieval realm: glass skyscrapers do not belong here.",
+            category: "structure",
+            catalogCategory: "Other",
+            concealsInside: true,
+            inferredSubject: "Skyscraper",
+            drawingPrompt: "modern skyscraper",
+            summary: "Off-theme modern tower.",
+          };
+        } else if (bodyStr.includes("Locate the normalized")) {
+          payload = {
+            door: { x: 0.34, y: 0.87 },
+            workSpot: { x: 0.34, y: 0.9 },
+            restSpot: { x: 0.78, y: 0.88 },
+          };
+        } else {
+          payload = {
+            cost: { ink: 35, coins: 40, supplies: 15 },
+            housingSlots: 1,
+            visitYield: { ink: 0, coins: 2, supplies: 0 },
+            workRoles: ["guard"],
+            supportsRest: false,
+            sizeCategory: "large",
+            recommendedScale: 1.35,
+            anchors: { door: { x: 0.48, y: 0.87 } },
+            themeAllowed: true,
+            category: "structure",
+            catalogCategory: "Civic",
+            concealsInside: true,
+            inferredSubject: "Royal Keep",
+            drawingPrompt: "flat 2D front elevation of a medieval stone keep with arched doorway",
+            summary: "Founding stone keep.",
+          };
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    const handle = await startApiHttpServer(medievalService, { host: "127.0.0.1", port: 0 });
+    try {
+      const mainRes = await fetch(`${handle.url}/api/gemini/evaluate-structure`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: "Royal Keep",
+          scale: "town",
+          regionAreaRatio: 0.1,
+          isMainBuilding: true,
+        }),
+      });
+      const mainJson = await mainRes.json();
+      assert.equal(mainJson.ok, true);
+      assert.equal(mainJson.data.evaluation.isMainBuilding, true);
+      assert.ok(mainJson.data.evaluation.visitYield.ink >= 1);
+      assert.ok(mainJson.data.evaluation.visitYield.coins >= 1);
+      assert.ok(mainJson.data.evaluation.visitYield.supplies >= 1);
+      assert.ok(mainJson.data.evaluation.housingSlots >= 2);
+      assert.equal(mainJson.data.evaluation.supportsRest, true);
+      assert.deepEqual(mainJson.data.evaluation.anchors.door, { x: 0.48, y: 0.87 });
+
+      const offRes = await fetch(`${handle.url}/api/gemini/evaluate-structure`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: "glass skyscraper",
+          scale: "town",
+          regionAreaRatio: 0.1,
+        }),
+      });
+      const offJson = await offRes.json();
+      assert.equal(offJson.ok, true);
+      assert.equal(offJson.data.evaluation.themeAllowed, false);
+      assert.match(offJson.data.evaluation.themeWarning, /medieval/i);
+
+      const anchorRes = await fetch(`${handle.url}/api/gemini/locate-anchors`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: "Tavern",
+          concealsInside: true,
+          imageDataUrl: samplePngA,
+        }),
+      });
+      const anchorJson = await anchorRes.json();
+      assert.equal(anchorJson.ok, true);
+      assert.deepEqual(anchorJson.data.anchors.door, { x: 0.34, y: 0.87 });
+      assert.deepEqual(anchorJson.data.anchors.restSpot, { x: 0.78, y: 0.88 });
+    } finally {
+      await handle.close();
+    }
   });
 });
+

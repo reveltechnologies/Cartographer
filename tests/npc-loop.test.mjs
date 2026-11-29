@@ -383,3 +383,119 @@ test("detectOverlappingFrontItems identifies frontmost overlapping object and sk
     "Stay in garden",
   );
 });
+
+test("advanceNpcRuntime never teleports to the next target for a single frame on step transition", () => {
+  const landmarks = [
+    {
+      id: "keep",
+      subject: "royal keep",
+      label: "Royal Keep",
+      role: "structure",
+      centerX: 0.2,
+      centerY: 0.3,
+      widthRatio: 0.2,
+      heightRatio: 0.2,
+      anchors: { door: { x: 0.5, y: 0.85 } },
+    },
+    {
+      id: "well",
+      subject: "stone well",
+      label: "Stone Well",
+      role: "structure",
+      centerX: 0.82,
+      centerY: 0.72,
+      widthRatio: 0.1,
+      heightRatio: 0.1,
+      anchors: { door: { x: 0.5, y: 0.84 } },
+    },
+  ];
+
+  const loop = {
+    npcName: "Aldric",
+    role: "king",
+    summary: "Visits keep then well",
+    loopMode: "repeat",
+    tickScale: "game_minutes",
+    steps: [
+      { id: "s1", order: 1, action: "interact", target: "Royal Keep", summary: "Govern keep", durationTicks: 2 },
+      { id: "s2", order: 2, action: "gather", target: "Stone Well", summary: "Visit well", durationTicks: 2 },
+    ],
+    reactions: [],
+    drawingPromptSuggestion: "medieval king",
+  };
+
+  const rt = createNpcRuntime(loop, "test", 0.2, 0.37, landmarks, true);
+  // Advance until the NPC arrives at step 0 and enters acting phase.
+  let x = 0.2;
+  let y = 0.37;
+  for (let i = 0; i < 30 && rt.phase === "moving"; i += 1) {
+    const r = advanceNpcRuntime(rt, 120, x, y, landmarks);
+    x = r.x;
+    y = r.y;
+  }
+  assert.equal(rt.phase, "acting");
+  const keepDoorX = x;
+  const keepDoorY = y;
+
+  // Step through acting until step 0 finishes and transitions to step 1 (Stone Well at ~0.82, 0.75).
+  let transitionRes;
+  for (let i = 0; i < 40; i += 1) {
+    const r = advanceNpcRuntime(rt, 100, x, y, landmarks);
+    if (rt.stepIndex === 1) {
+      transitionRes = r;
+      break;
+    }
+    x = r.x;
+    y = r.y;
+  }
+  assert.ok(transitionRes, "Expected step transition to occur");
+  assert.equal(rt.phase, "moving");
+  // CRITICAL: On the exact transition frame, NPC MUST remain at its actual current coordinates
+  // (keepDoorX, keepDoorY) — NEVER jumping to Stone Well's targetX/targetY!
+  assert.ok(Math.abs(transitionRes.x - keepDoorX) < 1e-6);
+  assert.ok(Math.abs(transitionRes.y - keepDoorY) < 1e-6);
+  assert.ok(Math.hypot(rt.targetX - keepDoorX, rt.targetY - keepDoorY) > 0.4);
+
+  // Subsequent frame smoothly advances from keepDoorX/Y toward Stone Well without jumping back.
+  const nextFrame = advanceNpcRuntime(rt, 100, transitionRes.x, transitionRes.y, landmarks);
+  assert.ok(nextFrame.x > keepDoorX && nextFrame.x < rt.targetX);
+  assert.ok(nextFrame.y > keepDoorY && nextFrame.y < rt.targetY);
+});
+
+test("resolveStepTargetPosition routes NPCs directly to Gemini-defined structural door & restSpot anchors", () => {
+  const landmarks = [
+    {
+      id: "offcenter-tavern",
+      subject: "tavern",
+      label: "Tavern",
+      role: "structure",
+      centerX: 0.4,
+      centerY: 0.5,
+      widthRatio: 0.2,
+      heightRatio: 0.2,
+      concealsInside: true,
+      anchors: {
+        door: { x: 0.25, y: 0.88 },
+        restSpot: { x: 0.85, y: 0.9 },
+      },
+    },
+  ];
+
+  // Door anchor: centerX + (0.25 - 0.5) * 0.2 = 0.35; centerY + (0.88 - 0.5) * 0.2 = 0.576
+  const doorPos = resolveStepTargetPosition("Tavern", 0, 0.5, 0.5, landmarks, "interact");
+  assert.equal(doorPos.matchedLandmarkId, "offcenter-tavern");
+  assert.ok(Math.abs(doorPos.x - 0.35) < 1e-6);
+  assert.ok(Math.abs(doorPos.y - 0.576) < 1e-6);
+
+  // Repeated step indices still target the exact same doorway (no random scatter!)
+  const doorPosStep4 = resolveStepTargetPosition("Tavern", 4, 0.5, 0.5, landmarks, "rest");
+  assert.equal(doorPosStep4.x, doorPos.x);
+  assert.equal(doorPosStep4.y, doorPos.y);
+
+  // Outdoor garden step targets restSpot: centerX + (0.85 - 0.5) * 0.2 = 0.47; centerY + (0.9 - 0.5) * 0.2 = 0.58
+  const gardenPos = resolveStepTargetPosition("Garden of Tavern", 1, 0.5, 0.5, landmarks, "wait");
+  assert.equal(gardenPos.matchedLandmarkId, "offcenter-tavern");
+  assert.ok(Math.abs(gardenPos.x - 0.47) < 1e-6);
+  assert.ok(Math.abs(gardenPos.y - 0.58) < 1e-6);
+});
+

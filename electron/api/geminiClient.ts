@@ -21,6 +21,9 @@ import {
   type EvaluateStructureRedrawResult,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
+  type LocateStructureAnchorsRequest,
+  type LocateStructureAnchorsResult,
+  type NormalizedPoint,
   type NormalizeNpcStepRequest,
   type NormalizeNpcStepResult,
   type NpcActionType,
@@ -28,6 +31,7 @@ import {
   type NpcLoopStep,
   type NpcStepFitVerdict,
   type RegionCreationCategory,
+  type StructureAnchors,
   type StructureConversionSpec,
   type StructureEconomySpec,
   type StructureSizeCategory,
@@ -141,9 +145,28 @@ const SYSTEM_INSTRUCTION = [
   "- entersInterior: set true when the NPC goes inside an enclosed building during that step (e.g. tending bar inside Tavern, sleeping inside Home, forging inside Blacksmith); set false when staying outdoors (e.g. 'garden of home 2', 'porch', 'outside', 'square', 'well', 'patrol', 'market stall').",
   "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, singer, idle wanderer, beggar, pet) who wander, sing, joke, or entertain without producing town economy yields. Set true for productive workers/tradesfolk/guards.",
   "- Include 1 to 3 short reactive rules in reactions (short trigger 1-3 words, short response 3-6 words).",
-  "- drawingPromptSuggestion must be a short, concrete description of the NPC suitable for a dip-pen black ink line-art illustration (e.g. 'a medieval harbor ferryman holding a brass lantern').",
+  "- drawingPromptSuggestion must be a short, concrete description of a FULL-BODY standing medieval character shown completely from boots/feet at the bottom to head at the top in a strictly flat 2D straight-on front-facing view (no 3D angle, no waist-up crop), suitable for dip-pen black ink illustration (e.g. 'full-body standing medieval harbor ferryman from leather boots to woolen cap holding a brass lantern, flat 2D front view').",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
+
+const NORMALIZED_POINT_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    x: { type: "NUMBER" },
+    y: { type: "NUMBER" },
+  },
+  required: ["x", "y"],
+};
+
+const STRUCTURE_ANCHORS_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    door: NORMALIZED_POINT_SCHEMA,
+    workSpot: NORMALIZED_POINT_SCHEMA,
+    restSpot: NORMALIZED_POINT_SCHEMA,
+  },
+  required: ["door"],
+};
 
 const STRUCTURE_CONVERSION_SCHEMA = {
   type: "OBJECT",
@@ -207,6 +230,10 @@ const STRUCTURE_EVALUATION_SCHEMA = {
       type: "STRING",
       enum: ["small", "medium", "large", "grand"],
     },
+    recommendedScale: { type: "NUMBER" },
+    anchors: STRUCTURE_ANCHORS_SCHEMA,
+    themeAllowed: { type: "BOOLEAN" },
+    themeWarning: { type: "STRING" },
     category: {
       type: "STRING",
       enum: ["nature", "structure", "landmark", "creative"],
@@ -224,6 +251,9 @@ const STRUCTURE_EVALUATION_SCHEMA = {
     "workRoles",
     "supportsRest",
     "sizeCategory",
+    "recommendedScale",
+    "anchors",
+    "themeAllowed",
     "category",
     "catalogCategory",
     "concealsInside",
@@ -234,23 +264,37 @@ const STRUCTURE_EVALUATION_SCHEMA = {
 };
 
 const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
-  "You are the creation interpreter and town economy appraiser for Cartographer, a challenging hand-drawn medieval parchment map game.",
+  "You are the creation interpreter and medieval town economy appraiser for Cartographer, a challenging hand-drawn MEDIEVAL parchment map game.",
   "Inspect the player's text and/or attached hand-drawn sketch image along with the drawn footprint size and map scale.",
-  "Players can create ANYTHING they imagine on the map—NOT just houses or buildings! They may draw or ask for:",
-  "- nature: trees, giant magical tree with hanging lights, ancient oak, glowing mushrooms, pond, waterfall, rock formation, crystal grove, flower garden, cliff.",
-  "- structure: buildings & architecture (tavern, blacksmith, cottage, watchtower, bakery, windmill, castle, chapel, treehouse, library, guildhall, farm).",
+  "MEDIEVAL ERA THEME & FAIR GUARDRAILS (CRITICAL):",
+  "- Cartographer is set in a medieval world. ALLOW authentic medieval architecture, towns, castles, crafts, nature, classic medieval fantasy (fairies, dragons, wizards, enchanted trees, rune portals, healing springs, golems), AND occasional eccentric medieval-adapted tinkerers/inventors (such as a medieval Tesla-like brass-coil lightning workshop or Da Vinci-style wooden workshop) framed in stone, timber, parchment, and brass.",
+  "- REJECT (set themeAllowed: false) clearly anachronistic modern/sci-fi tech or blatantly absurd off-theme requests that break the medieval world (e.g. skyscrapers, parking garages, neon malls, cars/trucks/highways, nuclear plants, airplanes, fighter jets, tanks, assault rifles, smartphones, computers, server farms, spaceships, internet memes, or nonsensical gibberish).",
+  "- When themeAllowed is false, write a clear, polite 1-sentence themeWarning (max 135 chars) explaining why it is outside the medieval realm and suggesting a fitting medieval alternative. When themeAllowed is true, leave themeWarning empty.",
+  "STRICT 2D FRONT PERSPECTIVE (CRITICAL):",
+  "- Every drawingPrompt MUST depict a STRICTLY FLAT 2D ORTHOGRAPHIC FRONT-FACING ELEVATION VIEW (straight-on front facade, level ground line, front doorway facing directly forward). NEVER describe 3D angles, diagonal/three-quarter tilts, isometric projections, vanishing points, or far/distant foreshortening!",
+  "Players can create medieval structures, landmarks, nature, or fantasy creations:",
+  "- nature: trees, giant magical tree with hanging lanterns, ancient oak, glowing mushrooms, pond, waterfall, rock formation, crystal grove, flower garden, cliff.",
+  "- structure: buildings & architecture (royal keep, town hall, tavern, blacksmith, cottage, watchtower, bakery, windmill, castle, chapel, treehouse, library, guildhall, farm, brass-coil tinkerer tower).",
   "- landmark: outdoor landmarks & props (stone well, fountain, bridge, market stall, stone gate, bonfire, statue, obelisk, signpost, dock, lantern post).",
-  "- creative: imaginative, whimsical, or unusual creations (floating crystal island, glowing rune portal, giant hourglass, celestial astrolabe, enchanted archway).",
+  "- creative: medieval-fantasy imaginative creations (floating crystal shrine, glowing rune portal, giant brass hourglass, celestial astrolabe, enchanted archway).",
   "CRITICAL INTERPRETATION RULES:",
   "- NEVER force a house, building, roof, walls, or chimney onto a natural, landmark, or creative request or rough sketch!",
-  "- Faithfully honor rough, playful, or imaginative sketches and prompts (e.g., if the player asks for or sketches a giant magical tree with hanging lights, classify as 'nature', keep it purely a giant tree with hanging lights/lanterns on its branches, and NEVER turn it into a cottage or house).",
+  "- Faithfully honor rough, playful, or imaginative medieval sketches and prompts.",
   "- category: choose exactly one of 'nature', 'structure', 'landmark', or 'creative'.",
   "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name fitting this creation (e.g., 'Housing', 'Workshops', 'Food', 'Nature', 'Landmarks', 'Markets', 'Hospitality', 'Civic', 'Wonders', 'Maps'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
-  "- inferredSubject: concise 1-4 word display title faithfully naming the creation (e.g., 'Giant Lantern Tree', 'Ancient Oak', 'Tavern', 'Stone Well', 'Glowing Portal').",
-  "- drawingPrompt: concise, vivid 6-28 word visual description for the vector ink illustrator that faithfully depicts the player's exact subject and visual details without style buzzwords. For 'structure', describe the physical building exterior (roof, walls, doorway, workshop details) with no people. For 'nature', 'landmark', or 'creative', describe ONLY that exact natural feature, prop, or imaginative object with NO houses, NO generic buildings, and NO people.",
+  "- inferredSubject: concise 1-4 word display title faithfully naming the creation.",
+  "- drawingPrompt: concise, vivid 8-28 word visual description for the vector ink illustrator describing a STRICTLY FLAT 2D STRAIGHT-ON FRONT ELEVATION of the player's exact subject (front facade, level base, visible front entrance/door for buildings, no 3D angle, no diagonal tilt, no distant foreshortening, no people).",
+  "COMMON-SENSE SIZING (recommendedScale: number from 0.45 to 2.2):",
+  "- Decide a sensible map-relative scale multiplier in common sense relative to a standard medieval cottage (1.0) at the current map scale, while honoring explicit size modifiers in the player's prompt (e.g. 'tiny', 'small', 'large', 'huge', 'giant', 'colossal')!",
+  "- Guidelines: tiny props/lanterns/mushrooms 0.48-0.62; small landmarks (stone well, market stall, shrine) 0.62-0.78; modest cottage/shop/tree 0.90-1.08; tavern/mill/keep/main building 1.18-1.45; grand castle/cathedral/giant oak/colossal monument 1.55-2.15.",
+  "POSITIONAL ANCHOR POINTS (anchors: normalized [0.08..0.92] coordinates inside the 2D front artwork box, x=0 left..1 right, y=0 top..1 bottom):",
+  "- Output anchors.door at the structure's front doorway/entrance at ground level (typically y around 0.80-0.90; if a sketch shows an off-center door on the left or right, match that exact x coordinate, otherwise ~0.50).",
+  "- Optionally output anchors.workSpot (where an outdoor worker stands, e.g. anvil/well rim/counter) and anchors.restSpot (where an NPC rests outdoors, e.g. porch/garden beside the base).",
+  "FOUNDING MAIN BUILDING RULE:",
+  "- If 'Founding Main Building: YES' is stated in the prompt, this is the realm's starter Keep/Hall/Stronghold. It MUST have visitYield with AT LEAST +1 Ink, +1 Coins, and +1 Supplies (e.g. ink 2, coins 3, supplies 2), housingSlots >= 2, supportsRest: true, concealsInside: true, workRoles including ['king', 'queen', 'ruler', 'steward', 'lord'], and an affordable starting cost (ink <= 20, coins <= 25, supplies <= 10) so the player can never get stuck without resources!",
   "CHALLENGING & LOGICAL ECONOMY RULES (CRITICAL):",
   "- The 3 resources are Ink (drawing/lore), Coins (trade/treasury), and Supplies (Food & Supplies — used to feed NPCs and supply workshops/taverns). Players start with 50 Ink, 65 Coins, 25 Supplies.",
-  "- NO CHEAP DO-EVERYTHING BUILDINGS! Structures MUST specialize in 1 primary purpose (or cost dramatically more if grand and multi-purpose). Never hand out free housing + coins + food + ink all at once on a modest building!",
+  "- NO CHEAP DO-EVERYTHING BUILDINGS (except the Founding Main Building)! Ordinary structures MUST specialize in 1 primary purpose (or cost dramatically more if grand and multi-purpose).",
   "- Pure Dwellings / Homes / Cottages / Lodgings: grant housingSlots (1-4 by footprint size) and supportsRest: true, with visitYield STRICTLY { ink: 0, coins: 0, supplies: 0 }, NO conversion, and workRoles: []. Resting or living at home NEVER pays out work yields!",
   "- Food / Supply Producers (farms, orchards, gardens, fishing docks, mills, berry groves, wells): grant 0 housingSlots (unless explicitly a large costly farmhouse), visitYield focused on supplies (3-8 supplies, 0 coins, 0-1 ink), workRoles listing logical gatherers/farmers/millers/fishers.",
   "- Lore / Ink Producers (libraries, scriptoriums, shrines, observatories, magical trees, wizard towers): grant 0 housingSlots (unless expensive residential tower), visitYield focused on ink (3-6 ink, 0-1 coins, 0 supplies), workRoles listing logical scribes/scholars/mystics/herbalists.",
@@ -286,15 +330,27 @@ const STRUCTURE_REDRAW_SCHEMA = {
 };
 
 const STRUCTURE_REDRAW_SYSTEM_INSTRUCTION = [
-  "You are the architectural appraiser for Cartographer evaluating a player's canvas-based REDRAW of an existing placed structure.",
+  "You are the architectural appraiser for Cartographer evaluating a player's canvas-based REDRAW of an existing placed medieval structure.",
   "Compare the PRIOR structure (its prior stats and Image 1 if attached) against the REVISED structure (the player's edited sketch in Image 2 and/or optional edit notes).",
   "Rules:",
-  "- Produce the full updated 'evaluation' for the revised structure following all Cartographer specialization, conversion, housing, rest, and no-do-everything economy rules.",
+  "- Enforce Cartographer's MEDIEVAL theme boundaries: reject blatantly modern/sci-fi/absurd edits by setting evaluation.themeAllowed = false and writing a clear evaluation.themeWarning.",
+  "- Ensure evaluation.drawingPrompt specifies a STRICTLY FLAT 2D STRAIGHT-ON FRONT ELEVATION VIEW (no 3D angle, no isometric tilt, no distant foreshortening) and update evaluation.anchors (door/workSpot/restSpot) to match the revised doorway position.",
+  "- Produce the full updated 'evaluation' for the revised structure following all Cartographer specialization, conversion, housing, rest, common-sense sizing (recommendedScale), and no-do-everything economy rules.",
   "- Calculate 'deltaCost': the ADDITIONAL resources required for any expansions, additions, or rework between the prior and revised structure.",
   "- CRITICAL CLAMPING RULE: Every resource in deltaCost (ink, coins, supplies) MUST be >= 0! NEVER return negative numbers and NEVER give refunds or free resources when parts are erased or downsized!",
   "- Re-inking visual edits costs at least modest ink (typically 3-10 Ink depending on scope); adding wings/floors/chimneys/ovens/housing/conversions adds extra coins & supplies proportional to the expansion.",
   "- If the player only erased parts or shrank the building, coins and supplies delta should be 0 (never negative) and ink delta should be small (2-5 Ink for re-inking).",
   "- changeSummary: concise 1-sentence description (max 90 chars) of what changed.",
+  "- Return ONLY valid JSON matching the requested schema.",
+].join("\n");
+
+const LOCATE_ANCHORS_SYSTEM_INSTRUCTION = [
+  "You are the 2D elevation coordinate locator for Cartographer, a flat 2D front-facing medieval parchment map game.",
+  "Inspect the attached 2D ink drawing of a structure or landmark and return exact normalized coordinates in [0.08..0.92] (where x=0 is left edge, x=1 is right edge, y=0 is top edge, y=1 is bottom edge of the image).",
+  "Rules:",
+  "- door: locate the exact center-bottom of the primary visible front doorway, arch, gate, or entrance at ground level where an NPC stands to enter or visit.",
+  "- workSpot: optional ground-level spot where an outdoor worker stands (e.g. forge hearth/anvil side, market stall front counter, stone well rim, tree trunk base).",
+  "- restSpot: optional ground-level outdoor resting spot beside the structure (e.g. porch step, bench, garden side).",
   "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
 
@@ -317,6 +373,9 @@ const NPC_DRAFT_SCHEMA = {
     foodUpkeep: { type: "INTEGER" },
     canWork: { type: "BOOLEAN" },
     grantsWorkYield: { type: "BOOLEAN" },
+    recommendedScale: { type: "NUMBER" },
+    themeAllowed: { type: "BOOLEAN" },
+    themeWarning: { type: "STRING" },
     catalogCategory: { type: "STRING" },
     summary: { type: "STRING" },
     loopMode: {
@@ -340,6 +399,8 @@ const NPC_DRAFT_SCHEMA = {
     "foodUpkeep",
     "canWork",
     "grantsWorkYield",
+    "recommendedScale",
+    "themeAllowed",
     "catalogCategory",
     "summary",
     "loopMode",
@@ -351,19 +412,31 @@ const NPC_DRAFT_SCHEMA = {
 };
 
 const NPC_DRAFT_SYSTEM_INSTRUCTION = [
-  "You are the NPC designer & economy appraiser for Cartographer, a challenging hand-drawn medieval parchment map game.",
-  "Inspect the player's text request and/or attached hand-drawn character sketch along with the town's drawn landmarks, then design the NPC, appraise their recruitment cost & food upkeep, and compile a coherent 2-4 step behavior loop.",
+  "You are the NPC designer & economy appraiser for Cartographer, a challenging hand-drawn MEDIEVAL parchment map game.",
+  "Inspect the player's text request and/or attached hand-drawn character sketch along with the town's drawn landmarks, then design the NPC, appraise their recruitment cost, common-sense size & food upkeep, and compile a coherent 2-4 step behavior loop.",
+  "MEDIEVAL ERA THEME & FAIR GUARDRAILS (CRITICAL):",
+  "- ALLOW medieval townsfolk, rulers, knights, artisans, classic medieval fantasy creatures/characters (fairies, wizards, dwarves, elves, forest sprites, golems, dragons), AND occasional eccentric medieval-adapted tinkerers/inventors (e.g. a medieval Tesla-like lightning natural philosopher in robes and brass coils).",
+  "- REJECT (set themeAllowed: false) clearly modern/sci-fi/absurd characters that break the medieval world (e.g. astronauts, cyborgs, modern soldiers with assault rifles, race car drivers, CEOs with smartphones, internet memes, gibberish). When themeAllowed is false, provide a concise polite themeWarning (max 135 chars).",
+  "FULL BOTTOM-TO-TOE & STRICT 2D FRONT VIEW (CRITICAL):",
+  "- appearance and drawingPromptSuggestion MUST describe a SINGLE FULL-BODY STANDING MEDIEVAL CHARACTER shown completely from boots/feet at the bottom to head/hat/crown at the top in a strictly flat 2D straight-on front-facing pose (zero 3D angle, no isometric tilt, no distant foreshortening, never waist-up or portrait-cropped!).",
+  "COMMON-SENSE SIZING (recommendedScale: number from 0.35 to 2.0):",
+  "- Standard human medieval character (baker, knight, king, guard, merchant): 0.68-0.80 so they read cleanly beside buildings without towering over cottages.",
+  "- Tiny creatures or explicit 'tiny'/'miniature' prompts (tiny fairy, pixie, sprite, mouse): 0.36-0.50.",
+  "- Small folk (child, gnome, halfling, goblin): 0.54-0.64.",
+  "- Mounted / large figures (knight on warhorse, troll, golem): 0.95-1.25.",
+  "- Explicit 'giant' / 'huge' / 'colossal' prompts (a giant, giant knight, giant ogre): 1.45-1.95.",
+  "FOUNDING KING / RULER RULE:",
+  "- If 'Founding King / Ruler: YES' is stated, design the realm's King, Queen, or Ruler! Set canWork: true, grantsWorkYield: true, housingCost: 1, foodUpkeep: 1, affordable cost (ink <= 12, coins <= 18, supplies <= 4), and give them a logical governing/ruling work step + rest step at the Main Building.",
   "Rules:",
-  "- If a hand-drawn reference sketch is attached, faithfully honor the sketched character's attire, props, silhouette, and vibe (e.g. a jester hat -> playful non-working jester; hammer/apron -> blacksmith; cloak/staff -> traveler; lantern/halberd -> guard).",
+  "- If a hand-drawn reference sketch is attached, faithfully honor the sketched character's attire, props, silhouette, and vibe.",
   "- npcName: short evocative medieval first name (or keep the name if the player gave one).",
   "- role: concise 1-3 word role title.",
-  "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name for this NPC (e.g., 'Townsfolk', 'Artisans', 'Guards', 'Entertainers', 'Travelers', 'Scholars', 'NPCs'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
-  "- appearance & drawingPromptSuggestion: short concrete visual description of a single medieval character suitable for dip-pen black ink illustration.",
-  "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, street singer, idle wanderer, pet) who wander, sing, joke, or entertain with NO work yield. Set BOTH to true for productive workers/tradesfolk/guards.",
+  "- catalogCategory: concise 1-2 word Title Case blueprint catalog shelf name for this NPC (e.g., 'Royalty', 'Townsfolk', 'Artisans', 'Guards', 'Entertainers', 'Travelers', 'Scholars', 'Fantasy'). Reuse a fitting name from Existing Catalog Categories when appropriate, or invent a natural 1-2 word shelf name; return 'Other' if ambiguous.",
+  "- canWork & grantsWorkYield: set BOTH to false for whimsical, playful, idle, or non-productive roles (e.g. joker, jester, fool, clown, bard, minstrel, troubadour, street singer, idle wanderer, pet) who wander, sing, joke, or entertain with NO work yield. Set BOTH to true for productive workers/tradesfolk/guards/rulers.",
   "- cost: balanced recruitment cost (playful/non-working villager: ink 5-8, coins 6-12, supplies 0; typical working villager: ink 6-10, coins 10-18, supplies 0-4; skilled artisan/guard/alchemist/knight: ink 10-16, coins 18-32, supplies 2-10).",
   "- housingCost: integer 1 (or 2 only for a retinue/noble).",
-  "- foodUpkeep (integer 1 to 6): Food/Supplies consumed per completed behavior loop cycle, scaled to the NPC's value & output! Playful/idle NPC: 1; modest worker (farmer, woodcutter, baker, tavern keeper): 2; skilled artisan/guard/merchant/scribe: 3; elite specialist/alchemist/knight/retinue: 4-6.",
-  "- steps: 2 to 4 ordered steps referencing existing drawn landmarks when relevant. Include a logical 'rest' step at a shelter/home/tavern/garden when resting spots exist on the map! Keep each step summary ultra-concise (3 to 6 words max). Only assign work actions to landmarks that logically match the NPC's role (do NOT send a blacksmith to forge inside a plain cottage!). For non-working playful NPCs, prefer playful actions (move_to, interact, wait, rest).",
+  "- foodUpkeep (integer 1 to 6): Food/Supplies consumed per completed behavior loop cycle, scaled to the NPC's value & output! Playful/idle NPC or founding Ruler: 1; modest worker (farmer, woodcutter, baker, tavern keeper): 2; skilled artisan/guard/merchant/scribe: 3; elite specialist/alchemist/knight/retinue: 4-6.",
+  "- steps: 2 to 4 ordered steps referencing existing drawn landmarks when relevant. Include a logical 'rest' step at a shelter/home/tavern/keep/garden when resting spots exist on the map! Keep each step summary ultra-concise (3 to 6 words max). Only assign work actions to landmarks that logically match the NPC's role (do NOT send a blacksmith to forge inside a plain cottage!). For non-working playful NPCs, prefer playful actions (move_to, interact, wait, rest).",
   "- entersInterior on each step: true if going inside an enclosed building, false if staying outdoors (garden, square, street, well, porch, outside).",
   "- reactions: 1 to 2 concise reactive rules (short 1-3 word trigger).",
   "- Return ONLY valid JSON matching the requested schema.",
@@ -819,17 +892,92 @@ function normalizeStructureConversion(
   return { input, output, trigger, description };
 }
 
+function clampNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Number(Math.max(min, Math.min(max, value)).toFixed(3));
+}
+
+function normalizeAnchorPoint(raw: unknown): NormalizedPoint | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  if (
+    typeof raw["x"] !== "number" ||
+    !Number.isFinite(raw["x"]) ||
+    typeof raw["y"] !== "number" ||
+    !Number.isFinite(raw["y"])
+  ) {
+    return undefined;
+  }
+  return {
+    x: clampNumber(raw["x"], 0.06, 0.94, 0.5),
+    y: clampNumber(raw["y"], 0.06, 0.96, 0.86),
+  };
+}
+
+function normalizeStructureAnchors(
+  raw: unknown,
+  concealsInside: boolean,
+): StructureAnchors {
+  const defaultDoor: NormalizedPoint = { x: 0.5, y: 0.86 };
+  if (!isRecord(raw)) {
+    return concealsInside
+      ? {
+          door: defaultDoor,
+          workSpot: { x: 0.5, y: 0.88 },
+          restSpot: { x: 0.82, y: 0.88 },
+        }
+      : {
+          door: { x: 0.5, y: 0.85 },
+          workSpot: { x: 0.5, y: 0.85 },
+          restSpot: { x: 0.76, y: 0.86 },
+        };
+  }
+  const door = normalizeAnchorPoint(raw["door"]) ?? defaultDoor;
+  const workSpot = normalizeAnchorPoint(raw["workSpot"]);
+  const restSpot = normalizeAnchorPoint(raw["restSpot"]);
+  const result: StructureAnchors = { door };
+  if (workSpot !== undefined) {
+    result.workSpot = workSpot;
+  }
+  if (restSpot !== undefined) {
+    result.restSpot = restSpot;
+  }
+  return result;
+}
+
 const PURE_SHELTER_RE =
   /\b(house|home|cottage|cabin|hut|homestead|dwelling|lodge|manor|villa|residence|dormitory|quarters|hostel)\b/i;
 
 const RESTABLE_PLACE_RE =
-  /\b(house|home|cottage|cabin|hut|homestead|dwelling|lodge|manor|villa|residence|tavern|inn|alehouse|pub|garden|park|bench|glade|meadow|shrine|chapel|sanctuary|tea\s*house|bathhouse|camp|hearth)\b/i;
+  /\b(house|home|cottage|cabin|hut|homestead|dwelling|lodge|manor|villa|residence|tavern|inn|alehouse|pub|garden|park|bench|glade|meadow|shrine|chapel|sanctuary|tea\s*house|bathhouse|camp|hearth|keep|stronghold|castle|hall|palace)\b/i;
+
+const FOUNDING_RULER_WORK_ROLES = [
+  "king",
+  "queen",
+  "ruler",
+  "monarch",
+  "sovereign",
+  "lord",
+  "lady",
+  "steward",
+  "chancellor",
+  "mayor",
+];
 
 function validateStructureEvaluation(
   raw: unknown,
   fallbackSize: StructureSizeCategory,
   subject: string,
   existingCategories: ReadonlyArray<string> = [],
+  isMainBuilding = false,
 ): StructureEconomySpec {
   if (!isRecord(raw)) {
     throw new ApiServiceError({
@@ -903,33 +1051,97 @@ function validateStructureEvaluation(
 
   // Enforce no free work yields on pure residential homes/cottages with no conversion.
   const isPureShelter =
+    !isMainBuilding &&
     PURE_SHELTER_RE.test(effectiveSubject) &&
     !conversion &&
     rawWorkRoles.length === 0 &&
     housingSlots > 0;
-  const finalVisitYield: EconomyResourceBundle = isPureShelter
+  let finalVisitYield: EconomyResourceBundle = isPureShelter
     ? { ink: 0, coins: 0, supplies: 0 }
     : visitYield;
+
+  let finalCost = cost;
+  let finalHousingSlots = housingSlots;
+  let finalSupportsRest = supportsRest;
+  let finalConcealsInside = concealsInside;
+  let finalWorkRoles = rawWorkRoles;
+
+  if (isMainBuilding) {
+    finalVisitYield = {
+      ink: Math.max(1, finalVisitYield.ink || 2),
+      coins: Math.max(1, finalVisitYield.coins || 3),
+      supplies: Math.max(1, finalVisitYield.supplies || 2),
+    };
+    finalHousingSlots = Math.max(2, finalHousingSlots);
+    finalSupportsRest = true;
+    finalConcealsInside = true;
+    finalCost = {
+      ink: Math.min(20, Math.max(8, finalCost.ink)),
+      coins: Math.min(25, Math.max(10, finalCost.coins)),
+      supplies: Math.min(10, Math.max(0, finalCost.supplies)),
+    };
+    finalWorkRoles = Array.from(
+      new Set([...FOUNDING_RULER_WORK_ROLES, ...finalWorkRoles]),
+    ).slice(0, 10);
+  }
+
+  const themeAllowed =
+    typeof raw["themeAllowed"] === "boolean" ? raw["themeAllowed"] : true;
+  const themeWarning =
+    !themeAllowed &&
+    typeof raw["themeWarning"] === "string" &&
+    raw["themeWarning"].trim()
+      ? raw["themeWarning"].trim().slice(0, 180)
+      : !themeAllowed
+        ? "Outside the medieval realm: try a medieval building, fantasy landmark, or medieval-era workshop instead."
+        : undefined;
+
+  const defaultScale =
+    sizeCategory === "grand"
+      ? 1.55
+      : sizeCategory === "large"
+        ? 1.25
+        : sizeCategory === "small"
+          ? 0.78
+          : 1.0;
+  const recommendedScale = clampNumber(
+    raw["recommendedScale"],
+    0.45,
+    2.2,
+    isMainBuilding ? Math.max(1.25, defaultScale) : defaultScale,
+  );
+  const anchors = normalizeStructureAnchors(raw["anchors"], finalConcealsInside);
 
   const summary =
     typeof raw["summary"] === "string" && raw["summary"].trim()
       ? raw["summary"].trim().slice(0, 140)
-      : conversion
-        ? `${effectiveSubject} (${conversion.description})`
-        : housingSlots > 0
-          ? `${sizeCategory} ${effectiveSubject} (+${housingSlots} housing)`
-          : `${sizeCategory} ${effectiveSubject}`;
+      : isMainBuilding
+        ? `Main Building (+${finalHousingSlots} housing · +${finalVisitYield.ink} Ink +${finalVisitYield.coins}c +${finalVisitYield.supplies} Food)`
+        : conversion
+          ? `${effectiveSubject} (${conversion.description})`
+          : finalHousingSlots > 0
+            ? `${sizeCategory} ${effectiveSubject} (+${finalHousingSlots} housing)`
+            : `${sizeCategory} ${effectiveSubject}`;
 
   const spec: StructureEconomySpec = {
-    cost,
-    housingSlots,
+    cost: finalCost,
+    housingSlots: finalHousingSlots,
     visitYield: finalVisitYield,
-    workRoles: rawWorkRoles,
-    supportsRest,
+    workRoles: finalWorkRoles,
+    supportsRest: finalSupportsRest,
     sizeCategory,
-    concealsInside,
+    recommendedScale,
+    anchors,
+    themeAllowed,
+    concealsInside: finalConcealsInside,
     summary,
   };
+  if (themeWarning !== undefined) {
+    spec.themeWarning = themeWarning;
+  }
+  if (isMainBuilding) {
+    spec.isMainBuilding = true;
+  }
   if (conversion !== undefined) {
     spec.conversion = conversion;
   }
@@ -954,6 +1166,8 @@ function validateDraftedNpc(
   raw: unknown,
   fallbackPrompt: string,
   existingCategories: ReadonlyArray<string> = [],
+  isRuler = false,
+  mainBuildingName?: string,
 ): DraftedNpcSpec {
   if (!isRecord(raw)) {
     throw new ApiServiceError({
@@ -965,7 +1179,7 @@ function validateDraftedNpc(
     });
   }
 
-  const fallbackRole = fallbackPrompt.trim() || "town villager";
+  const fallbackRole = fallbackPrompt.trim() || (isRuler ? "medieval king" : "town villager");
   const fallbackName =
     fallbackRole
       .split(/\s+/)[0]
@@ -977,36 +1191,97 @@ function validateDraftedNpc(
       ? raw["appearance"].trim()
       : loop.drawingPromptSuggestion || fallbackRole;
 
-  const cost = normalizeResourceBundle(
+  let cost = normalizeResourceBundle(
     raw["cost"],
     { maxInk: 45, maxCoins: 90, maxSupplies: 45 },
     { ink: 8, coins: 15, supplies: 0 },
   );
-  const housingCost = clampInt(raw["housingCost"], 1, 2, 1);
+  let housingCost = clampInt(raw["housingCost"], 1, 2, 1);
 
-  const heuristicNonWorking = NON_WORKING_ROLE_RE.test(
-    `${fallbackPrompt} ${loop.role} ${loop.summary}`,
-  );
-  const canWork =
-    typeof raw["canWork"] === "boolean"
-      ? raw["canWork"] && !heuristicNonWorking
-      : (loop.canWork ?? true) && !heuristicNonWorking;
-  const grantsWorkYield =
-    typeof raw["grantsWorkYield"] === "boolean"
-      ? raw["grantsWorkYield"] && canWork
-      : (loop.grantsWorkYield ?? canWork) && canWork;
+  const heuristicNonWorking =
+    !isRuler &&
+    NON_WORKING_ROLE_RE.test(`${fallbackPrompt} ${loop.role} ${loop.summary}`);
+  let canWork =
+    isRuler
+      ? true
+      : typeof raw["canWork"] === "boolean"
+        ? raw["canWork"] && !heuristicNonWorking
+        : (loop.canWork ?? true) && !heuristicNonWorking;
+  let grantsWorkYield =
+    isRuler
+      ? true
+      : typeof raw["grantsWorkYield"] === "boolean"
+        ? raw["grantsWorkYield"] && canWork
+        : (loop.grantsWorkYield ?? canWork) && canWork;
 
-  const defaultUpkeep = !canWork ? 1 : cost.coins >= 22 ? 3 : 2;
-  const foodUpkeep = clampInt(raw["foodUpkeep"], 1, 6, defaultUpkeep);
+  const defaultUpkeep = isRuler ? 1 : !canWork ? 1 : cost.coins >= 22 ? 3 : 2;
+  let foodUpkeep = clampInt(raw["foodUpkeep"], 1, 6, defaultUpkeep);
+
+  if (isRuler) {
+    cost = {
+      ink: Math.min(12, Math.max(6, cost.ink)),
+      coins: Math.min(18, Math.max(10, cost.coins)),
+      supplies: Math.min(4, Math.max(0, cost.supplies)),
+    };
+    housingCost = 1;
+    foodUpkeep = 1;
+    canWork = true;
+    grantsWorkYield = true;
+    const targetBuilding = mainBuildingName?.trim() || "Royal Keep";
+    const hasWorkStep = loop.steps.some(
+      (s) => s.action !== "rest" && s.action !== "wait" && s.action !== "move_to",
+    );
+    const hasRestStep = loop.steps.some((s) => s.action === "rest");
+    if (!hasWorkStep || !hasRestStep) {
+      loop.steps = [
+        {
+          id: "step_1",
+          order: 1,
+          action: "interact",
+          target: targetBuilding,
+          summary: `Govern from ${targetBuilding}`,
+          durationTicks: 8,
+          entersInterior: true,
+        },
+        {
+          id: "step_2",
+          order: 2,
+          action: "rest",
+          target: targetBuilding,
+          summary: `Rest in ${targetBuilding}`,
+          durationTicks: 6,
+          entersInterior: true,
+        },
+      ];
+    }
+  }
 
   loop.canWork = canWork;
   loop.grantsWorkYield = grantsWorkYield;
+
+  const themeAllowed =
+    typeof raw["themeAllowed"] === "boolean" ? raw["themeAllowed"] : true;
+  const themeWarning =
+    !themeAllowed &&
+    typeof raw["themeWarning"] === "string" &&
+    raw["themeWarning"].trim()
+      ? raw["themeWarning"].trim().slice(0, 180)
+      : !themeAllowed
+        ? "Outside the medieval realm: try a medieval townsfolk, royal figure, artisan, or medieval fantasy character."
+        : undefined;
+
+  const recommendedScale = clampNumber(
+    raw["recommendedScale"],
+    0.35,
+    2.0,
+    0.72,
+  );
 
   const catalogCategory =
     normalizeCatalogCategoryLabel(raw["catalogCategory"], existingCategories) ??
     "Other";
 
-  return {
+  const drafted: DraftedNpcSpec = {
     npcName: loop.npcName,
     role: loop.role,
     appearance,
@@ -1015,9 +1290,18 @@ function validateDraftedNpc(
     foodUpkeep,
     canWork,
     grantsWorkYield,
+    recommendedScale,
+    themeAllowed,
     catalogCategory,
     loop,
   };
+  if (themeWarning !== undefined) {
+    drafted.themeWarning = themeWarning;
+  }
+  if (isRuler) {
+    drafted.isRuler = true;
+  }
+  return drafted;
 }
 
 function validateStructureRedrawEvaluation(
@@ -1396,6 +1680,11 @@ export class GeminiNpcCompiler {
 
     const lines = [
       `Player Request Text: ${subject || "(none — interpret faithfully from the attached hand-drawn reference sketch)"}`,
+      ...(request.isMainBuilding
+        ? [
+            "Founding Main Building: YES — this is the player's founding Keep/Hall/Stronghold. Guarantee >= +1 Ink, >= +1 Coins, >= +1 Supplies, >= 2 housingSlots, supportsRest=true, and workRoles including king/queen/ruler/steward.",
+          ]
+        : []),
       ...(validatedImage
         ? ["Reference Sketch: Attached inline. Faithfully identify what the player sketched (nature, structure, landmark, or creative) without forcing a house or building onto non-building sketches."]
         : []),
@@ -1424,6 +1713,7 @@ export class GeminiNpcCompiler {
       sizeCategory,
       subject,
       existingCategories,
+      Boolean(request.isMainBuilding),
     );
     return {
       evaluation,
@@ -1664,6 +1954,11 @@ export class GeminiNpcCompiler {
       : [];
     const lines = [
       `Player NPC Request: ${prompt || "(none — interpret faithfully from the attached hand-drawn character sketch)"}`,
+      ...(request.isRuler
+        ? [
+            `Founding King / Ruler: YES — this is the founding monarch/ruler of the realm. Main Building: ${request.mainBuildingName?.trim() || "Royal Keep"}. Ensure canWork=true, grantsWorkYield=true, foodUpkeep=1, affordable cost, and a governing work step + rest step at the Main Building.`,
+          ]
+        : []),
       ...(validatedImage
         ? [
             "Reference Sketch: Attached inline. Faithfully identify the sketched medieval character's role, props, costume, and personality.",
@@ -1690,13 +1985,58 @@ export class GeminiNpcCompiler {
 
     const draft = validateDraftedNpc(
       parsedJson,
-      prompt || "sketched townsfolk",
+      prompt || (request.isRuler ? "medieval king" : "sketched townsfolk"),
       existingCategories,
+      Boolean(request.isRuler),
+      request.mainBuildingName,
     );
     return {
       draft,
       model: this.model,
       draftedAt: new Date().toISOString(),
+    };
+  }
+
+  async locateStructureAnchors(
+    request: LocateStructureAnchorsRequest,
+  ): Promise<LocateStructureAnchorsResult> {
+    const subject =
+      typeof request.subject === "string" && request.subject.trim()
+        ? request.subject.trim()
+        : "Structure";
+    const rawImage =
+      typeof request.imageDataUrl === "string" ? request.imageDataUrl.trim() : "";
+    if (!rawImage) {
+      throw new ApiServiceError({
+        status: 400,
+        code: "invalid_request",
+        param: "imageDataUrl",
+        provider: "gemini",
+        retryable: false,
+        message: "Structure image data URL is required to locate positional anchors.",
+      });
+    }
+    const validatedImage = validateReferenceImageDataUrl(rawImage, "gemini");
+    const lines = [
+      `Structure Subject: ${subject}`,
+      ...(request.summary?.trim() ? [`Summary: ${request.summary.trim()}`] : []),
+      `Enclosed Interior: ${request.concealsInside ? "true" : "false"}`,
+      "Locate the normalized [0..1] x,y coordinates of the main front doorway/entrance ('door') and optional outdoor 'workSpot' / 'restSpot' on the attached 2D ink drawing.",
+    ];
+
+    const parsedJson = await this.generateStructuredJson(
+      LOCATE_ANCHORS_SYSTEM_INSTRUCTION,
+      lines.join("\n"),
+      STRUCTURE_ANCHORS_SCHEMA,
+      "locating structure anchor points",
+      { mimeType: validatedImage.mimeType, data: validatedImage.base64Data },
+    );
+
+    const anchors = normalizeStructureAnchors(parsedJson, Boolean(request.concealsInside));
+    return {
+      anchors,
+      model: this.model,
+      locatedAt: new Date().toISOString(),
     };
   }
 
