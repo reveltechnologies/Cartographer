@@ -200,11 +200,16 @@ body {
   mix-blend-mode: normal;
   will-change: transform;
   contain: layout style size;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   transition: opacity 110ms ease;
+}
+
+.parchment-item[data-adjusting="true"],
+.parchment-item[data-preview="true"] {
+  cursor: grab;
 }
 
 /* Off-screen viewport culling: skip rasterizing & multiply-blending items well outside camera view */
@@ -511,6 +516,10 @@ body {
   padding: 2px 1px;
   cursor: help;
   transition: transform 160ms ease;
+}
+
+.parchment-res-counter[hidden] {
+  display: none !important;
 }
 
 .parchment-res-counter:focus-visible {
@@ -3144,7 +3153,8 @@ body {
   pointer-events: none;
 }
 
-[data-town-overview="true"][data-tool="select"] .parchment-town-hit {
+[data-town-overview="true"][data-tool="select"] .parchment-town-hit,
+[data-town-overview="true"][data-tool="erase"] .parchment-town-hit {
   pointer-events: auto;
   cursor: pointer;
 }
@@ -3606,49 +3616,106 @@ body {
   gap: 4px;
 }
 
-/* Continent Delete Warning Confirmation Box (warns player everything inside will be deleted) */
-.parchment-continent-delete-confirm {
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  margin-top: 4px;
-  max-width: 268px;
-  padding: 9px 11px;
-  background: rgba(250, 232, 220, 0.98);
-  border: 1.5px solid #8a1f14;
-  outline: 1px solid rgba(138, 31, 20, 0.22);
-  outline-offset: -3px;
-  box-shadow: 2px 3px 0 rgba(78, 18, 12, 0.24);
-}
-
-.parchment-continent-delete-confirm[hidden] {
-  display: none !important;
-}
-
-.parchment-continent-delete-warning {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1.38;
-  color: #6e170e;
-  text-align: center;
-}
-
-.parchment-continent-delete-actions {
+/* Unified Delete / Erase Confirmation Dialog with Optional 5-Minute Skip */
+.parchment-delete-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  padding: 20px;
+  background: rgba(20, 11, 5, 0.36);
+  pointer-events: auto;
+}
+
+.parchment-delete-confirm-backdrop[hidden] {
+  display: none !important;
+}
+
+.parchment-delete-confirm-card {
+  width: min(350px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 16px;
+  background: #f6ecd2;
+  border: 1.8px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.22);
+  outline-offset: -4px;
+  box-shadow:
+    0 10px 28px rgba(18, 9, 3, 0.42),
+    2px 3px 0 rgba(36, 22, 11, 0.28);
+  color: #1c1006;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.parchment-delete-confirm-card[data-destructive="true"] {
+  background: #fae8dc;
+  border-color: #8a1f14;
+  outline-color: rgba(138, 31, 20, 0.26);
+}
+
+.parchment-delete-confirm-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #1b0e05;
+  text-align: center;
+}
+
+.parchment-delete-confirm-card[data-destructive="true"] .parchment-delete-confirm-title {
+  color: #6e170e;
+}
+
+.parchment-delete-confirm-message {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.44;
+  color: #2f1b0c;
+  text-align: center;
+}
+
+.parchment-delete-confirm-card[data-destructive="true"] .parchment-delete-confirm-message {
+  color: #6e170e;
+  font-weight: 700;
+}
+
+.parchment-delete-confirm-skip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 600;
+  color: #462c16;
+  cursor: pointer;
+  user-select: none;
+}
+
+.parchment-delete-confirm-checkbox {
+  accent-color: #6e170e;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.parchment-delete-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 2px;
 }
 
 .parchment-continent-delete-confirm-btn,
 .parchment-continent-delete-cancel-btn {
-  padding: 4px 10px;
+  padding: 5px 13px;
   border: 1.4px solid #24160b;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   transition: transform 110ms ease, background-color 120ms ease;
@@ -3667,13 +3734,13 @@ body {
 }
 
 .parchment-continent-delete-cancel-btn {
-  background: rgba(246, 236, 212, 0.96);
+  background: #f6ecd2;
   color: #1f1208;
 }
 
 .parchment-continent-delete-cancel-btn:hover,
 .parchment-continent-delete-cancel-btn:focus-visible {
-  background: #f8eed8;
+  background: #fbf3de;
   transform: translateY(-1px);
 }
 

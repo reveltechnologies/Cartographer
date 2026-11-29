@@ -12,14 +12,18 @@ import {
   buildContinentCoastlineSvgPaths,
   buildTownBorderSvgPaths,
   checkPenModeForZoomTier,
+  computeTownHousingStats,
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
   DEFAULT_CAPITAL_TOWN_NAME,
+  DELETE_CONFIRM_SUPPRESS_DURATION_MS,
   deleteContinentFromState,
+  deleteTownFromState,
   evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
   findTownContainingPoint,
+  getActiveFocusedTownForCamera,
   getCapitalTown,
   getEffectivePaintScale,
   getMapZoomTier,
@@ -507,11 +511,41 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.equal(delState.towns[0]?.isCapital, true);
   assert.equal(delState.towns[0]?.capitalTier, 3);
 
-  // Continent delete warning UI & cascade deletion wiring exist
+  // Unified 5-minute-skippable delete confirmation, Town/Continent deletion, Adjust Placement lock, & Spacebar NPC toggle
+  assert.equal(DELETE_CONFIRM_SUPPRESS_DURATION_MS, 5 * 60 * 1000);
+  const townDelState = createInitialRealmState();
+  townDelState.worldStage = "wilderness_5x";
+  townDelState.towns[0].capitalTier = 2;
+  townDelState.towns.push({
+    id: "town-west",
+    name: "Westbrook",
+    centerX: 2.2,
+    centerY: 0.5,
+    sizeTier: 0,
+    isCapital: false,
+    capitalTier: 0,
+    createdAt: 2,
+  });
+  const delTownRes = deleteTownFromState(townDelState, townDelState.towns[0].id);
+  assert.equal(delTownRes.ok, true);
+  assert.equal(delTownRes.deletedCapital, true);
+  assert.equal(delTownRes.promotedCapitalTown?.id, "town-west");
+  assert.equal(townDelState.towns.length, 1);
+  assert.equal(townDelState.towns[0]?.isCapital, true);
+  assert.equal(townDelState.towns[0]?.capitalTier, 2);
+
   assert.ok(layerSrc.includes("continentDockDeleteBtn"));
-  assert.ok(layerSrc.includes("openContinentDeleteWarning"));
+  assert.ok(layerSrc.includes("townDockDeleteBtn"));
+  assert.ok(layerSrc.includes("confirmEraseContinent"));
+  assert.ok(layerSrc.includes("confirmEraseTown"));
   assert.ok(layerSrc.includes("executeDeleteContinent"));
-  assert.ok(cssSrc.includes(".parchment-continent-delete-confirm"));
+  assert.ok(layerSrc.includes("executeDeleteTown"));
+  assert.ok(layerSrc.includes("requestDeleteWithConfirmation"));
+  assert.ok(layerSrc.includes("DELETE_CONFIRM_SUPPRESS_DURATION_MS"));
+  assert.ok(layerSrc.includes("if (adjustingItemId !== itemId)"));
+  assert.ok(layerSrc.includes('event.code === "Space"'));
+  assert.ok(cssSrc.includes(".parchment-delete-confirm-card"));
+  assert.ok(cssSrc.includes('[data-town-overview="true"][data-tool="erase"] .parchment-town-hit'));
 
   // Floating tooltip portal replaces glitchy CSS ::after tooltips, flips near edges, and clamps inside viewport
   assert.equal(cssSrc.includes("[data-tooltip]::after"), false);
@@ -529,9 +563,62 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(topEdgeTip.left >= 8 && topEdgeTip.left + 220 <= 1280 - 8);
   assert.ok(topEdgeTip.top >= 48);
 
+  // Ink Pen tooltip clears cleanly above the open selectable modes submenu so it never blocks mode buttons
+  const penTip = computeTooltipPlacement({
+    anchorRect: { left: 610, top: 728, right: 666, bottom: 784, width: 56, height: 56 },
+    clearAboveRect: { top: 660, bottom: 716 },
+    minClearAbovePx: 70,
+    tipWidth: 260,
+    tipHeight: 36,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    preferredPos: "top",
+  });
+  assert.equal(penTip.resolvedSide, "top");
+  assert.ok(penTip.top + 36 <= 660 - 8);
+  assert.ok(layerSrc.includes('drawToolBtn.dataset["tooltipClearAbove"] = "parchment-pen-submenu"'));
+
   // Continent & town borders stay bold and clearly visible at World/Continent zoom
   assert.ok(cssSrc.includes('[data-map-lod="world"] .parchment-continent-outline'));
   assert.ok(cssSrc.includes("stroke-width: 4.8px;"));
   assert.ok(cssSrc.includes('[data-map-lod="world"] .parchment-town-border'));
   assert.ok(cssSrc.includes("stroke-width: 2.2px;"));
+
+  // Per-town Housing switches by focused town at Town zoom and disappears at Regional/World zoom
+  const housingState = createInitialRealmState();
+  housingState.worldStage = "continents";
+  const town1 = housingState.towns[0];
+  const town2 = {
+    id: "town-2",
+    name: "Eastbrook",
+    centerX: 2.4,
+    centerY: 0.5,
+    sizeTier: 0,
+    isCapital: false,
+    capitalTier: 0,
+    createdAt: 2,
+  };
+  housingState.towns.push(town2);
+
+  assert.equal(getActiveFocusedTownForCamera(0.5, 0.5, 1.2, housingState)?.id, town1.id);
+  assert.equal(getActiveFocusedTownForCamera(2.4, 0.5, 1.2, housingState)?.id, town2.id);
+  assert.equal(getActiveFocusedTownForCamera(1.45, 0.5, 1.2, housingState), undefined);
+  assert.equal(getActiveFocusedTownForCamera(0.5, 0.5, 0.45, housingState), undefined);
+  assert.equal(getActiveFocusedTownForCamera(0.5, 0.5, 0.14, housingState), undefined);
+
+  const mockItems = [
+    { role: "structure", centerX: 0.5, centerY: 0.5, housingSlots: 4, housingCost: 0 },
+    { role: "npc", centerX: 0.55, centerY: 0.52, housingSlots: 0, housingCost: 1 },
+    { role: "npc", centerX: 0.45, centerY: 0.48, housingSlots: 0, housingCost: 1 },
+    { role: "structure", centerX: 2.4, centerY: 0.5, housingSlots: 2, housingCost: 0 },
+    { role: "npc", centerX: 2.42, centerY: 0.51, housingSlots: 0, housingCost: 1 },
+  ];
+  const t1Housing = computeTownHousingStats(town1, mockItems);
+  const t2Housing = computeTownHousingStats(town2, mockItems);
+  assert.equal(t1Housing.housingUsed, 2);
+  assert.equal(t1Housing.housingCapacity, 4);
+  assert.equal(t2Housing.housingUsed, 1);
+  assert.equal(t2Housing.housingCapacity, 2);
+  assert.ok(cssSrc.includes(".parchment-res-counter[hidden]"));
+  assert.ok(layerSrc.includes("syncHousingCounterHud()"));
 });

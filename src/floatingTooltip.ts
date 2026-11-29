@@ -17,6 +17,10 @@ export type TooltipPreferredPos =
 
 export interface TooltipPlacementInput {
   anchorRect: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  /** Optional bounding rect of an open popup/submenu directly above the anchor (e.g. Ink Pen modes) that the tooltip must clear above. */
+  clearAboveRect?: { top: number; bottom: number } | undefined;
+  /** Minimum clearance in px above `anchorRect.top` when `clearAboveRect` is active (guards pop-in animations). */
+  minClearAbovePx?: number | undefined;
   tipWidth: number;
   tipHeight: number;
   viewportWidth: number;
@@ -41,6 +45,8 @@ export function computeTooltipPlacement(
 ): TooltipPlacementResult {
   const {
     anchorRect,
+    clearAboveRect,
+    minClearAbovePx = 0,
     tipWidth,
     tipHeight,
     viewportWidth,
@@ -55,7 +61,10 @@ export function computeTooltipPlacement(
     preferredPos === "bottom-left" ||
     preferredPos === "bottom-right";
 
-  const aboveTop = anchorRect.top - gap - tipHeight;
+  const effectiveTopEdge = clearAboveRect
+    ? Math.min(anchorRect.top - minClearAbovePx, clearAboveRect.top)
+    : anchorRect.top;
+  const aboveTop = effectiveTopEdge - gap - tipHeight;
   const belowTop = anchorRect.bottom + gap;
   const fitsAbove = aboveTop >= margin;
   const fitsBelow = belowTop + tipHeight <= viewportHeight - margin;
@@ -166,6 +175,20 @@ export function installFloatingTooltip(
     // Reveal off-position first so offsetWidth/offsetHeight reflect exact natural wrapped bounds.
     tipEl.hidden = false;
     const anchorRect = el.getBoundingClientRect();
+    let clearAboveRect: { top: number; bottom: number } | undefined;
+    let minClearAbovePx = 0;
+    const clearAboveId = el.dataset["tooltipClearAbove"];
+    if (clearAboveId) {
+      const aboveEl = doc.getElementById(clearAboveId);
+      if (aboveEl instanceof HTMLElement && isElementVisible(aboveEl)) {
+        const r = aboveEl.getBoundingClientRect();
+        clearAboveRect = { top: r.top, bottom: r.bottom };
+        const rawMin = Number(el.dataset["tooltipClearMin"] ?? "0");
+        if (Number.isFinite(rawMin) && rawMin > 0) {
+          minClearAbovePx = rawMin;
+        }
+      }
+    }
     const tipWidth = tipEl.offsetWidth || 120;
     const tipHeight = tipEl.offsetHeight || 28;
     const vw = doc.defaultView?.innerWidth ?? doc.documentElement.clientWidth;
@@ -173,6 +196,8 @@ export function installFloatingTooltip(
 
     const placed = computeTooltipPlacement({
       anchorRect,
+      clearAboveRect,
+      minClearAbovePx,
       tipWidth,
       tipHeight,
       viewportWidth: vw,
@@ -194,7 +219,15 @@ export function installFloatingTooltip(
       });
       attrObserver.observe(el, {
         attributes: true,
-        attributeFilter: ["data-tooltip", "data-tooltip-pos", "hidden", "style", "class"],
+        attributeFilter: [
+          "data-tooltip",
+          "data-tooltip-pos",
+          "data-tooltip-clear-above",
+          "aria-expanded",
+          "hidden",
+          "style",
+          "class",
+        ],
       });
     }
     renderFor(el);

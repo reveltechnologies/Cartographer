@@ -175,14 +175,18 @@ import {
   CHART_CONTINENT_COST,
   checkPenModeForZoomTier,
   computeRealmCapacityBonus,
+  computeTownHousingStats,
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
+  DELETE_CONFIRM_SUPPRESS_DURATION_MS,
   deleteContinentFromState,
+  deleteTownFromState,
   evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
   findTownContainingPoint,
   FOUND_TOWN_COST,
+  getActiveFocusedTownForCamera,
   getCapitalTown,
   getEffectivePaintScale,
   getMapScaleForWorldStage,
@@ -1408,6 +1412,8 @@ export function createParchmentLayer({
   }
   penSubmenu.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
+  drawToolBtn.dataset["tooltipClearAbove"] = "parchment-pen-submenu";
+  drawToolBtn.dataset["tooltipClearMin"] = "70";
   drawToolSlot.append(penSubmenu, drawToolBtn);
 
   const toolButtons = new Map<ParchmentToolMode, HTMLButtonElement>([
@@ -1429,8 +1435,8 @@ export function createParchmentLayer({
   const globalPlayBtn = document.createElement("button");
   globalPlayBtn.type = "button";
   globalPlayBtn.className = "parchment-dock-btn parchment-dock-glyph-btn";
-  globalPlayBtn.setAttribute("aria-label", "Pause NPC loops");
-  setInkTooltip(globalPlayBtn, "Pause / Play all NPC behavior loops", "top");
+  globalPlayBtn.setAttribute("aria-label", "Pause NPC loops (Space)");
+  setInkTooltip(globalPlayBtn, "Pause / Play all NPC behavior loops (Space)", "top");
   setCircleGlyph(globalPlayBtn, ACTION_GLYPHS.pause, "#1f1208");
 
   globalLoopGroup.append(loopDivider, globalPlayBtn);
@@ -1949,8 +1955,8 @@ export function createParchmentLayer({
 
   const adjustBtn = createActionCircleButton(
     ACTION_GLYPHS.adjust,
-    "Adjust size",
-    "Toggle corner adjust handles",
+    "Adjust placement",
+    "Adjust placement — drag to move or resize",
     "default",
   );
   adjustBtn.dataset["action"] = "adjust";
@@ -2337,6 +2343,15 @@ export function createParchmentLayer({
   );
   townDockRenameBtn.dataset["realmAction"] = "town-rename";
 
+  const townDockDeleteBtn = createActionCircleButton(
+    ACTION_GLYPHS.erase,
+    "Delete Town",
+    "Delete this town and everything inside it",
+    "danger",
+  );
+  townDockDeleteBtn.classList.add("parchment-circle-btn--sm");
+  townDockDeleteBtn.dataset["realmAction"] = "town-delete";
+
   const townDockCloseBtn = createActionCircleButton(
     ACTION_GLYPHS.cancel,
     "Close town selection",
@@ -2348,7 +2363,13 @@ export function createParchmentLayer({
 
   const townRenameUi = createInlineRenameForm("Rename town…", "Rename selected town");
 
-  townDockRing.append(townDockUpgradeBtn, townDockRenameBtn, townDockZoomBtn, townDockCloseBtn);
+  townDockRing.append(
+    townDockUpgradeBtn,
+    townDockRenameBtn,
+    townDockZoomBtn,
+    townDockDeleteBtn,
+    townDockCloseBtn,
+  );
   townActionDock.append(townDockTitle, townDockMeta, townDockRing, townRenameUi.form);
 
   // --- Clickable Continent Selection Dock (active main continent for continent/world upgrades) ---
@@ -2412,35 +2433,6 @@ export function createParchmentLayer({
 
   const continentRenameUi = createInlineRenameForm("Rename continent…", "Rename selected continent");
 
-  const continentDeleteConfirmBox = document.createElement("div");
-  continentDeleteConfirmBox.className = "parchment-continent-delete-confirm";
-  continentDeleteConfirmBox.setAttribute("role", "alertdialog");
-  continentDeleteConfirmBox.setAttribute("aria-label", "Confirm continent deletion");
-  continentDeleteConfirmBox.hidden = true;
-  continentDeleteConfirmBox.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-  continentDeleteConfirmBox.addEventListener("click", (ev) => ev.stopPropagation());
-
-  const continentDeleteWarnText = document.createElement("div");
-  continentDeleteWarnText.className = "parchment-continent-delete-warning";
-
-  const continentDeleteBtns = document.createElement("div");
-  continentDeleteBtns.className = "parchment-continent-delete-actions";
-
-  const continentDeleteConfirmBtn = document.createElement("button");
-  continentDeleteConfirmBtn.type = "button";
-  continentDeleteConfirmBtn.className = "parchment-continent-delete-confirm-btn";
-  continentDeleteConfirmBtn.dataset["realmAction"] = "continent-delete-confirm";
-  continentDeleteConfirmBtn.textContent = "Delete Everything";
-
-  const continentDeleteCancelBtn = document.createElement("button");
-  continentDeleteCancelBtn.type = "button";
-  continentDeleteCancelBtn.className = "parchment-continent-delete-cancel-btn";
-  continentDeleteCancelBtn.dataset["realmAction"] = "continent-delete-cancel";
-  continentDeleteCancelBtn.textContent = "Cancel";
-
-  continentDeleteBtns.append(continentDeleteConfirmBtn, continentDeleteCancelBtn);
-  continentDeleteConfirmBox.append(continentDeleteWarnText, continentDeleteBtns);
-
   continentDockRing.append(
     continentDockUpgradeBtn,
     continentDockRenameBtn,
@@ -2453,8 +2445,61 @@ export function createParchmentLayer({
     continentDockMeta,
     continentDockRing,
     continentRenameUi.form,
-    continentDeleteConfirmBox,
   );
+
+  // --- Unified Screen-Space Delete / Erase Confirmation Dialog (with optional 5-minute skip) ---
+  const deleteConfirmOverlay = document.createElement("div");
+  deleteConfirmOverlay.id = "parchment-delete-confirm-overlay";
+  deleteConfirmOverlay.className = "parchment-delete-confirm-backdrop";
+  deleteConfirmOverlay.hidden = true;
+
+  const deleteConfirmCard = document.createElement("div");
+  deleteConfirmCard.id = "parchment-delete-confirm-card";
+  deleteConfirmCard.className = "parchment-delete-confirm-card";
+  deleteConfirmCard.setAttribute("role", "alertdialog");
+  deleteConfirmCard.setAttribute("aria-modal", "true");
+  deleteConfirmCard.setAttribute("aria-label", "Confirm deletion");
+  deleteConfirmCard.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  deleteConfirmCard.addEventListener("click", (ev) => ev.stopPropagation());
+
+  const deleteConfirmTitle = document.createElement("div");
+  deleteConfirmTitle.className = "parchment-delete-confirm-title";
+
+  const deleteConfirmMessage = document.createElement("div");
+  deleteConfirmMessage.className = "parchment-delete-confirm-message";
+
+  const deleteConfirmSkipLabel = document.createElement("label");
+  deleteConfirmSkipLabel.className = "parchment-delete-confirm-skip";
+  const deleteConfirmSkipCheck = document.createElement("input");
+  deleteConfirmSkipCheck.type = "checkbox";
+  deleteConfirmSkipCheck.className = "parchment-delete-confirm-checkbox";
+  const deleteConfirmSkipText = document.createElement("span");
+  deleteConfirmSkipText.textContent = "Don't ask again for 5 minutes";
+  deleteConfirmSkipLabel.append(deleteConfirmSkipCheck, deleteConfirmSkipText);
+
+  const deleteConfirmBtns = document.createElement("div");
+  deleteConfirmBtns.className = "parchment-delete-confirm-actions";
+
+  const deleteConfirmOkBtn = document.createElement("button");
+  deleteConfirmOkBtn.type = "button";
+  deleteConfirmOkBtn.className = "parchment-continent-delete-confirm-btn";
+  deleteConfirmOkBtn.dataset["deleteAction"] = "confirm";
+  deleteConfirmOkBtn.textContent = "Delete";
+
+  const deleteConfirmCancelBtn = document.createElement("button");
+  deleteConfirmCancelBtn.type = "button";
+  deleteConfirmCancelBtn.className = "parchment-continent-delete-cancel-btn";
+  deleteConfirmCancelBtn.dataset["deleteAction"] = "cancel";
+  deleteConfirmCancelBtn.textContent = "Cancel";
+
+  deleteConfirmBtns.append(deleteConfirmOkBtn, deleteConfirmCancelBtn);
+  deleteConfirmCard.append(
+    deleteConfirmTitle,
+    deleteConfirmMessage,
+    deleteConfirmSkipLabel,
+    deleteConfirmBtns,
+  );
+  deleteConfirmOverlay.appendChild(deleteConfirmCard);
 
   // --- Inline Confirm Card for Founding a New Level-1 Town in Wilderness ---
   const townFoundCard = document.createElement("form");
@@ -2563,6 +2608,7 @@ export function createParchmentLayer({
     continentActionDock,
     townFoundCard,
     continentConfirmCard,
+    deleteConfirmOverlay,
     resourceFlyLayer,
   );
 
@@ -3053,6 +3099,8 @@ export function createParchmentLayer({
   let penSubmenuOpen = false;
   let selectedId: string | null = null;
   let adjustingItemId: string | null = null;
+  let deleteConfirmSkipUntilMs = 0;
+  let pendingDeleteAction: (() => void) | undefined;
   let nextIdCounter = 1;
   let nextOrderCounter = 1;
   let statusResetTimer: number | undefined;
@@ -3521,13 +3569,95 @@ export function createParchmentLayer({
     };
   };
 
+  const getTownHousingCounts = (town: Readonly<TownRecord>) =>
+    computeTownHousingStats(town, Array.from(items.values()));
+
+  const getFocusedTownForHousing = (): TownRecord | undefined =>
+    getActiveFocusedTownForCamera(
+      camera.centerX,
+      camera.centerY,
+      camera.zoom,
+      realmState,
+    );
+
+  const getHousingForPoint = (
+    x?: number,
+    y?: number,
+  ): {
+    town: TownRecord | undefined;
+    housingUsed: number;
+    housingCapacity: number;
+  } => {
+    const resolvedTown =
+      (x !== undefined && y !== undefined
+        ? findTownContainingPoint(x, y, realmState.towns)
+        : undefined) ??
+      getFocusedTownForHousing() ??
+      (realmState.towns.length > 0 ? getCapitalTown(realmState) : undefined);
+    if (!resolvedTown) {
+      const globalCounts = getSettlementCounts();
+      return {
+        town: undefined,
+        housingUsed: globalCounts.housingUsed ?? globalCounts.npcs,
+        housingCapacity: globalCounts.housingCapacity ?? 0,
+      };
+    }
+    const stats = getTownHousingCounts(resolvedTown);
+    return {
+      town: resolvedTown,
+      housingUsed: stats.housingUsed,
+      housingCapacity: stats.housingCapacity,
+    };
+  };
+
+  let lastHudHousingKey = "";
+  const syncHousingCounterHud = (): void => {
+    const focusedTown = getFocusedTownForHousing();
+    if (!focusedTown) {
+      if (!housingCounter.root.hidden) {
+        housingCounter.root.hidden = true;
+      }
+      lastHudHousingKey = "hidden";
+      return;
+    }
+    const stats = getTownHousingCounts(focusedTown);
+    const housingText = `${stats.housingUsed}/${stats.housingCapacity}`;
+    const housingFull =
+      !progression.sandboxMode &&
+      (stats.housingCapacity === 0 || stats.housingUsed >= stats.housingCapacity);
+    const nextKey = `${focusedTown.id}|${focusedTown.name}|${housingText}|${housingFull ? 1 : 0}`;
+    if (housingCounter.root.hidden) {
+      housingCounter.root.hidden = false;
+    }
+    if (nextKey === lastHudHousingKey) {
+      return;
+    }
+    lastHudHousingKey = nextKey;
+    housingCounter.valueEl.textContent = housingText;
+    housingCounter.root.dataset["full"] = housingFull ? "true" : "false";
+    housingCounter.root.dataset["townId"] = focusedTown.id;
+    housingCounter.root.setAttribute(
+      "aria-label",
+      `${focusedTown.name} Housing: ${housingText}`,
+    );
+    setInkTooltip(
+      housingCounter.root,
+      stats.housingCapacity === 0
+        ? `${focusedTown.name} Housing (0/0) — draw a cottage, home, or inn inside ${focusedTown.name} to grant housing slots for NPCs`
+        : `${focusedTown.name} Housing (${housingText} slots) — dwellings inside ${focusedTown.name} grant housing & rest; each NPC here needs a slot`,
+      "bottom",
+    );
+  };
+
   const getProgression = (): ProgressionSnapshot => {
     const counts = getSettlementCounts();
     const limits = getRealmLimits();
+    const focused = getFocusedTownForHousing();
+    const focusedStats = focused ? getTownHousingCounts(focused) : undefined;
     return {
       resources: { ...progression.resources },
-      housingUsed: counts.housingUsed ?? counts.npcs,
-      housingCapacity: counts.housingCapacity ?? 0,
+      housingUsed: focusedStats ? focusedStats.housingUsed : (counts.housingUsed ?? counts.npcs),
+      housingCapacity: focusedStats ? focusedStats.housingCapacity : (counts.housingCapacity ?? 0),
       unlockedScales: [...progression.unlockedScales],
       activeScale,
       highestScale: limits.highestScale,
@@ -3703,21 +3833,7 @@ export function createParchmentLayer({
       "bottom",
     );
 
-    const housingText = `${snapshot.housingUsed}/${snapshot.housingCapacity}`;
-    const housingFull =
-      !snapshot.sandboxMode &&
-      (snapshot.housingCapacity === 0 ||
-        snapshot.housingUsed >= snapshot.housingCapacity);
-    housingCounter.valueEl.textContent = housingText;
-    housingCounter.root.dataset["full"] = housingFull ? "true" : "false";
-    housingCounter.root.setAttribute("aria-label", `Housing: ${housingText}`);
-    setInkTooltip(
-      housingCounter.root,
-      snapshot.housingCapacity === 0
-        ? "Housing (0/0) — draw a cottage, home, or inn to grant housing slots for NPCs"
-        : `Housing (${housingText} slots) — dwellings grant housing & rest; each NPC needs a slot`,
-      "bottom",
-    );
+    syncHousingCounterHud();
 
     ledgerSandboxEl.hidden = !snapshot.sandboxMode;
 
@@ -5028,9 +5144,7 @@ export function createParchmentLayer({
         }
         if (activeTool === "erase") {
           ev.stopPropagation();
-          const label = road.label;
-          removeRoad(road.id);
-          showStatusMessage(`Erased road "${label}".`, "info", 2200);
+          confirmEraseRoad(road.id);
           return;
         }
         if (activeTool === "select" && !pendingPreview && !pendingRoad) {
@@ -5099,10 +5213,13 @@ export function createParchmentLayer({
       if (foundingStage === "need_ruler") {
         return `King / Ruler · ${modeWord}`;
       }
-      const counts = getSettlementCounts();
+      const { width: stageW, height: stageH } = getStageSize();
+      const rx = (rect.left + rect.width * 0.5) / Math.max(1, stageW);
+      const ry = (rect.top + rect.height * 0.5) / Math.max(1, stageH);
+      const townHousing = getHousingForPoint(rx, ry);
       const housingText = progression.sandboxMode
         ? "Sandbox"
-        : `Housing ${counts.housingUsed ?? counts.npcs}/${counts.housingCapacity ?? 0}`;
+        : `${townHousing.town ? `${townHousing.town.name} ` : ""}Housing ${townHousing.housingUsed}/${townHousing.housingCapacity}`;
       return `NPC · ${modeWord} · ${housingText}`;
     }
     if (foundingStage === "need_main_building") {
@@ -5257,16 +5374,22 @@ export function createParchmentLayer({
     castleThumb.alt = castle.label;
 
     const currentScaleRule = SCALE_RULES[activeScale];
-    const counts = getSettlementCounts();
-    const housingText = `${counts.housingUsed ?? counts.npcs}/${counts.housingCapacity ?? 0}`;
+    const castleHousing = getHousingForPoint(castle.centerX, castle.centerY);
+    const castleTown = castleHousing.town;
+    const housingText = `${castleHousing.housingUsed}/${castleHousing.housingCapacity}`;
     setElementWithInkIcon(castleTitleEl, "badge-star", castle.label, 15);
 
+    const castleTownBounds = castleTown ? getTownBounds(castleTown) : undefined;
     const npcs = Array.from(items.values())
-      .filter((i) => i.role === "npc")
+      .filter(
+        (i) =>
+          i.role === "npc" &&
+          (!castleTownBounds || isPointInsideRect(i.centerX, i.centerY, castleTownBounds)),
+      )
       .sort((a, b) => Number(b.isRuler) - Number(a.isRuler) || a.order - b.order);
 
     const foundingStage = getActiveFoundingStage();
-    castleSubtitleEl.textContent = `${currentScaleRule.label} · ${npcs.length} Folk · Housing ${housingText}`;
+    castleSubtitleEl.textContent = `${castleTown ? castleTown.name : currentScaleRule.label} · ${npcs.length} Folk · Housing ${housingText}`;
     castleSubtitleEl.dataset["working"] = "true";
 
     castleRecruitNpcBtn.disabled = isPenBusy();
@@ -5710,8 +5833,6 @@ export function createParchmentLayer({
       return;
     }
 
-    const counts = getSettlementCounts();
-
     for (const entry of pageEntries) {
       const card = document.createElement("article");
       card.className = "parchment-catalog-card";
@@ -5873,10 +5994,11 @@ export function createParchmentLayer({
       }
 
       if (entry.kind === "npc") {
+        const townHousing = getHousingForPoint();
         const housingCheck = checkHousingCapacity(
           progression,
-          counts.housingUsed ?? counts.npcs,
-          counts.housingCapacity ?? 0,
+          townHousing.housingUsed,
+          townHousing.housingCapacity,
           entry.housingCost,
         );
         const hChip = createResourceChip(
@@ -6583,8 +6705,7 @@ export function createParchmentLayer({
         }
         ev.stopPropagation();
         if (activeTool === "erase") {
-          selectContinent(continent.id);
-          openContinentDeleteWarning(continent);
+          confirmEraseContinent(continent);
           return;
         }
         selectContinent(continent.id);
@@ -6837,7 +6958,8 @@ export function createParchmentLayer({
           town.isCapital && isWildernessUnlocked(realmState.worldStage)
             ? ` · Capital ${town.capitalTier}/3`
             : "";
-        townDockMeta.textContent = `${TOWN_TIER_DIMENSIONS[town.sizeTier].label}${capInfo} · ${counts.structures} structures · ${counts.npcs} folk`;
+        const townHousing = getTownHousingCounts(town);
+        townDockMeta.textContent = `${TOWN_TIER_DIMENSIONS[town.sizeTier].label}${capInfo} · ${counts.structures} structures · ${counts.npcs} folk · Housing ${townHousing.housingUsed}/${townHousing.housingCapacity}`;
 
         // Hide upgrade button completely once the world is maxed (for Capital) or town is max size (for non-capital)
         if (!nextUpgrade || (town.isCapital && stageMaxed)) {
@@ -6991,12 +7113,238 @@ export function createParchmentLayer({
     }
     if (next !== selectedContinentId) {
       continentRenameUi.form.hidden = true;
-      continentDeleteConfirmBox.hidden = true;
     }
     selectedContinentId = next;
     renderContinentsLayer();
     renderTownsLayer();
     updateRealmSelectionOverlays();
+  };
+
+  const closeDeleteConfirm = (): void => {
+    pendingDeleteAction = undefined;
+    deleteConfirmOverlay.hidden = true;
+    deleteConfirmSkipCheck.checked = false;
+  };
+
+  const requestDeleteWithConfirmation = (spec: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    destructive?: boolean;
+    onConfirm: () => void;
+  }): void => {
+    if (Date.now() < deleteConfirmSkipUntilMs) {
+      spec.onConfirm();
+      return;
+    }
+    pendingDeleteAction = spec.onConfirm;
+    deleteConfirmTitle.textContent = spec.title;
+    deleteConfirmMessage.textContent = spec.message;
+    deleteConfirmCard.dataset["destructive"] = spec.destructive ? "true" : "false";
+    deleteConfirmOkBtn.textContent = spec.confirmLabel ?? "Delete";
+    deleteConfirmSkipCheck.checked = false;
+    deleteConfirmOverlay.hidden = false;
+    deleteConfirmCancelBtn.focus();
+  };
+
+  deleteConfirmOverlay.addEventListener("pointerdown", (ev) => {
+    ev.stopPropagation();
+    closeDeleteConfirm();
+  });
+  deleteConfirmCancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeDeleteConfirm();
+  });
+  deleteConfirmOkBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const action = pendingDeleteAction;
+    const skipFor5Min = deleteConfirmSkipCheck.checked;
+    closeDeleteConfirm();
+    if (skipFor5Min) {
+      deleteConfirmSkipUntilMs = Date.now() + DELETE_CONFIRM_SUPPRESS_DURATION_MS;
+    }
+    if (action) {
+      action();
+      if (skipFor5Min) {
+        showStatusMessage(
+          "Delete confirmations paused for 5 minutes.",
+          "info",
+          2600,
+        );
+      }
+    }
+  });
+
+  const confirmEraseItem = (itemId: string): void => {
+    const target = items.get(itemId);
+    if (!target) {
+      return;
+    }
+    const extra =
+      target.role === "npc"
+        ? " This frees their housing slot."
+        : target.housingSlots > 0
+          ? ` Provides +${target.housingSlots} housing slots.`
+          : "";
+    requestDeleteWithConfirmation({
+      title: `Erase "${target.label}"?`,
+      message: `Remove "${target.label}" from the parchment?${extra}`,
+      confirmLabel: "Erase",
+      onConfirm: () => {
+        const live = items.get(itemId);
+        if (!live) return;
+        const label = live.label;
+        removeItem(itemId);
+        showStatusMessage(`Erased "${label}".`, "info", 2200);
+      },
+    });
+  };
+
+  const confirmEraseRoad = (roadId: string): void => {
+    const road = roads.get(roadId);
+    if (!road) {
+      return;
+    }
+    requestDeleteWithConfirmation({
+      title: `Erase road "${road.label}"?`,
+      message: `Remove the road "${road.label}" from the parchment?`,
+      confirmLabel: "Erase",
+      onConfirm: () => {
+        const live = roads.get(roadId);
+        if (!live) return;
+        const label = live.label;
+        removeRoad(roadId);
+        showStatusMessage(`Erased road "${label}".`, "info", 2200);
+      },
+    });
+  };
+
+  const collectTownContents = (town: Readonly<TownRecord>) => {
+    const bounds = getTownBounds(town);
+    const itemsInside: ParchmentItemState[] = [];
+    let structureCount = 0;
+    let npcCount = 0;
+    for (const item of items.values()) {
+      if (isPointInsideRect(item.centerX, item.centerY, bounds)) {
+        itemsInside.push(item);
+        if (item.role === "npc") {
+          npcCount += 1;
+        } else {
+          structureCount += 1;
+        }
+      }
+    }
+    const roadsInside: ParchmentRoad[] = [];
+    for (const road of roads.values()) {
+      if (road.points.some((pt) => isPointInsideRect(pt.x, pt.y, bounds))) {
+        roadsInside.push(road);
+      }
+    }
+    return { itemsInside, structureCount, npcCount, roadsInside };
+  };
+
+  const executeDeleteTown = (townId: string): boolean => {
+    const town = realmState.towns.find((t) => t.id === townId);
+    if (!town) {
+      return false;
+    }
+    const contents = collectTownContents(town);
+    for (const item of contents.itemsInside) {
+      removeItem(item.id);
+    }
+    for (const road of contents.roadsInside) {
+      if (selectedRoadId === road.id) {
+        selectedRoadId = null;
+        roadSelectionDock.hidden = true;
+      }
+      roads.delete(road.id);
+    }
+
+    const res = deleteTownFromState(realmState, town.id);
+    if (!res.ok) {
+      return false;
+    }
+
+    if (selectedTownId === town.id) {
+      selectedTownId = null;
+    }
+    townRenameUi.form.hidden = true;
+    dismissPendingTownFound();
+
+    renderTownsLayer();
+    renderContinentsLayer();
+    renderRoadsLayer();
+    invalidateLandmarksCache();
+    retargetAllNpcRuntimes();
+    syncMainCastlePassiveTimer();
+    syncNpcHungerStates();
+    syncPenModeUi();
+    syncScaleUi();
+    syncFoundingBanner();
+    syncHousingCounterHud();
+    updateSelectionOverlay();
+    updateRealmSelectionOverlays();
+    const { width: stageW, height: stageH } = getStageSize();
+    applyCameraAndOverlays(stageW, stageH);
+    emitProgressionChange();
+    emitChange();
+
+    const erasedParts: string[] = [];
+    if (contents.structureCount > 0) {
+      erasedParts.push(
+        `${contents.structureCount} ${contents.structureCount === 1 ? "structure" : "structures"}`,
+      );
+    }
+    if (contents.npcCount > 0) {
+      erasedParts.push(`${contents.npcCount} ${contents.npcCount === 1 ? "NPC" : "NPCs"}`);
+    }
+    if (contents.roadsInside.length > 0) {
+      erasedParts.push(
+        `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
+      );
+    }
+    const promotedNote = res.promotedCapitalTown
+      ? ` ${res.promotedCapitalTown.name} is now your Capital.`
+      : "";
+    showStatusMessage(
+      erasedParts.length > 0
+        ? `Deleted town "${town.name}" along with ${erasedParts.join(", ")}.${promotedNote}`
+        : `Deleted town "${town.name}".${promotedNote}`,
+      "warning",
+      4600,
+    );
+    return true;
+  };
+
+  const confirmEraseTown = (town: Readonly<TownRecord>): void => {
+    const contents = collectTownContents(town);
+    const parts: string[] = [];
+    if (contents.structureCount > 0) {
+      parts.push(
+        `${contents.structureCount} ${contents.structureCount === 1 ? "structure" : "structures"}`,
+      );
+    }
+    if (contents.npcCount > 0) {
+      parts.push(`${contents.npcCount} ${contents.npcCount === 1 ? "NPC" : "NPCs"}`);
+    }
+    if (contents.roadsInside.length > 0) {
+      parts.push(
+        `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
+      );
+    }
+    const capitalNote = town.isCapital ? " This is your Capital town!" : "";
+    requestDeleteWithConfirmation({
+      title: `Delete Town "${town.name}"?`,
+      message:
+        parts.length > 0
+          ? `Warning: Deleting "${town.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalNote} This cannot be undone.`
+          : `Warning: Deleting "${town.name}" will permanently erase this town and everything inside it.${capitalNote} This cannot be undone.`,
+      confirmLabel: "Delete Everything",
+      destructive: true,
+      onConfirm: () => {
+        executeDeleteTown(town.id);
+      },
+    });
   };
 
   const collectContinentContents = (continent: Readonly<ContinentRecord>) => {
@@ -7055,7 +7403,7 @@ export function createParchmentLayer({
     };
   };
 
-  const openContinentDeleteWarning = (continent: Readonly<ContinentRecord>): void => {
+  const confirmEraseContinent = (continent: Readonly<ContinentRecord>): void => {
     continentRenameUi.form.hidden = true;
     const contents = collectContinentContents(continent);
     const parts: string[] = [];
@@ -7080,12 +7428,18 @@ export function createParchmentLayer({
     const capitalNote = contents.capitalTown
       ? ` This includes your Capital (${contents.capitalTown.name})!`
       : "";
-    continentDeleteWarnText.textContent =
-      parts.length > 0
-        ? `Warning: Deleting "${continent.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalNote} This cannot be undone.`
-        : `Warning: Deleting "${continent.name}" will permanently erase this continent and everything inside it. This cannot be undone.`;
-    continentDeleteConfirmBox.hidden = false;
-    updateRealmSelectionOverlays();
+    requestDeleteWithConfirmation({
+      title: `Delete Continent "${continent.name}"?`,
+      message:
+        parts.length > 0
+          ? `Warning: Deleting "${continent.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalNote} This cannot be undone.`
+          : `Warning: Deleting "${continent.name}" will permanently erase this continent and everything inside it. This cannot be undone.`,
+      confirmLabel: "Delete Everything",
+      destructive: true,
+      onConfirm: () => {
+        executeDeleteContinent(continent.id);
+      },
+    });
   };
 
   const executeDeleteContinent = (continentId: string): boolean => {
@@ -7115,7 +7469,6 @@ export function createParchmentLayer({
     if (selectedTownId && res.deletedTowns.some((t) => t.id === selectedTownId)) {
       selectedTownId = null;
     }
-    continentDeleteConfirmBox.hidden = true;
     continentRenameUi.form.hidden = true;
     dismissPendingTownFound();
     dismissPendingContinent();
@@ -7130,6 +7483,7 @@ export function createParchmentLayer({
     syncPenModeUi();
     syncScaleUi();
     syncFoundingBanner();
+    syncHousingCounterHud();
     updateSelectionOverlay();
     updateRealmSelectionOverlays();
     const { width: stageW, height: stageH } = getStageSize();
@@ -7370,7 +7724,14 @@ export function createParchmentLayer({
     }
     renderTownsLayer();
     updateRealmSelectionOverlays();
+    syncHousingCounterHud();
     showStatusMessage(`Renamed town to "${nextName}".`, "info", 2400);
+  });
+  townDockDeleteBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const town = realmState.towns.find((t) => t.id === selectedTownId);
+    if (!town) return;
+    confirmEraseTown(town);
   });
   townDockCloseBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -7387,7 +7748,6 @@ export function createParchmentLayer({
     ev.stopPropagation();
     const continent = realmState.continents.find((c) => c.id === selectedContinentId);
     if (!continent) return;
-    continentDeleteConfirmBox.hidden = true;
     const opening = continentRenameUi.form.hidden;
     continentRenameUi.form.hidden = !opening;
     if (opening) {
@@ -7400,20 +7760,7 @@ export function createParchmentLayer({
     ev.stopPropagation();
     const continent = realmState.continents.find((c) => c.id === selectedContinentId);
     if (!continent) return;
-    if (continentDeleteConfirmBox.hidden) {
-      openContinentDeleteWarning(continent);
-    } else {
-      continentDeleteConfirmBox.hidden = true;
-    }
-  });
-  continentDeleteCancelBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    continentDeleteConfirmBox.hidden = true;
-  });
-  continentDeleteConfirmBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    if (!selectedContinentId) return;
-    executeDeleteContinent(selectedContinentId);
+    confirmEraseContinent(continent);
   });
   continentRenameUi.cancelBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -7822,13 +8169,13 @@ export function createParchmentLayer({
     }
     globalPlayBtn.setAttribute(
       "aria-label",
-      isPlaying ? "Pause NPC loops" : "Play NPC loops",
+      isPlaying ? "Pause NPC loops (Space)" : "Play NPC loops (Space)",
     );
     setInkTooltip(
       globalPlayBtn,
       isPlaying
-        ? "Pause all NPC behavior loops"
-        : "Play all NPC behavior loops",
+        ? "Pause all NPC behavior loops (Space)"
+        : "Play all NPC behavior loops (Space)",
       "top",
     );
   };
@@ -8968,9 +9315,7 @@ export function createParchmentLayer({
   roadDeleteBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (selectedRoadId) {
-      const label = roads.get(selectedRoadId)?.label ?? "road";
-      removeRoad(selectedRoadId);
-      showStatusMessage(`Deleted road "${label}".`, "info", 2200);
+      confirmEraseRoad(selectedRoadId);
     }
   });
 
@@ -9498,6 +9843,9 @@ export function createParchmentLayer({
       updateRealmSelectionOverlays();
     }
 
+    // Live per-town Housing HUD update (switches per viewed town at Town zoom; hides at Region/Continent zoom).
+    syncHousingCounterHud();
+
     // Compute visible world-pixel AABB with generous 180px screen-space margin for zero-pop culling.
     const invZoom = 1 / Math.max(0.05, zoom);
     const marginWorld = 180 * invZoom;
@@ -9868,15 +10216,17 @@ export function createParchmentLayer({
     }
 
     if (preview.kind === "npc") {
-      const counts = getSettlementCounts();
+      const townHousing = getHousingForPoint(preview.centerX, preview.centerY);
       const housingCheck = checkHousingCapacity(
         progression,
-        counts.housingUsed ?? counts.npcs,
-        counts.housingCapacity ?? 0,
+        townHousing.housingUsed,
+        townHousing.housingCapacity,
         preview.housingCost,
       );
       if (!housingCheck.allowed) {
-        housingBlockedReason = housingCheck.message;
+        housingBlockedReason = townHousing.town
+          ? `${townHousing.town.name}: ${housingCheck.message}`
+          : housingCheck.message;
       }
       previewCostRow.appendChild(
         createResourceChip(
@@ -10360,16 +10710,25 @@ export function createParchmentLayer({
     const counts = getSettlementCounts();
 
     if (preview.kind === "npc") {
+      const townHousing = getHousingForPoint(preview.centerX, preview.centerY);
       const capCheck = checkPlacementCapacity(
         progression,
         "npc",
-        counts,
+        {
+          ...counts,
+          housingUsed: townHousing.housingUsed,
+          housingCapacity: townHousing.housingCapacity,
+        },
         preview.housingCost,
         computeRealmCapacityBonus(realmState),
       );
       if (!capCheck.allowed) {
         updatePreviewConfirmCard();
-        showStatusMessage(capCheck.message, "warning", 5200);
+        showStatusMessage(
+          townHousing.town ? `${townHousing.town.name}: ${capCheck.message}` : capCheck.message,
+          "warning",
+          5200,
+        );
         return;
       }
     } else {
@@ -10694,15 +11053,20 @@ export function createParchmentLayer({
     promptInput.value = draft.text;
     clearPromptInlineError();
     if (draft.kind === "npc") {
-      const counts = getSettlementCounts();
+      const { width: sw, height: sh } = getStageSize();
+      const rx = (rect.left + rect.width * 0.5) / Math.max(1, sw);
+      const ry = (rect.top + rect.height * 0.5) / Math.max(1, sh);
+      const townHousing = getHousingForPoint(rx, ry);
       const housingCheck = checkHousingCapacity(
         progression,
-        counts.housingUsed ?? counts.npcs,
-        counts.housingCapacity ?? 0,
+        townHousing.housingUsed,
+        townHousing.housingCapacity,
         1,
       );
       if (!housingCheck.allowed) {
-        promptErrorEl.textContent = housingCheck.message;
+        promptErrorEl.textContent = townHousing.town
+          ? `${townHousing.town.name}: ${housingCheck.message}`
+          : housingCheck.message;
         promptErrorEl.hidden = false;
       }
     }
@@ -11529,8 +11893,8 @@ export function createParchmentLayer({
     });
 
     actionDock.hidden = false;
-    // Only show 4-corner adjust handles when user explicitly toggles Adjust mode.
-    setHandlesVisible(adjustingItemId === selected.id);
+    // Show 4-corner resize handles for structures when Adjust Placement is active; NPCs allow moving placement only.
+    setHandlesVisible(adjustingItemId === selected.id && !isNpc);
     adjustBtn.dataset["active"] = adjustingItemId === selected.id ? "true" : "false";
 
     // Subtle hand-inked caption above the circular buttons (with F13 ink badges)
@@ -11619,13 +11983,15 @@ export function createParchmentLayer({
       "top",
     );
 
-    adjustBtn.hidden = isNpc || isQuestGatedAction;
+    adjustBtn.hidden = isQuestGatedAction;
     adjustBtn.disabled = isBusy;
     setInkTooltip(
       adjustBtn,
       adjustingItemId === selected.id
-        ? "Done adjusting size"
-        : "Adjust placement size",
+        ? "Done adjusting placement"
+        : isNpc
+          ? "Adjust placement — drag to move this NPC"
+          : "Adjust placement — drag to move or resize",
       "top",
     );
 
@@ -11812,6 +12178,10 @@ export function createParchmentLayer({
     const nextSelected = item.id === selectedId ? "true" : "false";
     if (item.element.dataset["selected"] !== nextSelected) {
       item.element.dataset["selected"] = nextSelected;
+    }
+    const nextAdjusting = item.id === adjustingItemId ? "true" : "false";
+    if (item.element.dataset["adjusting"] !== nextAdjusting) {
+      item.element.dataset["adjusting"] = nextAdjusting;
     }
     if (item.element.dataset["role"] !== item.role) {
       item.element.dataset["role"] = item.role;
@@ -12137,6 +12507,8 @@ export function createParchmentLayer({
     realmState = createInitialRealmState();
     selectedTownId = null;
     selectedContinentId = null;
+    closeDeleteConfirm();
+    deleteConfirmSkipUntilMs = 0;
     dismissPendingTownFound();
     dismissPendingContinent();
     activeScale = "town";
@@ -12955,15 +13327,20 @@ export function createParchmentLayer({
     clearPromptInlineError();
 
     if (kind === "npc") {
-      const counts = getSettlementCounts();
+      const { width: sw, height: sh } = getStageSize();
+      const rx = (rect.left + rect.width * 0.5) / Math.max(1, sw);
+      const ry = (rect.top + rect.height * 0.5) / Math.max(1, sh);
+      const townHousing = getHousingForPoint(rx, ry);
       const housingCheck = checkHousingCapacity(
         progression,
-        counts.housingUsed ?? counts.npcs,
-        counts.housingCapacity ?? 0,
+        townHousing.housingUsed,
+        townHousing.housingCapacity,
         1,
       );
       if (!housingCheck.allowed) {
-        promptErrorEl.textContent = housingCheck.message;
+        promptErrorEl.textContent = townHousing.town
+          ? `${townHousing.town.name}: ${housingCheck.message}`
+          : housingCheck.message;
         promptErrorEl.hidden = false;
       }
     }
@@ -13531,15 +13908,25 @@ export function createParchmentLayer({
           ? enforceRulerNpcSpec(rawDraft, mainBuildingName)
           : rawDraft;
 
-        const latestCounts = getSettlementCounts();
+        const npcCenterX =
+          gen.normRect.leftRatio + gen.normRect.widthRatio * 0.5;
+        const npcCenterY =
+          gen.normRect.topRatio + gen.normRect.heightRatio * 0.5;
+        const townHousing = getHousingForPoint(npcCenterX, npcCenterY);
         const housingRecheck = checkHousingCapacity(
           progression,
-          latestCounts.housingUsed ?? latestCounts.npcs,
-          latestCounts.housingCapacity ?? 0,
+          townHousing.housingUsed,
+          townHousing.housingCapacity,
           draft.housingCost,
         );
         if (!housingRecheck.allowed) {
-          restoreDraftAfterGenerationError(gen, "Housing full", housingRecheck.message);
+          restoreDraftAfterGenerationError(
+            gen,
+            "Housing full",
+            townHousing.town
+              ? `${townHousing.town.name}: ${housingRecheck.message}`
+              : housingRecheck.message,
+          );
           return;
         }
 
@@ -14065,9 +14452,7 @@ export function createParchmentLayer({
       }
 
       if (activeTool === "erase") {
-        const label = item.label;
-        removeItem(itemId);
-        showStatusMessage(`Erased "${label}".`, "info", 2200);
+        confirmEraseItem(itemId);
         return;
       }
 
@@ -14102,6 +14487,11 @@ export function createParchmentLayer({
       }
 
       selectItem(itemId);
+
+      // Default selection only inspects — moving placement requires toggling "Adjust placement" first!
+      if (adjustingItemId !== itemId) {
+        return;
+      }
 
       const ownerTown = getOwningTownForItem(item, item.centerX, item.centerY);
       dragState = {
@@ -14361,16 +14751,14 @@ export function createParchmentLayer({
       return;
     }
     adjustingItemId = adjustingItemId === selectedId ? null : selectedId;
+    layout();
     updateSelectionOverlay();
   });
 
   removeBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (selectedId) {
-      const target = items.get(selectedId);
-      const label = target?.label ?? "object";
-      removeItem(selectedId);
-      showStatusMessage(`Erased "${label}".`, "info", 2200);
+      confirmEraseItem(selectedId);
     }
   });
 
@@ -14453,6 +14841,7 @@ export function createParchmentLayer({
         ownerTown.name = nextTownName;
         renderTownsLayer();
         updateRealmSelectionOverlays();
+        syncHousingCounterHud();
         messages.push(`Town renamed to "${nextTownName}"`);
       }
       if (ownerTown.isCapital && !questTownNameDone) {
@@ -14715,16 +15104,26 @@ export function createParchmentLayer({
     }
   });
 
-  globalPlayBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
+  const toggleAllNpcLoops = (): void => {
+    let anyLooping = false;
     let anyPlaying = false;
     for (const item of items.values()) {
-      if (item.npcRuntime?.status === "playing") {
-        anyPlaying = true;
-        break;
+      if (item.npcRuntime) {
+        anyLooping = true;
+        if (item.npcRuntime.status === "playing") {
+          anyPlaying = true;
+        }
       }
     }
+    if (!anyLooping) {
+      return;
+    }
     setAllLoopsPlaying(!anyPlaying);
+  };
+
+  globalPlayBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleAllNpcLoops();
   });
 
   const isRectInsideActiveBoundary = (
@@ -14785,7 +15184,7 @@ export function createParchmentLayer({
       const clickZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
       // At World-Map ("world") zoom where continents are clickable:
       // Clicking ANYWHERE inside a charted continent (even over a town inside it!) opens the Continent UI!
-      // In Erase mode, clicking a continent opens the Continent delete warning confirmation instead of silently deleting.
+      // In Erase mode, clicking a continent opens the delete confirmation dialog.
       if (
         (activeTool === "select" || activeTool === "erase") &&
         !isCameraTutorialActive() &&
@@ -14798,18 +15197,19 @@ export function createParchmentLayer({
           realmState.continents,
         );
         if (hitContinent) {
-          selectContinent(hitContinent.id);
           if (activeTool === "erase") {
-            openContinentDeleteWarning(hitContinent);
+            confirmEraseContinent(hitContinent);
+          } else {
+            selectContinent(hitContinent.id);
           }
           return;
         }
       }
       // At Regional ("overview") zoom (or World zoom before any continent covers a town),
-      // clicking inside a town selects the whole town.
+      // clicking inside a town selects the whole town (or triggers town deletion in Erase mode!).
       // At Town ("detail") zoom, clicking empty space inside or outside a town acts purely as empty space.
       if (
-        activeTool === "select" &&
+        (activeTool === "select" || activeTool === "erase") &&
         !isCameraTutorialActive() &&
         (clickZoomTier === "overview" || clickZoomTier === "world")
       ) {
@@ -14823,7 +15223,11 @@ export function createParchmentLayer({
             : undefined) ??
           findTownContainingPoint(startWorld.x, startWorld.y, realmState.towns);
         if (hitTown) {
-          selectTown(hitTown.id);
+          if (activeTool === "erase") {
+            confirmEraseTown(hitTown);
+          } else {
+            selectTown(hitTown.id);
+          }
           return;
         }
       }
@@ -15486,9 +15890,9 @@ export function createParchmentLayer({
         townRenameUi.form.hidden = true;
         return;
       }
-      if (!continentDeleteConfirmBox.hidden) {
+      if (!deleteConfirmOverlay.hidden) {
         event.preventDefault();
-        continentDeleteConfirmBox.hidden = true;
+        closeDeleteConfirm();
         return;
       }
       if (!continentRenameUi.form.hidden) {
@@ -15562,6 +15966,7 @@ export function createParchmentLayer({
       if (adjustingItemId) {
         event.preventDefault();
         adjustingItemId = null;
+        layout();
         updateSelectionOverlay();
         return;
       }
@@ -15607,6 +16012,15 @@ export function createParchmentLayer({
     if (isCameraTutorialActive()) {
       return;
     }
+    if (event.code === "Space" || event.key === " ") {
+      if (!deleteConfirmOverlay.hidden || isCameraTutorialActive() || globalLoopGroup.hidden) {
+        return;
+      }
+      event.preventDefault();
+      toggleAllNpcLoops();
+      return;
+    }
+
     if (lowerKey === "1" || lowerKey === "v") {
       if (questStage === "need_main_building") return;
       event.preventDefault();
@@ -15633,6 +16047,22 @@ export function createParchmentLayer({
     }
 
     if (!selectedId) {
+      if (selectedTownId && (event.key === "Delete" || event.key === "Backspace")) {
+        const selTown = realmState.towns.find((t) => t.id === selectedTownId);
+        if (selTown) {
+          event.preventDefault();
+          confirmEraseTown(selTown);
+        }
+        return;
+      }
+      if (selectedContinentId && (event.key === "Delete" || event.key === "Backspace")) {
+        const selCont = realmState.continents.find((c) => c.id === selectedContinentId);
+        if (selCont) {
+          event.preventDefault();
+          confirmEraseContinent(selCont);
+        }
+        return;
+      }
       if (selectedRoadId) {
         const selRoad = roads.get(selectedRoadId);
         if (!selRoad) {
@@ -15640,9 +16070,7 @@ export function createParchmentLayer({
         }
         if (event.key === "Delete" || event.key === "Backspace") {
           event.preventDefault();
-          const label = selRoad.label;
-          removeRoad(selRoad.id);
-          showStatusMessage(`Deleted road "${label}".`, "info", 2200);
+          confirmEraseRoad(selRoad.id);
           return;
         }
         const nudgeRoad = event.shiftKey ? 0.03 : 0.01;
@@ -15671,7 +16099,12 @@ export function createParchmentLayer({
 
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
-      removeItem(item.id);
+      confirmEraseItem(item.id);
+      return;
+    }
+
+    // Only allow placement/scale adjustments via keyboard when "Adjust placement" is active!
+    if (adjustingItemId !== item.id) {
       return;
     }
 

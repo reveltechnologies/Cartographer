@@ -392,6 +392,68 @@ export function findTownContainingPoint(
   return undefined;
 }
 
+/**
+ * Resolves which town's housing should be displayed in the player HUD based on
+ * camera zoom and position:
+ * - At Regional (`overview`) or World/Continent (`world`) zoom: returns `undefined` (hide Housing completely).
+ * - At Town (`detail`) zoom: returns the specific town the camera is viewing (or `undefined` when over open wilderness).
+ */
+export function getActiveFocusedTownForCamera(
+  cameraCenterX: number,
+  cameraCenterY: number,
+  zoom: number,
+  state: Readonly<RealmProgressionState>,
+): TownRecord | undefined {
+  if (getMapZoomTier(zoom, state.worldStage) !== "detail") {
+    return undefined;
+  }
+  const direct = findTownContainingPoint(cameraCenterX, cameraCenterY, state.towns);
+  if (direct) {
+    return direct;
+  }
+  if (!isWildernessUnlocked(state.worldStage) && state.towns.length === 1) {
+    return state.towns[0];
+  }
+  return undefined;
+}
+
+export interface TownHousingStats {
+  structures: number;
+  npcs: number;
+  housingUsed: number;
+  housingCapacity: number;
+}
+
+export function computeTownHousingStats(
+  town: Readonly<TownRecord>,
+  items: ReadonlyArray<{
+    role: string;
+    centerX: number;
+    centerY: number;
+    housingSlots: number;
+    housingCost: number;
+  }>,
+): TownHousingStats {
+  const b = getTownBounds(town);
+  let structures = 0;
+  let npcs = 0;
+  let housingUsed = 0;
+  let housingCapacity = 0;
+  for (const item of items) {
+    if (!isPointInsideRect(item.centerX, item.centerY, b)) {
+      continue;
+    }
+    if (item.role === "structure") {
+      structures += 1;
+      housingCapacity += Math.max(0, item.housingSlots);
+    } else if (item.role === "npc") {
+      npcs += 1;
+      housingUsed += Math.max(1, item.housingCost);
+    }
+  }
+  return { structures, npcs, housingUsed, housingCapacity };
+}
+
 export function isPointInWilderness(
   x: number,
   y: number,
@@ -713,6 +775,57 @@ export function getNextTownSizeUpgrade(
  * Returns `null` once the world reaches `"wooden_table"` (max-size cap) so all world upgrade
  * buttons are cleanly removed while town/continent creation continues.
  */
+/** Duration (ms) for optional "don't ask again for 5 minutes" delete/erase confirmation skip. */
+export const DELETE_CONFIRM_SUPPRESS_DURATION_MS = 5 * 60 * 1000;
+
+export interface DeleteTownResult {
+  ok: boolean;
+  town?: TownRecord;
+  townBounds?: WorldRect;
+  deletedCapital: boolean;
+  promotedCapitalTown?: TownRecord;
+}
+
+export function deleteTownFromState(
+  state: RealmProgressionState,
+  townId: string,
+): DeleteTownResult {
+  const idx = state.towns.findIndex((t) => t.id === townId);
+  if (idx < 0) {
+    return {
+      ok: false,
+      deletedCapital: false,
+    };
+  }
+  const town = state.towns[idx]!;
+  const townBounds = getTownBounds(town);
+  state.towns.splice(idx, 1);
+
+  const deletedCapital = town.isCapital;
+  const inheritedCapitalTier = town.capitalTier;
+  let promotedCapitalTown: TownRecord | undefined;
+  if (
+    deletedCapital &&
+    state.towns.length > 0 &&
+    !state.towns.some((t) => t.isCapital)
+  ) {
+    promotedCapitalTown = state.towns[0]!;
+    promotedCapitalTown.isCapital = true;
+    promotedCapitalTown.capitalTier = Math.max(
+      promotedCapitalTown.capitalTier,
+      inheritedCapitalTier,
+    ) as CapitalUpgradeTier;
+  }
+
+  return {
+    ok: true,
+    town,
+    townBounds,
+    deletedCapital,
+    ...(promotedCapitalTown ? { promotedCapitalTown } : {}),
+  };
+}
+
 export interface DeleteContinentResult {
   ok: boolean;
   continent?: ContinentRecord;
