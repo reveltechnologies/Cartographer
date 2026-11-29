@@ -118,6 +118,48 @@ export const QUEST_RULER_REWARD: Readonly<ResourceBundle> = {
 /** Interval (ms) between passive core-resource tribute ticks from the Main Castle. */
 export const MAIN_CASTLE_PASSIVE_INTERVAL_MS = 6000;
 
+/** Quick Demo (~2-minute playthrough) tuning: lower costs, faster passive tribute & boosted yields. */
+export const QUICK_DEMO_STARTING_RESOURCES: Readonly<ResourceBundle> = {
+  ink: 25,
+  coins: 35,
+  supplies: 15,
+};
+
+export const QUICK_DEMO_NPC_SPAWN_COST: Readonly<ResourceBundle> = {
+  ink: 3,
+  coins: 5,
+  supplies: 0,
+};
+
+export const QUICK_DEMO_REDRAW_COST: Readonly<ResourceBundle> = {
+  ink: 2,
+  coins: 0,
+  supplies: 0,
+};
+
+export const QUICK_DEMO_PASSIVE_INTERVAL_MS = 3500;
+
+export function scaleCostForQuickDemo(
+  cost: Readonly<ResourceBundle>,
+): ResourceBundle {
+  return {
+    ink: cost.ink > 0 ? Math.max(2, Math.round(cost.ink * 0.4)) : 0,
+    coins: cost.coins > 0 ? Math.max(2, Math.round(cost.coins * 0.4)) : 0,
+    supplies: cost.supplies > 0 ? Math.max(1, Math.round(cost.supplies * 0.4)) : 0,
+  };
+}
+
+export function scaleYieldForQuickDemo(
+  reward: Readonly<ResourceBundle>,
+  multiplier = 2,
+): ResourceBundle {
+  return {
+    ink: Math.round(reward.ink * multiplier),
+    coins: Math.round(reward.coins * multiplier),
+    supplies: Math.round(reward.supplies * multiplier),
+  };
+}
+
 /**
  * Computes the passive core-resource yield generated over time by the Main Castle
  * so the player never gets permanently stuck at zero resources.
@@ -329,7 +371,7 @@ export function spendResources(
     const deficit = formatMissingResources(state.resources, cost);
     return {
       ok: false,
-      message: `Not enough resources (need ${deficit} more). Let NPCs complete loop steps or enable Dev Sandbox in API Test.`,
+      message: `Not enough resources (need ${deficit} more). Let NPCs complete loop steps to gather more.`,
     };
   }
   state.resources.ink -= cost.ink;

@@ -129,10 +129,16 @@ import {
   QUEST_PAN_REWARD,
   QUEST_RULER_REWARD,
   QUEST_ZOOM_REWARD,
+  QUICK_DEMO_NPC_SPAWN_COST,
+  QUICK_DEMO_PASSIVE_INTERVAL_MS,
+  QUICK_DEMO_REDRAW_COST,
+  QUICK_DEMO_STARTING_RESOURCES,
   REDRAW_COST,
   refundResources,
   resolveNpcStepEconomy,
   SCALE_RULES,
+  scaleCostForQuickDemo,
+  scaleYieldForQuickDemo,
   spendResources,
   unlockMapScale,
   type FoundingStage,
@@ -199,6 +205,7 @@ import {
   computeTownHousingStats,
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
+  createSandboxRealmState,
   DELETE_CONFIRM_SUPPRESS_DURATION_MS,
   deleteContinentFromState,
   deleteTownFromState,
@@ -207,6 +214,8 @@ import {
   findContinentAtPoint,
   findTownContainingPoint,
   FOUND_TOWN_COST,
+  QUICK_DEMO_CHART_CONTINENT_COST,
+  QUICK_DEMO_FOUND_TOWN_COST,
   getActiveFocusedTownForCamera,
   getCapitalTown,
   getEffectivePaintScale,
@@ -592,6 +601,7 @@ export interface ParchmentLayerOptions {
   scriptNpcVoices?: ParchmentVoiceScripter;
   getGradiumVoices?: ParchmentVoicesFetcher;
   initialScale?: MapScale;
+  gameMode?: "campaign" | "sandbox" | "quick-demo";
   onChange?: ParchmentChangeListener;
 }
 
@@ -1177,8 +1187,28 @@ export function createParchmentLayer({
   scriptNpcVoices,
   getGradiumVoices,
   initialScale = "town",
+  gameMode = "campaign",
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
+  const isSandboxModeStart = gameMode === "sandbox";
+  const isQuickDemo = gameMode === "quick-demo";
+  stage.dataset["gameMode"] = gameMode;
+
+  const effectiveNpcSpawnCost: Readonly<ResourceBundle> = isQuickDemo
+    ? QUICK_DEMO_NPC_SPAWN_COST
+    : NPC_SPAWN_COST;
+  const effectiveRedrawCost: Readonly<ResourceBundle> = isQuickDemo
+    ? QUICK_DEMO_REDRAW_COST
+    : REDRAW_COST;
+  const effectiveFoundTownCost: Readonly<ResourceBundle> = isQuickDemo
+    ? QUICK_DEMO_FOUND_TOWN_COST
+    : FOUND_TOWN_COST;
+  const effectiveChartContinentCost: Readonly<ResourceBundle> = isQuickDemo
+    ? QUICK_DEMO_CHART_CONTINENT_COST
+    : CHART_CONTINENT_COST;
+  const effectivePassiveIntervalMs = isQuickDemo
+    ? QUICK_DEMO_PASSIVE_INTERVAL_MS
+    : MAIN_CASTLE_PASSIVE_INTERVAL_MS;
   // Sibling layer right above #parchment-canvas without z-index/isolation so
   // mix-blend-mode: multiply blends directly onto the weathered parchment canvas.
   const artLayer = document.createElement("div");
@@ -3165,6 +3195,20 @@ export function createParchmentLayer({
   };
   appendQuestRewardChips(questWoodenTableRow.body, QUEST_EMPIRE_REWARD);
 
+  // Quick Demo streamlined wilderness milestone row
+  const questDemoWildernessRow = makeQuestItemRow(
+    "demo-wilderness",
+    "Expand to 5× Wilderness",
+    "Select your Main Castle and click Upgrade",
+    "pen-town",
+  );
+  const QUEST_DEMO_WILDERNESS_REWARD: Readonly<ResourceBundle> = {
+    ink: 25,
+    coins: 35,
+    supplies: 15,
+  };
+  appendQuestRewardChips(questDemoWildernessRow.body, QUEST_DEMO_WILDERNESS_REWARD);
+
   questItemsList.append(
     questPanRow.item,
     questZoomRow.item,
@@ -3174,6 +3218,7 @@ export function createParchmentLayer({
     questInspectRow.item,
     questPenModesRow.item,
     questCraftRow.item,
+    questDemoWildernessRow.item,
     questWildNatureRow.item,
     questWildRoadRow.item,
     questWildTownRow.item,
@@ -3251,14 +3296,20 @@ export function createParchmentLayer({
     }
   };
 
-  // Start with zero resources — the opening quests grant the full starting treasury step-by-step.
+  // Start with zero resources in Campaign (opening quests grant starting treasury),
+  // boosted starter resources in Quick Demo, or full unlimited Sandbox mode.
   const progression: ProgressionState = createInitialProgressionState({
-    resources: { ink: 0, coins: 0, supplies: 0 },
-    unlockedScales: [initialScale],
+    resources: isQuickDemo
+      ? { ...QUICK_DEMO_STARTING_RESOURCES }
+      : { ink: 0, coins: 0, supplies: 0 },
+    unlockedScales: isSandboxModeStart
+      ? ["town", "city", "district", "region", "continent"]
+      : [initialScale],
+    sandboxMode: isSandboxModeStart,
   });
   const roads = new Map<string, ParchmentRoad>();
   let nextRoadIdCounter = 1;
-  let activeScale: MapScale = initialScale;
+  let activeScale: MapScale = isSandboxModeStart ? "continent" : initialScale;
   let activeTool: ParchmentToolMode = "draw";
   let activePenMode: InkPenMode = "structure";
   let penSubmenuOpen = false;
@@ -3281,32 +3332,38 @@ export function createParchmentLayer({
     | "wilderness"
     | "empire"
     | "hidden";
-  let displayedQuestChapter: QuestChapterId = "camera";
+  let displayedQuestChapter: QuestChapterId = isSandboxModeStart
+    ? "hidden"
+    : isQuickDemo
+      ? "founding"
+      : "camera";
   let pendingQuestChapter: QuestChapterId | null = null;
-  let questPanDone = false;
-  let questPanRewardClaimed = false;
-  let questZoomDone = false;
-  let questZoomRewardClaimed = false;
-  let questCastleRewardClaimed = false;
-  let questTownNameDone = false;
-  let questTownNameRewardClaimed = false;
-  let quest2RewardClaimed = false;
+  let questPanDone = isSandboxModeStart || isQuickDemo;
+  let questPanRewardClaimed = isSandboxModeStart || isQuickDemo;
+  let questZoomDone = isSandboxModeStart || isQuickDemo;
+  let questZoomRewardClaimed = isSandboxModeStart || isQuickDemo;
+  let questCastleRewardClaimed = isSandboxModeStart;
+  let questTownNameDone = isSandboxModeStart || isQuickDemo;
+  let questTownNameRewardClaimed = isSandboxModeStart || isQuickDemo;
+  let quest2RewardClaimed = isSandboxModeStart;
   let activeRedrawItemId: string | undefined;
-  let questInspectDone = false;
-  let questPenModesDone = false;
-  let questCraftDone = false;
-  let quest3RewardClaimed = false;
-  let questWildNatureDone = false;
-  let questWildRoadDone = false;
-  let questWildTownDone = false;
-  let questWildRewardClaimed = false;
-  let questContinentDone = false;
-  let questTableDone = false;
-  let questEmpireRewardClaimed = false;
-  let lastQuestStage: FoundingStage = "need_main_building";
+  let questInspectDone = isSandboxModeStart || isQuickDemo;
+  let questPenModesDone = isSandboxModeStart || isQuickDemo;
+  let questCraftDone = isSandboxModeStart;
+  let quest3RewardClaimed = isSandboxModeStart;
+  let questWildNatureDone = isSandboxModeStart;
+  let questWildRoadDone = isSandboxModeStart;
+  let questWildTownDone = isSandboxModeStart;
+  let questWildRewardClaimed = isSandboxModeStart;
+  let questContinentDone = isSandboxModeStart;
+  let questTableDone = isSandboxModeStart;
+  let questEmpireRewardClaimed = isSandboxModeStart;
+  let lastQuestStage: FoundingStage = isSandboxModeStart ? "founded" : "need_main_building";
 
   // Multi-stage realm progression state (town size tiers -> 5x wilderness -> capital/continents -> folded -> wooden table).
-  let realmState: RealmProgressionState = createInitialRealmState();
+  let realmState: RealmProgressionState = isSandboxModeStart
+    ? createSandboxRealmState()
+    : createInitialRealmState();
   let selectedTownId: string | null = null;
   let selectedContinentId: string | null = null;
   let adjustingTownId: string | null = null;
@@ -3403,7 +3460,9 @@ export function createParchmentLayer({
   let roadSketchPad: RegionSketchPadController | undefined;
 
   // World camera & active scale boundary state (strictly clamped inside the current level boundary)
-  let targetBoundary: LevelBoundary = getLevelBoundary(initialScale);
+  let targetBoundary: LevelBoundary = isSandboxModeStart
+    ? getWorldStageBoundary(realmState.worldStage)
+    : getLevelBoundary(initialScale);
   let renderedBoundary: LevelBoundary = { ...targetBoundary };
   let boundaryAnim:
     | {
@@ -3413,7 +3472,10 @@ export function createParchmentLayer({
         durationMs: number;
       }
     | undefined;
-  let camera: MapCameraState = createInitialCameraState(initialScale);
+  // In Sandbox mode, start zoomed comfortably into the Capital town while allowing instant full zoom-out to the oak table.
+  let camera: MapCameraState = isSandboxModeStart
+    ? { centerX: 0.5, centerY: 0.5, zoom: 1.05 }
+    : createInitialCameraState(initialScale);
   let targetCamera: MapCameraState = { ...camera };
   let cameraRafId: number | undefined;
   let lastCameraTs: number | undefined;
@@ -4355,11 +4417,13 @@ export function createParchmentLayer({
       return;
     }
     const stats = getTownHousingCounts(focusedTown);
-    const housingText = `${stats.housingUsed}/${stats.housingCapacity}`;
+    const housingText = progression.sandboxMode
+      ? "∞"
+      : `${stats.housingUsed}/${stats.housingCapacity}`;
     const housingFull =
       !progression.sandboxMode &&
       (stats.housingCapacity === 0 || stats.housingUsed >= stats.housingCapacity);
-    const nextKey = `${focusedTown.id}|${focusedTown.name}|${housingText}|${housingFull ? 1 : 0}`;
+    const nextKey = `${focusedTown.id}|${focusedTown.name}|${housingText}|${housingFull ? 1 : 0}|${progression.sandboxMode ? 1 : 0}`;
     if (housingCounter.root.hidden) {
       housingCounter.root.hidden = false;
     }
@@ -4369,16 +4433,21 @@ export function createParchmentLayer({
     lastHudHousingKey = nextKey;
     housingCounter.valueEl.textContent = housingText;
     housingCounter.root.dataset["full"] = housingFull ? "true" : "false";
+    housingCounter.root.dataset["unlimited"] = progression.sandboxMode ? "true" : "false";
     housingCounter.root.dataset["townId"] = focusedTown.id;
     housingCounter.root.setAttribute(
       "aria-label",
-      `${focusedTown.name} Housing: ${housingText}`,
+      progression.sandboxMode
+        ? `${focusedTown.name} Housing: Unlimited`
+        : `${focusedTown.name} Housing: ${housingText}`,
     );
     setInkTooltip(
       housingCounter.root,
-      stats.housingCapacity === 0
-        ? `${focusedTown.name} Housing (0/0) — draw a cottage, home, or inn inside ${focusedTown.name} to grant housing slots for NPCs`
-        : `${focusedTown.name} Housing (${housingText} slots) — dwellings inside ${focusedTown.name} grant housing & rest; each NPC here needs a slot`,
+      progression.sandboxMode
+        ? `${focusedTown.name} Housing (∞) — Unlimited housing in Sandbox mode`
+        : stats.housingCapacity === 0
+          ? `${focusedTown.name} Housing (0/0) — draw a cottage, home, or inn inside ${focusedTown.name} to grant housing slots for NPCs`
+          : `${focusedTown.name} Housing (${housingText} slots) — dwellings inside ${focusedTown.name} grant housing & rest; each NPC here needs a slot`,
       "bottom",
     );
   };
@@ -4543,33 +4612,75 @@ export function createParchmentLayer({
 
   const emitProgressionChange = (): void => {
     const snapshot = getProgression();
-    inkCounter.valueEl.textContent = String(snapshot.resources.ink);
-    inkCounter.root.setAttribute("aria-label", `Ink: ${snapshot.resources.ink}`);
+    const unlimited = snapshot.sandboxMode;
+
+    inkCounter.valueEl.textContent = unlimited ? "∞" : String(snapshot.resources.ink);
+    inkCounter.root.dataset["unlimited"] = unlimited ? "true" : "false";
+    inkCounter.root.setAttribute(
+      "aria-label",
+      unlimited ? "Ink: Unlimited" : `Ink: ${snapshot.resources.ink}`,
+    );
     setInkTooltip(
       inkCounter.root,
-      `Ink (${snapshot.resources.ink}) — spent on drawing structures, maps, NPCs & redraws`,
+      unlimited
+        ? "Ink (∞) — Unlimited ink in Sandbox mode"
+        : `Ink (${snapshot.resources.ink}) — spent on drawing structures, maps, NPCs & redraws`,
       "bottom-left",
     );
 
-    coinsCounter.valueEl.textContent = String(snapshot.resources.coins);
-    coinsCounter.root.setAttribute("aria-label", `Coins: ${snapshot.resources.coins}`);
+    coinsCounter.valueEl.textContent = unlimited ? "∞" : String(snapshot.resources.coins);
+    coinsCounter.root.dataset["unlimited"] = unlimited ? "true" : "false";
+    coinsCounter.root.setAttribute(
+      "aria-label",
+      unlimited ? "Coins: Unlimited" : `Coins: ${snapshot.resources.coins}`,
+    );
     setInkTooltip(
       coinsCounter.root,
-      `Coins (${snapshot.resources.coins}) — earned from trade & conversions, spent on structures & redraw expansions`,
+      unlimited
+        ? "Coins (∞) — Unlimited coins in Sandbox mode"
+        : `Coins (${snapshot.resources.coins}) — earned from trade & conversions, spent on structures & redraw expansions`,
       "bottom",
     );
 
-    suppliesCounter.valueEl.textContent = String(snapshot.resources.supplies);
-    suppliesCounter.root.setAttribute("aria-label", `Food & Supplies: ${snapshot.resources.supplies}`);
+    suppliesCounter.valueEl.textContent = unlimited
+      ? "∞"
+      : String(snapshot.resources.supplies);
+    suppliesCounter.root.dataset["unlimited"] = unlimited ? "true" : "false";
+    suppliesCounter.root.setAttribute(
+      "aria-label",
+      unlimited
+        ? "Food & Supplies: Unlimited"
+        : `Food & Supplies: ${snapshot.resources.supplies}`,
+    );
     setInkTooltip(
       suppliesCounter.root,
-      `Food & Supplies (${snapshot.resources.supplies}) — feeds NPC upkeep each cycle, fuels tavern/workshop conversions & builds larger structures`,
+      unlimited
+        ? "Food & Supplies (∞) — Unlimited supplies in Sandbox mode"
+        : `Food & Supplies (${snapshot.resources.supplies}) — feeds NPC upkeep each cycle, fuels tavern/workshop conversions & builds larger structures`,
       "bottom",
     );
 
     syncHousingCounterHud();
 
-    ledgerSandboxEl.hidden = !snapshot.sandboxMode;
+    if (unlimited) {
+      ledgerSandboxEl.hidden = false;
+      ledgerSandboxEl.textContent = "Sandbox";
+      setInkTooltip(
+        ledgerSandboxEl,
+        "Sandbox Mode — unlimited resources, no quests, full map & all tools unlocked",
+        "bottom-left",
+      );
+    } else if (isQuickDemo) {
+      ledgerSandboxEl.hidden = false;
+      ledgerSandboxEl.textContent = "Quick Demo";
+      setInkTooltip(
+        ledgerSandboxEl,
+        "Quick Demo — fast ~2-minute Campaign with 3 streamlined realm upgrades & lower costs",
+        "bottom-left",
+      );
+    } else {
+      ledgerSandboxEl.hidden = true;
+    }
 
     if (pendingRegion?.kind === "npc" && !pendingRegion.generating) {
       regionTag.textContent = formatPendingRegionTag(
@@ -4788,7 +4899,14 @@ export function createParchmentLayer({
 
     progression.stepsCompleted += 1;
 
-    const gainedText = formatRewardShort(outcome.resources);
+    const displayedResources: ResourceBundle = isQuickDemo
+      ? scaleYieldForQuickDemo(outcome.resources, 2)
+      : outcome.resources;
+    if (isQuickDemo) {
+      grantResources(progression, outcome.resources, 0);
+    }
+
+    const gainedText = formatRewardShort(displayedResources);
     const consumedText =
       outcome.consumed &&
       (outcome.consumed.ink > 0 ||
@@ -4812,7 +4930,7 @@ export function createParchmentLayer({
       animateResourceBundleToLedger(
         item.centerX,
         item.centerY,
-        outcome.resources,
+        displayedResources,
         "gain",
       );
     }
@@ -4885,11 +5003,14 @@ export function createParchmentLayer({
 
   const grantMainCastlePassiveTick = (): void => {
     const castle = getMainBuildingItem();
-    if (!castle) {
+    if (!castle || progression.sandboxMode) {
       return;
     }
     const capitalTier = realmState.towns.length > 0 ? getCapitalTown(realmState).capitalTier : 0;
-    const passiveYield = computeMainCastlePassiveYield(activeScale, capitalTier);
+    const basePassiveYield = computeMainCastlePassiveYield(activeScale, capitalTier);
+    const passiveYield = isQuickDemo
+      ? scaleYieldForQuickDemo(basePassiveYield, 2.5)
+      : basePassiveYield;
     grantResources(progression, passiveYield, 0);
     const rewardText = formatRewardShort(passiveYield);
     if (rewardText) {
@@ -4906,12 +5027,12 @@ export function createParchmentLayer({
 
   const syncMainCastlePassiveTimer = (): void => {
     const hasCastle = getMainBuildingItem() !== undefined;
-    if (hasCastle && castlePassiveTimerId === undefined) {
+    if (hasCastle && !progression.sandboxMode && castlePassiveTimerId === undefined) {
       castlePassiveTimerId = window.setInterval(
         grantMainCastlePassiveTick,
-        MAIN_CASTLE_PASSIVE_INTERVAL_MS,
+        effectivePassiveIntervalMs,
       );
-    } else if (!hasCastle && castlePassiveTimerId !== undefined) {
+    } else if ((!hasCastle || progression.sandboxMode) && castlePassiveTimerId !== undefined) {
       window.clearInterval(castlePassiveTimerId);
       castlePassiveTimerId = undefined;
     }
@@ -5090,24 +5211,37 @@ export function createParchmentLayer({
       delete stage.dataset["uiRevealed"];
     }
 
-    const masteryAllDone =
-      questInspectDone && questPenModesDone && questCraftDone;
+    const masteryAllDone = isQuickDemo
+      ? questCraftDone && isWildernessUnlocked(realmState.worldStage)
+      : questInspectDone && questPenModesDone && questCraftDone;
     if (stageState === "founded" && masteryAllDone && !quest3RewardClaimed) {
       claimQuest3MasteryReward();
     }
 
     const wildernessUnlocked = isWildernessUnlocked(realmState.worldStage);
-    const wildernessAllDone =
-      questWildNatureDone && questWildRoadDone && questWildTownDone;
+    const wildernessAllDone = isQuickDemo
+      ? wildernessUnlocked
+      : questWildNatureDone && questWildRoadDone && questWildTownDone;
     if (wildernessUnlocked && wildernessAllDone && !questWildRewardClaimed) {
       questWildRewardClaimed = true;
-      grantQuestRewardBundle(QUEST_WILDERNESS_REWARD, "Wilderness Chartered", 18);
+      grantQuestRewardBundle(
+        isQuickDemo ? QUEST_DEMO_WILDERNESS_REWARD : QUEST_WILDERNESS_REWARD,
+        "Wilderness Chartered",
+        18,
+      );
     }
 
     const empireAllDone = questContinentDone && questTableDone;
     if (wildernessUnlocked && empireAllDone && !questEmpireRewardClaimed) {
       questEmpireRewardClaimed = true;
       grantQuestRewardBundle(QUEST_EMPIRE_REWARD, "Grand Atlas Complete", 35);
+      if (isQuickDemo) {
+        showStatusMessage(
+          "Quick Demo Complete! You charted your entire realm from village keep to Master's Oak Table!",
+          "info",
+          6500,
+        );
+      }
     }
 
     const QUEST_TRANSITION_DELAY_MS = 1900;
@@ -5122,6 +5256,7 @@ export function createParchmentLayer({
       questInspectRow.item.hidden = true;
       questPenModesRow.item.hidden = true;
       questCraftRow.item.hidden = true;
+      questDemoWildernessRow.item.hidden = true;
       questWildNatureRow.item.hidden = true;
       questWildRoadRow.item.hidden = true;
       questWildTownRow.item.hidden = true;
@@ -5152,7 +5287,12 @@ export function createParchmentLayer({
       }
 
       if (chapter === "founding") {
-        setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
+        setElementWithInkIcon(
+          questHeader,
+          "badge-star",
+          isQuickDemo ? "Quick Demo · 1/3" : "Royal Quests",
+          14,
+        );
         const hasCastle = getMainBuildingItem() !== undefined;
         const hasNamedTown = questTownNameDone || stageState === "founded";
         const hasRuler = stageState === "founded";
@@ -5162,15 +5302,17 @@ export function createParchmentLayer({
         questCastleRow.check.textContent = hasCastle ? "✓" : "1";
         questCastleRow.hintEl.hidden = false;
 
-        questTownNameRow.item.hidden = false;
-        questTownNameRow.item.dataset["state"] = hasNamedTown
-          ? "done"
-          : hasCastle
-            ? "active"
-            : "locked";
-        questTownNameRow.check.textContent = hasNamedTown ? "✓" : "2";
-        questTownNameRow.hintEl.hidden = !hasCastle;
-        questTownNameActionBtn.hidden = !hasCastle || hasNamedTown;
+        if (!isQuickDemo) {
+          questTownNameRow.item.hidden = false;
+          questTownNameRow.item.dataset["state"] = hasNamedTown
+            ? "done"
+            : hasCastle
+              ? "active"
+              : "locked";
+          questTownNameRow.check.textContent = hasNamedTown ? "✓" : "2";
+          questTownNameRow.hintEl.hidden = !hasCastle;
+          questTownNameActionBtn.hidden = !hasCastle || hasNamedTown;
+        }
 
         questRulerRow.item.hidden = false;
         questRulerRow.item.dataset["state"] = hasRuler
@@ -5178,7 +5320,7 @@ export function createParchmentLayer({
           : hasCastle && hasNamedTown
             ? "active"
             : "locked";
-        questRulerRow.check.textContent = hasRuler ? "✓" : "3";
+        questRulerRow.check.textContent = hasRuler ? "✓" : isQuickDemo ? "2" : "3";
         questRulerRow.hintEl.hidden = !(hasCastle && hasNamedTown);
         quest2ActionBtn.hidden = !(hasCastle && hasNamedTown) || hasRuler;
 
@@ -5213,12 +5355,21 @@ export function createParchmentLayer({
 
       if (chapter === "empire") {
         delete drawToolBtn.dataset["foundingHighlight"];
-        setElementWithInkIcon(questHeader, "pen-continent", "Grand Cartography", 14);
+        setElementWithInkIcon(
+          questHeader,
+          "pen-continent",
+          isQuickDemo ? "Quick Demo · 3/3" : "Grand Cartography",
+          14,
+        );
 
         questChartContinentRow.item.hidden = false;
         questChartContinentRow.item.dataset["state"] = questContinentDone ? "done" : "active";
         questChartContinentRow.check.textContent = questContinentDone ? "✓" : "1";
         questChartContinentRow.hintEl.hidden = false;
+        if (isQuickDemo) {
+          questChartContinentRow.hintEl.textContent =
+            "Unlock Continent Charter at your Castle & trace a closed loop";
+        }
 
         questWoodenTableRow.item.hidden = false;
         questWoodenTableRow.item.dataset["state"] = questTableDone
@@ -5228,11 +5379,30 @@ export function createParchmentLayer({
             : "locked";
         questWoodenTableRow.check.textContent = questTableDone ? "✓" : "2";
         questWoodenTableRow.hintEl.hidden = false;
+        if (isQuickDemo) {
+          questWoodenTableRow.hintEl.textContent =
+            "Select your Continent & trigger the final Oak Table upgrade";
+        }
         return;
       }
 
       // chapter === "mastery"
       delete drawToolBtn.dataset["foundingHighlight"];
+      if (isQuickDemo) {
+        setElementWithInkIcon(questHeader, "pen-town", "Quick Demo · 2/3", 14);
+        questCraftRow.item.hidden = false;
+        questCraftRow.item.dataset["state"] = questCraftDone ? "done" : "active";
+        questCraftRow.check.textContent = questCraftDone ? "✓" : "1";
+        questCraftRow.hintEl.textContent = "Draw any building, nature feature, or road";
+        questCraftRow.hintEl.hidden = false;
+
+        questDemoWildernessRow.item.hidden = false;
+        questDemoWildernessRow.item.dataset["state"] = wildernessUnlocked ? "done" : "active";
+        questDemoWildernessRow.check.textContent = wildernessUnlocked ? "✓" : "2";
+        questDemoWildernessRow.hintEl.hidden = false;
+        return;
+      }
+
       setElementWithInkIcon(questHeader, "badge-star", "Cartographer Controls", 14);
 
       questInspectRow.item.hidden = false;
@@ -5257,13 +5427,19 @@ export function createParchmentLayer({
         ? "camera"
         : stageState !== "founded"
           ? "founding"
-          : !masteryAllDone && !wildernessUnlocked
-            ? "mastery"
-            : wildernessUnlocked && !wildernessAllDone
-              ? "wilderness"
-              : wildernessUnlocked && !empireAllDone
+          : isQuickDemo
+            ? !masteryAllDone
+              ? "mastery"
+              : !empireAllDone
                 ? "empire"
-                : "hidden";
+                : "hidden"
+            : !masteryAllDone && !wildernessUnlocked
+              ? "mastery"
+              : wildernessUnlocked && !wildernessAllDone
+                ? "wilderness"
+                : wildernessUnlocked && !empireAllDone
+                  ? "empire"
+                  : "hidden";
 
     // Sandbox immediately hides quests without waiting on tutorial timers.
     if (progression.sandboxMode) {
@@ -7731,8 +7907,8 @@ export function createParchmentLayer({
         const counts = countItemsInTown(town);
         const stageMaxed = isWorldSizeMaxed(realmState.worldStage);
         const nextUpgrade: RealmUpgradeAction | null = town.isCapital
-          ? getNextCapitalOrWorldUpgrade(realmState)
-          : getNextTownSizeUpgrade(town);
+          ? getNextCapitalOrWorldUpgrade(realmState, isQuickDemo)
+          : getNextTownSizeUpgrade(town, isQuickDemo);
 
         townDockTitle.textContent = town.isCapital
           ? `${town.name} · Royal Seat`
@@ -7799,7 +7975,7 @@ export function createParchmentLayer({
           findContinentAtPoint(t.centerX, t.centerY, [continent]) !== undefined,
         ).length;
         const stageMaxed = isWorldSizeMaxed(realmState.worldStage);
-        const nextWorldUpgrade = getNextCapitalOrWorldUpgrade(realmState);
+        const nextWorldUpgrade = getNextCapitalOrWorldUpgrade(realmState, isQuickDemo);
         const isContinentStageUpgrade =
           nextWorldUpgrade &&
           (nextWorldUpgrade.kind === "folded_parchment" ||
@@ -8733,7 +8909,7 @@ export function createParchmentLayer({
     pendingTownFound = { centerX, centerY, check };
     townHoverPreview = undefined;
     townFoundInput.value = suggestNextTownName(realmState.towns);
-    renderCostChipsRow(townFoundCostRow, FOUND_TOWN_COST);
+    renderCostChipsRow(townFoundCostRow, effectiveFoundTownCost);
     renderTownsLayer();
     updateRealmSelectionOverlays();
     townFoundInput.focus();
@@ -8746,7 +8922,7 @@ export function createParchmentLayer({
   ): void => {
     pendingContinent = { points, centroid };
     continentConfirmInput.value = suggestNextContinentName(realmState.continents);
-    renderCostChipsRow(continentConfirmCostRow, CHART_CONTINENT_COST);
+    renderCostChipsRow(continentConfirmCostRow, effectiveChartContinentCost);
     renderContinentsLayer();
     updateRealmSelectionOverlays();
     continentConfirmInput.focus();
@@ -8762,8 +8938,8 @@ export function createParchmentLayer({
 
     const action: RealmUpgradeAction | null =
       !town || town.isCapital
-        ? getNextCapitalOrWorldUpgrade(realmState)
-        : getNextTownSizeUpgrade(town);
+        ? getNextCapitalOrWorldUpgrade(realmState, isQuickDemo)
+        : getNextTownSizeUpgrade(town, isQuickDemo);
 
     if (!action) {
       showStatusMessage(
@@ -8796,7 +8972,7 @@ export function createParchmentLayer({
         return false;
       }
     } else {
-      const res = applyCapitalOrWorldUpgrade(realmState);
+      const res = applyCapitalOrWorldUpgrade(realmState, isQuickDemo);
       if (!res.ok) {
         refundResources(progression, action.cost);
         showStatusMessage(res.reason || "Upgrade unavailable.", "warning", 3600);
@@ -9037,7 +9213,7 @@ export function createParchmentLayer({
       dismissPendingTownFound();
       return;
     }
-    const spent = spendResources(progression, FOUND_TOWN_COST);
+    const spent = spendResources(progression, effectiveFoundTownCost);
     if (!spent.ok) {
       showStatusMessage(spent.message, "warning", 4800);
       return;
@@ -9059,7 +9235,7 @@ export function createParchmentLayer({
     realmState.towns.push(newTown);
     dismissPendingTownFound();
     if (!progression.sandboxMode) {
-      animateResourceBundleToLedger(centerX, centerY, FOUND_TOWN_COST, "spend");
+      animateResourceBundleToLedger(centerX, centerY, effectiveFoundTownCost, "spend");
     }
     spawnFloatingReward(centerX, centerY, `Founded ${chosenName}`);
     questWildTownDone = true;
@@ -9095,7 +9271,7 @@ export function createParchmentLayer({
       dismissPendingContinent();
       return;
     }
-    const spent = spendResources(progression, CHART_CONTINENT_COST);
+    const spent = spendResources(progression, effectiveChartContinentCost);
     if (!spent.ok) {
       showStatusMessage(spent.message, "warning", 4800);
       return;
@@ -9118,7 +9294,7 @@ export function createParchmentLayer({
       animateResourceBundleToLedger(
         newContinent.centroid.x,
         newContinent.centroid.y,
-        CHART_CONTINENT_COST,
+        effectiveChartContinentCost,
         "spend",
       );
     }
@@ -9319,7 +9495,7 @@ export function createParchmentLayer({
       setCatalogOpen(false);
       if (changed) {
         showStatusMessage(
-          `Found Town Pen — click open wilderness to place a Level-1 Town (clearance checked at max level-2 size · ${progression.sandboxMode ? "Free" : formatCostShort(FOUND_TOWN_COST)}).`,
+          `Found Town Pen — click open wilderness to place a Level-1 Town (clearance checked at max level-2 size · ${progression.sandboxMode ? "Free" : formatCostShort(effectiveFoundTownCost)}).`,
           "info",
           4200,
         );
@@ -9330,7 +9506,7 @@ export function createParchmentLayer({
       setCatalogOpen(false);
       if (changed) {
         showStatusMessage(
-          `Continent Pen — trace a coastline loop and close it back to the start point (${progression.sandboxMode ? "Free" : formatCostShort(CHART_CONTINENT_COST)}).`,
+          `Continent Pen — trace a coastline loop and close it back to the start point (${progression.sandboxMode ? "Free" : formatCostShort(effectiveChartContinentCost)}).`,
           "info",
           4200,
         );
@@ -10197,12 +10373,13 @@ export function createParchmentLayer({
     const rawText = roadPromptInput.value.trim();
     const hasSketch = roadSketchPad?.hasInk() ?? false;
     const styleKind = inferRoadStyleKind(rawText || "dirty road");
-    const baseEstCost = computeRoadCost(pendingRoad.points, styleKind);
+    const rawRoadCost = computeRoadCost(pendingRoad.points, styleKind);
+    const baseEstCost = isQuickDemo ? scaleCostForQuickDemo(rawRoadCost) : rawRoadCost;
     const editingExisting = pendingRoad.editingRoadId
       ? roads.get(pendingRoad.editingRoadId)
       : undefined;
     const estCost = editingExisting
-      ? computeDeltaCost(editingExisting.cost, baseEstCost, REDRAW_COST.ink)
+      ? computeDeltaCost(editingExisting.cost, baseEstCost, effectiveRedrawCost.ink)
       : baseEstCost;
 
     roadSketchWrap.hidden = !pendingRoad.sketchOpen;
@@ -10376,9 +10553,12 @@ export function createParchmentLayer({
       const editingExisting = roadDraft.editingRoadId
         ? roads.get(roadDraft.editingRoadId)
         : undefined;
-      const finalCost: ResourceBundle = editingExisting
-        ? computeDeltaCost(editingExisting.cost, totalRoadCost, REDRAW_COST.ink)
+      const scaledRoadCost = isQuickDemo
+        ? scaleCostForQuickDemo(totalRoadCost)
         : totalRoadCost;
+      const finalCost: ResourceBundle = editingExisting
+        ? computeDeltaCost(editingExisting.cost, scaledRoadCost, effectiveRedrawCost.ink)
+        : scaledRoadCost;
 
       const spent = spendResources(progression, finalCost);
       if (!spent.ok) {
@@ -10863,9 +11043,27 @@ export function createParchmentLayer({
     });
   }
 
+  stage.dataset["worldStage"] = realmState.worldStage;
+  stage.dataset["surfaceMode"] = getParchmentSurfaceMode(realmState.worldStage);
+  stage.dataset["worldMaxed"] = isWorldSizeMaxed(realmState.worldStage) ? "true" : "false";
+
   syncToolUi();
   syncScaleUi();
+  syncFoundingBanner();
   emitProgressionChange();
+  if (isSandboxModeStart) {
+    showStatusMessage(
+      "Sandbox Mode — unlimited resources, no quests, full map & all tools unlocked.",
+      "info",
+      4000,
+    );
+  } else if (isQuickDemo) {
+    showStatusMessage(
+      "Quick Demo — fast ~2-minute playthrough with 3 streamlined realm upgrades!",
+      "info",
+      4200,
+    );
+  }
 
   const positionFloatingNearRect = (
     floatingEl: HTMLElement,
@@ -11773,6 +11971,7 @@ export function createParchmentLayer({
     );
     const state: PendingPreviewState = {
       ...spec,
+      cost: isQuickDemo ? scaleCostForQuickDemo(spec.cost) : spec.cost,
       centerX: initialClamped.x,
       centerY: initialClamped.y,
       element,
@@ -12099,6 +12298,9 @@ export function createParchmentLayer({
 
     let placed: ParchmentItemSnapshot;
     const prevFoundingStage = getActiveFoundingStage();
+    if (isQuickDemo && prevFoundingStage === "founded" && !questCraftDone) {
+      questCraftDone = true;
+    }
     try {
       placed = placeSvg({
         svg: preview.rawSvg,
@@ -13346,7 +13548,7 @@ export function createParchmentLayer({
     const redrawCostLabel =
       progression.sandboxMode || isProtectedStarter
         ? "Free"
-        : formatCostShort(REDRAW_COST);
+        : formatCostShort(effectiveRedrawCost);
     redrawBtn.hidden = !canGenerate || isQuestGatedAction;
     redrawBtn.disabled = isBusy || isPenBusy();
     setInkTooltip(
@@ -13468,7 +13670,7 @@ export function createParchmentLayer({
 
       // Circular Town / Capital / World Upgrade button directly on Main Castle.
       // Removed completely once the Wooden Table max-size cap is reached.
-      const nextCapitalUpgrade = getNextCapitalOrWorldUpgrade(realmState);
+      const nextCapitalUpgrade = getNextCapitalOrWorldUpgrade(realmState, isQuickDemo);
       const hideUpgradeBecauseMaxed =
         !nextCapitalUpgrade || isWorldSizeMaxed(realmState.worldStage);
       castleUpgradeBtn.hidden =
@@ -14168,7 +14370,7 @@ export function createParchmentLayer({
         showStatusMessage(capCheck.message, "warning", 5200);
         return undefined;
       }
-      const spend = spendResources(progression, NPC_SPAWN_COST);
+      const spend = spendResources(progression, effectiveNpcSpawnCost);
       if (!spend.ok) {
         showStatusMessage(spend.message, "warning", 5200);
         return undefined;
@@ -14194,7 +14396,7 @@ export function createParchmentLayer({
 
       if (!drawRes.ok) {
         if (!skipCost) {
-          refundResources(progression, NPC_SPAWN_COST);
+          refundResources(progression, effectiveNpcSpawnCost);
           emitProgressionChange();
         }
         showStatusMessage(formatApiError(drawRes.error), "warning", 5200);
@@ -14245,7 +14447,7 @@ export function createParchmentLayer({
           : {}),
         aspectRatio: liveNpc?.sanitized.aspectRatio ?? 1,
         regionAreaRatio: 0.025,
-        cost: { ...NPC_SPAWN_COST },
+        cost: { ...effectiveNpcSpawnCost },
         housingSlots: 0,
         housingCost: finalSnap.housingCost ?? 1,
         foodUpkeep: finalSnap.foodUpkeep ?? (finalSnap.canWork === false ? 1 : 2),
@@ -14272,7 +14474,7 @@ export function createParchmentLayer({
       return finalSnap;
     } catch (error) {
       if (!skipCost) {
-        refundResources(progression, NPC_SPAWN_COST);
+        refundResources(progression, effectiveNpcSpawnCost);
         emitProgressionChange();
       }
       const msg = error instanceof Error ? error.message : "Failed to ink NPC.";
@@ -14417,7 +14619,7 @@ export function createParchmentLayer({
 
     const isFreeStarterRedraw = item.isRuler;
     if (!isFreeStarterRedraw) {
-      const spend = spendResources(progression, REDRAW_COST);
+      const spend = spendResources(progression, effectiveRedrawCost);
       if (!spend.ok) {
         showStatusMessage(spend.message, "warning", 5200);
         return;
@@ -14476,7 +14678,7 @@ export function createParchmentLayer({
 
       if (!result.ok) {
         if (!isFreeStarterRedraw) {
-          refundResources(progression, REDRAW_COST);
+          refundResources(progression, effectiveRedrawCost);
           emitProgressionChange();
         }
         activeInkPen.finish({ immediateReturn: true });
@@ -14509,7 +14711,7 @@ export function createParchmentLayer({
       stopInkProgress({ completed: true, cached: result.data.cached });
       activeInkPen.finish();
       if (!progression.sandboxMode && !isFreeStarterRedraw) {
-        animateResourceBundleToLedger(current.centerX, current.centerY, REDRAW_COST, "spend");
+        animateResourceBundleToLedger(current.centerX, current.centerY, effectiveRedrawCost, "spend");
       }
       showStatusMessage(
         isFreeStarterRedraw
@@ -14520,7 +14722,7 @@ export function createParchmentLayer({
       );
     } catch (error) {
       if (!isFreeStarterRedraw) {
-        refundResources(progression, REDRAW_COST);
+        refundResources(progression, effectiveRedrawCost);
         emitProgressionChange();
       }
       activeInkPen.finish({ immediateReturn: true });

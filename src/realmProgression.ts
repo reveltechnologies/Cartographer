@@ -194,6 +194,43 @@ export const WOODEN_TABLE_UPGRADE_COST: Readonly<ResourceBundle> = {
   supplies: 300,
 };
 
+/** Streamlined ~2-minute Quick Demo costs (3 total world upgrades: Wilderness -> Continents -> Wooden Table). */
+export const QUICK_DEMO_TOWN_SIZE_COST: Readonly<ResourceBundle> = {
+  ink: 6,
+  coins: 8,
+  supplies: 3,
+};
+
+export const QUICK_DEMO_FOUND_TOWN_COST: Readonly<ResourceBundle> = {
+  ink: 8,
+  coins: 12,
+  supplies: 4,
+};
+
+export const QUICK_DEMO_WILDERNESS_UPGRADE_COST: Readonly<ResourceBundle> = {
+  ink: 15,
+  coins: 20,
+  supplies: 8,
+};
+
+export const QUICK_DEMO_UNLOCK_CONTINENTS_COST: Readonly<ResourceBundle> = {
+  ink: 25,
+  coins: 35,
+  supplies: 15,
+};
+
+export const QUICK_DEMO_CHART_CONTINENT_COST: Readonly<ResourceBundle> = {
+  ink: 10,
+  coins: 15,
+  supplies: 5,
+};
+
+export const QUICK_DEMO_WOODEN_TABLE_UPGRADE_COST: Readonly<ResourceBundle> = {
+  ink: 35,
+  coins: 50,
+  supplies: 20,
+};
+
 export const WORLD_STAGE_ORDER: ReadonlyArray<WorldMapStage> = [
   "town_0",
   "town_1",
@@ -334,6 +371,27 @@ export function createInitialRealmState(): RealmProgressionState {
         sizeTier: 0,
         isCapital: true,
         capitalTier: 0,
+        createdAt: 0,
+      },
+    ],
+    continents: [],
+    activeContinentId: null,
+  };
+}
+
+/** Sandbox mode opens with the entire oak-table atlas and max capital already unlocked. */
+export function createSandboxRealmState(): RealmProgressionState {
+  return {
+    worldStage: "wooden_table",
+    towns: [
+      {
+        id: "town-capital",
+        name: DEFAULT_CAPITAL_TOWN_NAME,
+        centerX: 0.5,
+        centerY: 0.5,
+        sizeTier: 2,
+        isCapital: true,
+        capitalTier: 3,
         createdAt: 0,
       },
     ],
@@ -986,12 +1044,13 @@ export function suggestNextContinentName(
 
 export function getNextTownSizeUpgrade(
   town: Readonly<TownRecord>,
+  quickDemo = false,
 ): RealmUpgradeAction | null {
   if (town.sizeTier >= 2) {
     return null;
   }
   const nextTier = (town.sizeTier + 1) as 1 | 2;
-  const cost = TOWN_SIZE_UPGRADE_COSTS[nextTier];
+  const cost = quickDemo ? QUICK_DEMO_TOWN_SIZE_COST : TOWN_SIZE_UPGRADE_COSTS[nextTier];
   const dims = TOWN_TIER_DIMENSIONS[nextTier];
   return {
     kind: "town_size",
@@ -1120,12 +1179,55 @@ export function deleteContinentFromState(
 
 export function getNextCapitalOrWorldUpgrade(
   state: Readonly<RealmProgressionState>,
+  quickDemo = false,
 ): RealmUpgradeAction | null {
   if (isWorldSizeMaxed(state.worldStage)) {
     return null;
   }
 
   const capital = state.towns.find((t) => t.isCapital) ?? state.towns[0];
+
+  if (quickDemo) {
+    // Quick Demo streamlines the entire realm into 3 fast milestone upgrades (~2 min total):
+    // 1) Town -> 5x Wilderness (expands Capital to Max Town + opens Wilderness)
+    // 2) 5x Wilderness -> Continents (crowns Imperial Seat + unlocks Continent Charter)
+    // 3) Continents -> Master's Wooden Table (after charting 1 Continent)
+    if (!isWildernessUnlocked(state.worldStage)) {
+      return {
+        kind: "wilderness_5x",
+        ...(capital ? { targetTownId: capital.id } : {}),
+        label: "Expand Realm 5× (Wilderness)",
+        shortLabel: "5× Wilderness",
+        description:
+          "Expands your Capital to max size, widens the map 5×, and opens wilderness nature, roads & new towns.",
+        cost: { ...QUICK_DEMO_WILDERNESS_UPGRADE_COST },
+      };
+    }
+    if (state.worldStage === "wilderness_5x") {
+      return {
+        kind: "unlock_continents",
+        ...(capital ? { targetTownId: capital.id } : {}),
+        label: "Continent Charter",
+        shortLabel: "Unlock Continents",
+        description:
+          "Elevates your Capital and unlocks closed-loop Continent charting across the realm sea.",
+        cost: { ...QUICK_DEMO_UNLOCK_CONTINENTS_COST },
+      };
+    }
+    const hasContinent = state.continents.length > 0;
+    return {
+      kind: "wooden_table",
+      label: "Master's Wooden Table (Finale)",
+      shortLabel: "Wooden Table Cap",
+      description:
+        "Maxes out the grand parchment atlas resting on the cartographer's oak table to complete the Quick Demo.",
+      cost: { ...QUICK_DEMO_WOODEN_TABLE_UPGRADE_COST },
+      requiresContinent: true,
+      ...(hasContinent
+        ? {}
+        : { blockedReason: "Chart at least 1 closed-loop Continent first." }),
+    };
+  }
 
   // Stage 1: First two cheap size upgrades on the starting town.
   if (capital && capital.sizeTier < 2) {
@@ -1238,8 +1340,9 @@ export function applyTownSizeUpgrade(
 
 export function applyCapitalOrWorldUpgrade(
   state: RealmProgressionState,
+  quickDemo = false,
 ): { ok: boolean; applied?: RealmUpgradeAction; boundaryExpanded: boolean; reason?: string } {
-  const next = getNextCapitalOrWorldUpgrade(state);
+  const next = getNextCapitalOrWorldUpgrade(state, quickDemo);
   if (!next) {
     return { ok: false, boundaryExpanded: false, reason: "Maximum map size already reached." };
   }
@@ -1257,6 +1360,9 @@ export function applyCapitalOrWorldUpgrade(
       return { ok: res.ok, applied: next, boundaryExpanded: res.stageChanged };
     }
     case "wilderness_5x":
+      if (quickDemo && capital && capital.sizeTier < 2) {
+        capital.sizeTier = 2;
+      }
       state.worldStage = "wilderness_5x";
       return { ok: true, applied: next, boundaryExpanded: true };
     case "capital_tier":
@@ -1265,6 +1371,9 @@ export function applyCapitalOrWorldUpgrade(
       }
       return { ok: true, applied: next, boundaryExpanded: false };
     case "unlock_continents":
+      if (quickDemo && capital && capital.capitalTier < 3) {
+        capital.capitalTier = 3;
+      }
       state.worldStage = "continents";
       return { ok: true, applied: next, boundaryExpanded: true };
     case "folded_parchment":
