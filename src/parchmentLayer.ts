@@ -104,7 +104,10 @@ import {
   isScaleUnlocked,
   MAIN_CASTLE_PASSIVE_INTERVAL_MS,
   NPC_SPAWN_COST,
+  QUEST_CASTLE_REWARD,
+  QUEST_PAN_REWARD,
   QUEST_RULER_REWARD,
+  QUEST_ZOOM_REWARD,
   REDRAW_COST,
   refundResources,
   resolveNpcStepEconomy,
@@ -2305,49 +2308,66 @@ export function createParchmentLayer({
     return { item, check, titleEl, hintEl, body };
   };
 
+  const appendQuestRewardChips = (
+    body: HTMLElement,
+    reward: Readonly<ResourceBundle>,
+  ): void => {
+    const row = document.createElement("div");
+    row.className = "parchment-quest-rewards";
+    const label = document.createElement("span");
+    label.className = "parchment-quest-reward-label";
+    label.textContent = "Reward";
+    row.appendChild(label);
+    if (reward.ink > 0) {
+      row.appendChild(createResourceChip("res-ink", `+${reward.ink}`, "gain"));
+    }
+    if (reward.coins > 0) {
+      row.appendChild(createResourceChip("res-coins", `+${reward.coins}`, "gain"));
+    }
+    if (reward.supplies > 0) {
+      row.appendChild(createResourceChip("res-supplies", `+${reward.supplies}`, "gain"));
+    }
+    body.appendChild(row);
+  };
+
   // Chapter I: Camera & Map Navigation Controls
   const questPanRow = makeQuestItemRow(
     "pan-map",
     "Pan the Map",
     "Hold right-click and drag to explore",
   );
+  appendQuestRewardChips(questPanRow.body, QUEST_PAN_REWARD);
+
   const questZoomRow = makeQuestItemRow(
     "zoom-map",
     "Zoom In & Out",
     "Scroll the mouse wheel to discover the borders",
   );
+  appendQuestRewardChips(questZoomRow.body, QUEST_ZOOM_REWARD);
 
-  // Chapter II: Founding Quests (Main Castle + Ruler with reward)
+  // Chapter II: Founding Quests (Main Castle + Ruler with rewards)
   const questCastleRow = makeQuestItemRow(
     "build-castle",
     "Build the Main Castle",
     "Drag on the parchment with the ink pen",
     "badge-star",
   );
+  appendQuestRewardChips(questCastleRow.body, QUEST_CASTLE_REWARD);
+
   const questRulerRow = makeQuestItemRow(
     "create-ruler",
     "Create a Ruler (King / Queen)",
     "Click Crown Ruler or select your Castle",
     "badge-crown",
   );
-  const quest2RewardRow = document.createElement("div");
-  quest2RewardRow.className = "parchment-quest-rewards";
-  const quest2RewardLabel = document.createElement("span");
-  quest2RewardLabel.className = "parchment-quest-reward-label";
-  quest2RewardLabel.textContent = "Reward";
-  quest2RewardRow.append(
-    quest2RewardLabel,
-    createResourceChip("res-ink", `+${QUEST_RULER_REWARD.ink}`, "gain"),
-    createResourceChip("res-coins", `+${QUEST_RULER_REWARD.coins}`, "gain"),
-    createResourceChip("res-supplies", `+${QUEST_RULER_REWARD.supplies}`, "gain"),
-  );
+  appendQuestRewardChips(questRulerRow.body, QUEST_RULER_REWARD);
   const quest2ActionBtn = document.createElement("button");
   quest2ActionBtn.type = "button";
   quest2ActionBtn.className = "parchment-quest-action-btn";
   quest2ActionBtn.dataset["questAction"] = "create-ruler";
   quest2ActionBtn.textContent = "Crown Ruler";
   quest2ActionBtn.hidden = true;
-  questRulerRow.body.append(quest2RewardRow, quest2ActionBtn);
+  questRulerRow.body.append(quest2ActionBtn);
 
   // Chapter III: Must-Know Post-Object Controls
   const questInspectRow = makeQuestItemRow(
@@ -2465,7 +2485,9 @@ export function createParchmentLayer({
     }
   };
 
+  // Start with zero resources — the opening quests grant the full starting treasury step-by-step.
   const progression: ProgressionState = createInitialProgressionState({
+    resources: { ink: 0, coins: 0, supplies: 0 },
     unlockedScales: [initialScale],
   });
   const roads = new Map<string, ParchmentRoad>();
@@ -2488,7 +2510,10 @@ export function createParchmentLayer({
   let displayedQuestChapter: QuestChapterId = "camera";
   let pendingQuestChapter: QuestChapterId | null = null;
   let questPanDone = false;
+  let questPanRewardClaimed = false;
   let questZoomDone = false;
+  let questZoomRewardClaimed = false;
+  let questCastleRewardClaimed = false;
   let quest2RewardClaimed = false;
   let questInspectDone = false;
   let questPenModesDone = false;
@@ -3433,23 +3458,48 @@ export function createParchmentLayer({
     }
   };
 
+  const grantQuestRewardBundle = (
+    reward: Readonly<ResourceBundle>,
+    label: string,
+    renownBonus = 4,
+  ): void => {
+    if (progression.sandboxMode) {
+      return;
+    }
+    grantResources(progression, reward, renownBonus);
+    const castle = getMainBuildingItem();
+    const originX = castle?.centerX ?? camera.centerX;
+    const originY = castle?.centerY ?? camera.centerY;
+    spawnFloatingReward(originX, originY, `${label}: ${formatRewardShort(reward)}`);
+    animateResourceBundleToLedger(originX, originY, reward, "gain");
+    syncNpcHungerStates();
+    emitProgressionChange();
+  };
+
+  const claimQuestPanReward = (): void => {
+    if (questPanRewardClaimed || progression.sandboxMode) return;
+    questPanRewardClaimed = true;
+    grantQuestRewardBundle(QUEST_PAN_REWARD, "Map Panned", 2);
+  };
+
+  const claimQuestZoomReward = (): void => {
+    if (questZoomRewardClaimed || progression.sandboxMode) return;
+    questZoomRewardClaimed = true;
+    grantQuestRewardBundle(QUEST_ZOOM_REWARD, "Borders Surveyed", 2);
+  };
+
+  const claimQuestCastleReward = (): void => {
+    if (questCastleRewardClaimed || progression.sandboxMode) return;
+    questCastleRewardClaimed = true;
+    grantQuestRewardBundle(QUEST_CASTLE_REWARD, "Castle Founded", 6);
+  };
+
   const claimQuest2RulerReward = (): void => {
     if (quest2RewardClaimed || progression.sandboxMode) {
       return;
     }
     quest2RewardClaimed = true;
-    grantResources(progression, QUEST_RULER_REWARD, 10);
-    const castle = getMainBuildingItem();
-    const originX = castle?.centerX ?? 0.5;
-    const originY = castle?.centerY ?? 0.5;
-    spawnFloatingReward(
-      originX,
-      originY,
-      `Quest Reward: ${formatRewardShort(QUEST_RULER_REWARD)}`,
-    );
-    animateResourceBundleToLedger(originX, originY, QUEST_RULER_REWARD, "gain");
-    syncNpcHungerStates();
-    emitProgressionChange();
+    grantQuestRewardBundle(QUEST_RULER_REWARD, "Ruler Crowned", 10);
   };
 
   const isCameraTutorialActive = (): boolean => {
@@ -3548,7 +3598,18 @@ export function createParchmentLayer({
       }
     }
 
-    // Grant Quest 2 resource reward & trigger smooth UI fade-in once the Ruler is created.
+    // Grant per-quest opening rewards cleanly as each milestone finishes.
+    if (questPanDone && !questPanRewardClaimed) {
+      claimQuestPanReward();
+    }
+    if (questZoomDone && !questZoomRewardClaimed) {
+      claimQuestZoomReward();
+    }
+    if (getMainBuildingItem() !== undefined && !questCastleRewardClaimed) {
+      claimQuestCastleReward();
+    }
+
+    // Grant Quest 4 resource reward & trigger smooth UI fade-in once the Ruler is created.
     if (prevStage === "need_ruler" && stageState === "founded") {
       claimQuest2RulerReward();
       stage.dataset["uiRevealed"] = "true";
@@ -9611,12 +9672,18 @@ export function createParchmentLayer({
     delete stage.dataset["draggingRoad"];
     roadSelectionDock.hidden = true;
     questPanDone = false;
+    questPanRewardClaimed = false;
     questZoomDone = false;
+    questZoomRewardClaimed = false;
+    questCastleRewardClaimed = false;
     quest2RewardClaimed = false;
     questInspectDone = false;
     questPenModesDone = false;
     questCraftDone = false;
     quest3RewardClaimed = false;
+    progression.resources.ink = 0;
+    progression.resources.coins = 0;
+    progression.resources.supplies = 0;
     lastQuestStage = "need_main_building";
     displayedQuestChapter = "camera";
     pendingQuestChapter = null;

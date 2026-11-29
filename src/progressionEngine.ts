@@ -89,11 +89,30 @@ export const REDRAW_COST: Readonly<ResourceBundle> = {
   supplies: 0,
 };
 
-/** Resource reward granted upon completing Quest 2 (Create a Ruler / King or Queen). */
-export const QUEST_RULER_REWARD: Readonly<ResourceBundle> = {
+/** Opening quest rewards summing cleanly to STARTING_RESOURCES (50 Ink, 65 Coins, 25 Food). */
+export const QUEST_PAN_REWARD: Readonly<ResourceBundle> = {
   ink: 15,
-  coins: 25,
-  supplies: 12,
+  coins: 20,
+  supplies: 8,
+};
+
+export const QUEST_ZOOM_REWARD: Readonly<ResourceBundle> = {
+  ink: 15,
+  coins: 15,
+  supplies: 7,
+};
+
+export const QUEST_CASTLE_REWARD: Readonly<ResourceBundle> = {
+  ink: 10,
+  coins: 15,
+  supplies: 5,
+};
+
+/** Resource reward granted upon completing Quest 4 (Create a Ruler / King or Queen). */
+export const QUEST_RULER_REWARD: Readonly<ResourceBundle> = {
+  ink: 10,
+  coins: 15,
+  supplies: 5,
 };
 
 /** Interval (ms) between passive core-resource tribute ticks from the Main Castle. */
