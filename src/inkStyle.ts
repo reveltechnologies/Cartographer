@@ -368,6 +368,7 @@ export interface BuildInkPromptOptions {
   kind?: DrawingKind;
   category?: RegionCreationCategory;
   hasReferenceImage?: boolean;
+  placementZone?: "town" | "wilderness" | "sea";
 }
 
 /**
@@ -393,6 +394,19 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
     return {
       kind: "npc",
       prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle || "townsperson"}${refClause}, ${NPC_FULL_BODY_FRAMING_GUARDRAIL}, ${NPC_INK_STYLE_SUFFIX}`,
+    };
+  }
+
+  if (options.placementZone === "sea" && options.kind !== "map") {
+    const core =
+      subjectWithoutArticle || "medieval sailing ship on open sea waves";
+    const tierPrefix = organicTierPrefix(tier);
+    const refClause = hasRef ? " matching this hand-drawn reference sketch" : "";
+    const seaGuardrail =
+      "floating in open medieval ocean water with delicate hand-inked sea wave ripples around the waterline, NO solid ground, NO dirt floor, NO grass patch, NO rectangular land base, surrounded by empty white space";
+    return {
+      kind: "drawing",
+      prompt: `${tierPrefix}${core}${refClause}, ${seaGuardrail}, ${ORGANIC_INK_STYLE_SUFFIX}`,
     };
   }
 

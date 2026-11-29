@@ -314,7 +314,7 @@ export function getWorldStageLabel(stage: WorldMapStage): string {
     case "continents":
       return "Continental Chart";
     case "folded_parchment":
-      return "Folded Grand Atlas";
+      return "Grand Atlas Chart";
     case "wooden_table":
       return "Master's Oak Table (Max)";
   }
@@ -590,17 +590,10 @@ export function getVisiblePenModesForZoomTier(
       "nature",
       "road",
       ...(canTown ? (["town"] as const) : []),
-      ...(canContinent ? (["continent"] as const) : []),
     ];
   }
-  // Detail / Town zoom
-  return [
-    "structure",
-    "road",
-    "nature",
-    "landmark",
-    ...(canTown ? (["town"] as const) : []),
-  ];
+  // Detail / Town zoom: strictly town-scale tools (zoom out to Regional/World zoom for Founding Towns or Continents)
+  return ["structure", "road", "nature", "landmark"];
 }
 
 export function checkPenModeForZoomTier(
@@ -620,20 +613,40 @@ export function checkPenModeForZoomTier(
       reason: "Complete the 4th Capital upgrade (Continent Charter) to chart continents.",
     };
   }
-  if (zoomTier === "detail") {
+  // Single source of truth: a pen mode is strictly allowed ONLY in zoom tiers where it is offered!
+  const allowedModes = getVisiblePenModesForZoomTier(zoomTier, worldStage);
+  if (allowedModes.includes(penMode)) {
     return { allowed: true };
   }
+  if (zoomTier === "detail") {
+    if (penMode === "continent") {
+      return {
+        allowed: false,
+        reason: "Zoom out to World-Map scale to chart continents.",
+      };
+    }
+    if (penMode === "town") {
+      return {
+        allowed: false,
+        reason: "Zoom out to Regional or World-Map scale to found a new town.",
+      };
+    }
+  }
   if (zoomTier === "overview") {
-    if (penMode === "structure") {
+    if (penMode === "structure" || penMode === "landmark") {
       return {
         allowed: false,
         reason:
-          "You're at Regional zoom — zoom into a town to build village structures, or paint Nature, Roads, or found a new Town here.",
+          "You're at Regional zoom — zoom into a town to build structures or landmarks, or paint Nature, Roads, or found a new Town here.",
       };
     }
-    return { allowed: true };
+    if (penMode === "continent") {
+      return {
+        allowed: false,
+        reason: "Zoom out to World-Map scale to chart continents.",
+      };
+    }
   }
-  // zoomTier === "world" (Continent / World-Map scale)
   if (penMode === "structure") {
     return {
       allowed: false,
@@ -648,7 +661,10 @@ export function checkPenModeForZoomTier(
         "Local roads are hidden at World-Map zoom — zoom into Regional or Town view to lay roads.",
     };
   }
-  return { allowed: true };
+  return {
+    allowed: false,
+    reason: "This pen mode is not available at the current zoom level.",
+  };
 }
 
 /**
@@ -656,6 +672,226 @@ export function checkPenModeForZoomTier(
  * every existing town AND the candidate new town are already upgraded to
  * max level-2 size (`sizeTier = 2`), plus a clean clearance buffer.
  */
+export interface MoveValidationResult {
+  valid: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates moving an existing town to `(nextCenterX, nextCenterY)`:
+ * - Must keep its full max level-2 footprint inside `playableBoundary`.
+ * - Must keep max level-2 clearance from all other towns.
+ * - Cannot leave its owning continent (even at max level-2 size).
+ */
+export function validateTownMovePlacement(
+  town: Readonly<TownRecord>,
+  nextCenterX: number,
+  nextCenterY: number,
+  allTowns: ReadonlyArray<TownRecord>,
+  playableBoundary: Readonly<LevelBoundary>,
+  continents: ReadonlyArray<ContinentRecord> = [],
+  clearanceGap = TOWN_CLEARANCE_GAP,
+): MoveValidationResult {
+  const candidateMaxBounds = getTownBounds(
+    { centerX: nextCenterX, centerY: nextCenterY, sizeTier: 2 },
+    2,
+  );
+
+  const borderInset = 0.015;
+  if (
+    candidateMaxBounds.minX < playableBoundary.minX + borderInset ||
+    candidateMaxBounds.maxX > playableBoundary.maxX - borderInset ||
+    candidateMaxBounds.minY < playableBoundary.minY + borderInset ||
+    candidateMaxBounds.maxY > playableBoundary.maxY - borderInset
+  ) {
+    return {
+      valid: false,
+      reason: "Town cannot move past the playable map edge.",
+    };
+  }
+
+  // Strictly keep a town inside its owning continent!
+  if (continents.length > 0) {
+    const ownerContinent =
+      (town.continentId
+        ? continents.find((c) => c.id === town.continentId)
+        : undefined) ??
+      findContinentAtPoint(town.centerX, town.centerY, continents);
+    if (ownerContinent) {
+      if (!isRectInsideContinent(candidateMaxBounds, ownerContinent)) {
+        return {
+          valid: false,
+          reason: `${town.name} cannot leave ${ownerContinent.name} — keep its full borders inside the continent.`,
+        };
+      }
+    } else {
+      // Unattached town (e.g. Capital after its continent was deleted) cannot slice across any continent coastline.
+      for (const cont of continents) {
+        if (
+          rectsOverlapWithPad(candidateMaxBounds, cont.bounds, 0.01) &&
+          doesRectIntersectPolygonBoundary(candidateMaxBounds, cont.points)
+        ) {
+          return {
+            valid: false,
+            reason: `Cannot straddle ${cont.name}'s coastline.`,
+          };
+        }
+      }
+    }
+  }
+
+  for (const other of allTowns) {
+    if (other.id === town.id) {
+      continue;
+    }
+    const existingMax = getTownBounds(other, 2);
+    const overlapsX =
+      candidateMaxBounds.minX < existingMax.maxX + clearanceGap &&
+      candidateMaxBounds.maxX > existingMax.minX - clearanceGap;
+    const overlapsY =
+      candidateMaxBounds.minY < existingMax.maxY + clearanceGap &&
+      candidateMaxBounds.maxY > existingMax.minY - clearanceGap;
+    if (overlapsX && overlapsY) {
+      return {
+        valid: false,
+        reason: `Too close to ${other.name} — maintain full max level-2 clearance.`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Validates translating an existing continent by `(dx, dy)`:
+ * - Must remain inside `playableBoundary`.
+ * - Cannot collide with, overlap, enter, or wrap around any other continent.
+ * - Cannot collide with towns located outside this continent.
+ */
+export function validateContinentMovePlacement(
+  continent: Readonly<ContinentRecord>,
+  dx: number,
+  dy: number,
+  allContinents: ReadonlyArray<ContinentRecord>,
+  playableBoundary: Readonly<LevelBoundary>,
+  outsideTowns: ReadonlyArray<TownRecord> = [],
+): MoveValidationResult {
+  const movedBounds: WorldRect = {
+    minX: continent.bounds.minX + dx,
+    maxX: continent.bounds.maxX + dx,
+    minY: continent.bounds.minY + dy,
+    maxY: continent.bounds.maxY + dy,
+    width: continent.bounds.width,
+    height: continent.bounds.height,
+  };
+  const borderInset = 0.02;
+  if (
+    movedBounds.minX < playableBoundary.minX + borderInset ||
+    movedBounds.maxX > playableBoundary.maxX - borderInset ||
+    movedBounds.minY < playableBoundary.minY + borderInset ||
+    movedBounds.maxY > playableBoundary.maxY - borderInset
+  ) {
+    return {
+      valid: false,
+      reason: "Continent cannot move past the playable map edge.",
+    };
+  }
+
+  const movedRing: RoadPoint[] = continent.points.map((pt) => ({
+    x: pt.x + dx,
+    y: pt.y + dy,
+  }));
+  const movedVertices = movedRing.slice(0, -1);
+  const movedCentroid = {
+    x: continent.centroid.x + dx,
+    y: continent.centroid.y + dy,
+  };
+
+  for (const other of allContinents) {
+    if (other.id === continent.id) {
+      continue;
+    }
+    if (!rectsOverlapWithPad(movedBounds, other.bounds, 0.02)) {
+      continue;
+    }
+    if (
+      isPointInsideContinent(movedCentroid.x, movedCentroid.y, other) ||
+      isPointInsidePolygonRing(other.centroid.x, other.centroid.y, movedVertices)
+    ) {
+      return {
+        valid: false,
+        reason: `Cannot collide with ${other.name} — keep continents separated by open sea.`,
+      };
+    }
+    for (const pt of movedVertices) {
+      if (isPointInsideContinent(pt.x, pt.y, other)) {
+        return {
+          valid: false,
+          reason: `Cannot collide with ${other.name} — keep continents separated by open sea.`,
+        };
+      }
+    }
+    for (let j = 0; j < other.points.length - 1; j += 1) {
+      const ePt = other.points[j]!;
+      if (isPointInsidePolygonRing(ePt.x, ePt.y, movedVertices)) {
+        return {
+          valid: false,
+          reason: `Cannot collide with ${other.name} — keep continents separated by open sea.`,
+        };
+      }
+    }
+    for (let i = 0; i < movedRing.length - 1; i += 1) {
+      const a1 = movedRing[i]!;
+      const a2 = movedRing[i + 1]!;
+      for (let j = 0; j < other.points.length - 1; j += 1) {
+        const b1 = other.points[j]!;
+        const b2 = other.points[j + 1]!;
+        if (segmentsIntersect2d(a1, a2, b1, b2)) {
+          return {
+            valid: false,
+            reason: `Coastline collides with ${other.name} — keep continents separated.`,
+          };
+        }
+      }
+    }
+  }
+
+  for (const town of outsideTowns) {
+    const townMax = getTownBounds(town, 2);
+    if (!rectsOverlapWithPad(movedBounds, townMax, 0.02)) {
+      continue;
+    }
+    if (
+      isPointInsidePolygonRing(town.centerX, town.centerY, movedVertices) ||
+      doesRectIntersectPolygonBoundary(townMax, movedRing)
+    ) {
+      return {
+        valid: false,
+        reason: `Continent cannot collide with ${town.name}.`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+export function translateContinentRecord(
+  continent: ContinentRecord,
+  dx: number,
+  dy: number,
+): void {
+  for (const pt of continent.points) {
+    pt.x += dx;
+    pt.y += dy;
+  }
+  continent.centroid.x += dx;
+  continent.centroid.y += dy;
+  continent.bounds.minX += dx;
+  continent.bounds.maxX += dx;
+  continent.bounds.minY += dy;
+  continent.bounds.maxY += dy;
+}
+
 export function validateNewTownPlacement(
   centerX: number,
   centerY: number,
@@ -798,31 +1034,22 @@ export function deleteTownFromState(
     };
   }
   const town = state.towns[idx]!;
+  // The Capital town (home of the Main Building & Ruler) can never be deleted.
+  if (town.isCapital) {
+    return {
+      ok: false,
+      town,
+      deletedCapital: false,
+    };
+  }
   const townBounds = getTownBounds(town);
   state.towns.splice(idx, 1);
-
-  const deletedCapital = town.isCapital;
-  const inheritedCapitalTier = town.capitalTier;
-  let promotedCapitalTown: TownRecord | undefined;
-  if (
-    deletedCapital &&
-    state.towns.length > 0 &&
-    !state.towns.some((t) => t.isCapital)
-  ) {
-    promotedCapitalTown = state.towns[0]!;
-    promotedCapitalTown.isCapital = true;
-    promotedCapitalTown.capitalTier = Math.max(
-      promotedCapitalTown.capitalTier,
-      inheritedCapitalTier,
-    ) as CapitalUpgradeTier;
-  }
 
   return {
     ok: true,
     town,
     townBounds,
-    deletedCapital,
-    ...(promotedCapitalTown ? { promotedCapitalTown } : {}),
+    deletedCapital: false,
   };
 }
 
@@ -832,7 +1059,7 @@ export interface DeleteContinentResult {
   deletedTowns: TownRecord[];
   deletedTownBounds: WorldRect[];
   deletedCapital: boolean;
-  promotedCapitalTown?: TownRecord;
+  preservedCapitalTown?: TownRecord;
 }
 
 export function deleteContinentFromState(
@@ -854,19 +1081,21 @@ export function deleteContinentFromState(
   const deletedTowns: TownRecord[] = [];
   const deletedTownBounds: WorldRect[] = [];
   const remainingTowns: TownRecord[] = [];
-  let deletedCapital = false;
-  let inheritedCapitalTier: CapitalUpgradeTier = 0;
+  let preservedCapitalTown: TownRecord | undefined;
 
   for (const town of state.towns) {
     const inside =
       town.continentId === continent.id ||
       isPointInsideContinent(town.centerX, town.centerY, continent);
     if (inside) {
-      deletedTowns.push(town);
-      deletedTownBounds.push(getTownBounds(town));
       if (town.isCapital) {
-        deletedCapital = true;
-        inheritedCapitalTier = town.capitalTier;
+        // Deleting the continent holding the Capital NEVER deletes the Capital town itself!
+        delete town.continentId;
+        preservedCapitalTown = town;
+        remainingTowns.push(town);
+      } else {
+        deletedTowns.push(town);
+        deletedTownBounds.push(getTownBounds(town));
       }
     } else {
       remainingTowns.push(town);
@@ -874,20 +1103,6 @@ export function deleteContinentFromState(
   }
 
   state.towns = remainingTowns;
-
-  let promotedCapitalTown: TownRecord | undefined;
-  if (
-    deletedCapital &&
-    state.towns.length > 0 &&
-    !state.towns.some((t) => t.isCapital)
-  ) {
-    promotedCapitalTown = state.towns[0]!;
-    promotedCapitalTown.isCapital = true;
-    promotedCapitalTown.capitalTier = Math.max(
-      promotedCapitalTown.capitalTier,
-      inheritedCapitalTier,
-    ) as CapitalUpgradeTier;
-  }
 
   if (state.activeContinentId === continent.id) {
     state.activeContinentId = state.continents[0]?.id ?? null;
@@ -898,8 +1113,8 @@ export function deleteContinentFromState(
     continent,
     deletedTowns,
     deletedTownBounds,
-    deletedCapital,
-    ...(promotedCapitalTown ? { promotedCapitalTown } : {}),
+    deletedCapital: false,
+    ...(preservedCapitalTown ? { preservedCapitalTown } : {}),
   };
 }
 
@@ -956,15 +1171,15 @@ export function getNextCapitalOrWorldUpgrade(
     };
   }
 
-  // Stage 4: After Continent progression -> Folded Parchment edges.
+  // Stage 4: After Continent progression -> Grand Atlas Chart expansion.
   if (state.worldStage === "continents") {
     const hasContinent = state.continents.length > 0;
     return {
       kind: "folded_parchment",
-      label: "Unfold Grand Parchment",
-      shortLabel: "Folded Parchment",
+      label: "Expand Grand Atlas",
+      shortLabel: "Grand Atlas",
       description:
-        "Unfolds the grand cartographer's sheet, expanding map size and revealing folded parchment edges.",
+        "Expands your playable realm chart across a wider expanse of the master parchment sheet for new continents and seas.",
       cost: { ...FOLDED_PARCHMENT_UPGRADE_COST },
       requiresContinent: true,
       ...(hasContinent

@@ -33,6 +33,14 @@ import {
   type ActiveInkPenPhase,
 } from "./activeInkPen";
 import {
+  createInkPaintingProgress,
+  createInkTimingCalibrator,
+  recordInkPaintingCompletion,
+  stepInkPaintingProgress,
+  type InkPaintingKind,
+  type InkPaintingProgressState,
+} from "./inkProgress";
+import {
   buildCategorySummaries,
   CATALOG_ALL_FILTER,
   CATALOG_FAVORITES_FILTER,
@@ -210,8 +218,11 @@ import {
   suggestNextContinentName,
   suggestNextTownName,
   TOWN_TIER_DIMENSIONS,
+  translateContinentRecord,
   validateClosedContinentLoop,
+  validateContinentMovePlacement,
   validateNewTownPlacement,
+  validateTownMovePlacement,
   type ContinentRecord,
   type MapZoomTier,
   type NewTownPlacementCheck,
@@ -337,6 +348,7 @@ export interface GenerateParchmentItemRequest {
   tier: number;
   role: ParchmentLayerRole;
   bypassCache?: boolean;
+  placementZone?: "town" | "wilderness" | "sea";
 }
 
 export type ParchmentItemGenerator = (
@@ -1486,7 +1498,42 @@ export function createParchmentLayer({
 
   const activeGenTag = document.createElement("div");
   activeGenTag.className = "parchment-region-tag";
+  activeGenTag.hidden = true;
   activeGenFrame.append(activeGenFrameSvg, activeGenTag);
+
+  // --- Screen-Space Gamified Painting Progress Bar ([Ink Pen icon] [Bar] + timer & mishap notes) ---
+  const inkProgressHud = document.createElement("div");
+  inkProgressHud.id = "parchment-ink-progress-hud";
+  inkProgressHud.className = "parchment-ink-progress";
+  inkProgressHud.setAttribute("role", "status");
+  inkProgressHud.setAttribute("aria-live", "polite");
+  inkProgressHud.hidden = true;
+
+  const inkProgressMain = document.createElement("div");
+  inkProgressMain.className = "parchment-ink-progress-main";
+
+  const inkProgressIcon = createInkIconElement("tool-draw", {
+    size: 22,
+    className: "parchment-ink-progress-icon",
+  });
+
+  const inkProgressTrack = document.createElement("div");
+  inkProgressTrack.className = "parchment-ink-progress-track";
+  const inkProgressFill = document.createElement("div");
+  inkProgressFill.className = "parchment-ink-progress-fill";
+  inkProgressTrack.appendChild(inkProgressFill);
+
+  const inkProgressTime = document.createElement("span");
+  inkProgressTime.className = "parchment-ink-progress-time";
+  inkProgressTime.textContent = "15s";
+
+  inkProgressMain.append(inkProgressIcon, inkProgressTrack, inkProgressTime);
+
+  const inkProgressNote = document.createElement("div");
+  inkProgressNote.className = "parchment-ink-progress-note";
+  inkProgressNote.textContent = "Inking parchment…";
+
+  inkProgressHud.append(inkProgressMain, inkProgressNote);
 
   const regionWarning = document.createElement("div");
   regionWarning.className = "parchment-region-warning";
@@ -2334,6 +2381,15 @@ export function createParchmentLayer({
   );
   townDockZoomBtn.dataset["realmAction"] = "town-zoom-in";
 
+  const townDockMoveBtn = createActionCircleButton(
+    ACTION_GLYPHS.adjust,
+    "Adjust Town Position",
+    "Adjust town position — drag to move town & everything inside",
+    "default",
+  );
+  townDockMoveBtn.classList.add("parchment-circle-btn--sm");
+  townDockMoveBtn.dataset["realmAction"] = "town-move";
+
   const townDockRenameBtn = createInkIconCircleButton(
     "action-rename",
     "Rename Town",
@@ -2365,6 +2421,7 @@ export function createParchmentLayer({
 
   townDockRing.append(
     townDockUpgradeBtn,
+    townDockMoveBtn,
     townDockRenameBtn,
     townDockZoomBtn,
     townDockDeleteBtn,
@@ -2389,7 +2446,7 @@ export function createParchmentLayer({
   const continentDockUpgradeBtn = createInkIconCircleButton(
     "action-city-upgrade",
     "Upgrade Realm Atlas",
-    "Advance to Folded Parchment or Wooden Table cap",
+    "Expand the Grand Atlas or Master's Oak Table cap",
     "primary",
     22,
   );
@@ -2403,6 +2460,15 @@ export function createParchmentLayer({
     20,
   );
   continentDockRenameBtn.dataset["realmAction"] = "continent-rename";
+
+  const continentDockMoveBtn = createActionCircleButton(
+    ACTION_GLYPHS.adjust,
+    "Adjust Continent Position",
+    "Adjust continent position — drag to move continent & everything inside",
+    "default",
+  );
+  continentDockMoveBtn.classList.add("parchment-circle-btn--sm");
+  continentDockMoveBtn.dataset["realmAction"] = "continent-move";
 
   const continentDockZoomBtn = createInkIconCircleButton(
     "action-locate",
@@ -2435,6 +2501,7 @@ export function createParchmentLayer({
 
   continentDockRing.append(
     continentDockUpgradeBtn,
+    continentDockMoveBtn,
     continentDockRenameBtn,
     continentDockZoomBtn,
     continentDockDeleteBtn,
@@ -2608,6 +2675,7 @@ export function createParchmentLayer({
     continentActionDock,
     townFoundCard,
     continentConfirmCard,
+    inkProgressHud,
     deleteConfirmOverlay,
     resourceFlyLayer,
   );
@@ -3144,6 +3212,22 @@ export function createParchmentLayer({
   let realmState: RealmProgressionState = createInitialRealmState();
   let selectedTownId: string | null = null;
   let selectedContinentId: string | null = null;
+  let adjustingTownId: string | null = null;
+  let adjustingContinentId: string | null = null;
+  let realmMoveDragState:
+    | {
+        kind: "town" | "continent";
+        targetId: string;
+        pointerId: number;
+        lastClientX: number;
+        lastClientY: number;
+        townIds: string[];
+        itemIds: string[];
+        roadIds: string[];
+        outsideTownIds: string[];
+        moved: boolean;
+      }
+    | undefined;
   let townHoverPreview:
     | { centerX: number; centerY: number; check: NewTownPlacementCheck }
     | undefined;
@@ -3302,6 +3386,127 @@ export function createParchmentLayer({
     },
   });
 
+  const inkTimingCalibrator = createInkTimingCalibrator(20);
+  let inkProgressState: InkPaintingProgressState | undefined;
+  let inkProgressRafId: number | undefined;
+
+  const positionInkProgressHud = (screenRect: RectBox): void => {
+    // Stay strictly anchored to the drawing's exact position on the parchment (never clamp to viewport or chase camera!).
+    const cx = screenRect.left + screenRect.width * 0.5;
+    const cy = screenRect.top - 12;
+    inkProgressHud.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+  };
+
+  const renderInkProgressFrame = (): void => {
+    inkProgressRafId = undefined;
+    if (!inkProgressState) {
+      inkProgressHud.hidden = true;
+      return;
+    }
+    const snap = stepInkPaintingProgress(inkProgressState, performance.now());
+    inkProgressFill.style.width = `${(snap.progress * 100).toFixed(1)}%`;
+    inkProgressTime.textContent = `${snap.remainingSeconds}s`;
+    inkProgressNote.textContent = snap.noteText;
+    inkProgressHud.dataset["mishap"] = snap.isMishapActive ? "true" : "false";
+    if (snap.mishapTriggered) {
+      delete inkProgressHud.dataset["mishapPulse"];
+      void inkProgressHud.offsetWidth;
+      inkProgressHud.dataset["mishapPulse"] = "true";
+    }
+    inkProgressRafId = window.requestAnimationFrame(renderInkProgressFrame);
+  };
+
+  const waitForInkProgressCompletion = async (options: {
+    cached?: boolean;
+    isAborted: () => boolean;
+  }): Promise<void> => {
+    const state = inkProgressState;
+    if (!state) {
+      return;
+    }
+    // Always record the real Espresso API completion time right when AI finishes so calibration stays accurate!
+    if (!state.latencyRecorded) {
+      const actualMs = Math.max(0, performance.now() - state.startedAtMs);
+      recordInkPaintingCompletion(inkTimingCalibrator, actualMs, {
+        ...(options.cached !== undefined ? { cached: options.cached } : {}),
+      });
+      state.latencyRecorded = true;
+    }
+    // Never cut the painting animation short early when AI beats the counter — let the bar finish naturally!
+    state.readyToFinish = true;
+    while (!options.isAborted() && inkProgressState === state) {
+      const remainingMs =
+        state.startedAtMs + state.targetDurationMs - performance.now();
+      if (remainingMs <= 0) {
+        break;
+      }
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, Math.min(80, Math.ceil(remainingMs)));
+      });
+    }
+  };
+
+  const startInkProgress = (input: {
+    screenRect: RectBox;
+    sizeRatio: number;
+    kind: InkPaintingKind;
+    label: string;
+    isMainBuilding?: boolean;
+  }): void => {
+    if (inkProgressRafId !== undefined) {
+      window.cancelAnimationFrame(inkProgressRafId);
+      inkProgressRafId = undefined;
+    }
+    inkProgressState = createInkPaintingProgress({
+      nowMs: performance.now(),
+      sizeRatio: input.sizeRatio,
+      kind: input.kind,
+      baseLabel: input.label,
+      calibrator: inkTimingCalibrator,
+      ...(input.isMainBuilding ? { isMainBuilding: true } : {}),
+    });
+    inkProgressHud.hidden = false;
+    delete inkProgressHud.dataset["mishap"];
+    delete inkProgressHud.dataset["mishapPulse"];
+    positionInkProgressHud(input.screenRect);
+    renderInkProgressFrame();
+  };
+
+  const updateInkProgressLabel = (label: string): void => {
+    if (!inkProgressState) {
+      return;
+    }
+    inkProgressState.baseLabel = label;
+  };
+
+  const updateInkProgressRect = (screenRect: RectBox): void => {
+    if (!inkProgressState || inkProgressHud.hidden) {
+      return;
+    }
+    positionInkProgressHud(screenRect);
+  };
+
+  const stopInkProgress = (options?: {
+    completed?: boolean;
+    cached?: boolean;
+  }): void => {
+    if (options?.completed && inkProgressState && !inkProgressState.latencyRecorded) {
+      const actualMs = Math.max(0, performance.now() - inkProgressState.startedAtMs);
+      recordInkPaintingCompletion(inkTimingCalibrator, actualMs, {
+        ...(options.cached !== undefined ? { cached: options.cached } : {}),
+      });
+      inkProgressState.latencyRecorded = true;
+    }
+    inkProgressState = undefined;
+    if (inkProgressRafId !== undefined) {
+      window.cancelAnimationFrame(inkProgressRafId);
+      inkProgressRafId = undefined;
+    }
+    inkProgressHud.hidden = true;
+    delete inkProgressHud.dataset["mishap"];
+    delete inkProgressHud.dataset["mishapPulse"];
+  };
+
   const isPenBusy = (): boolean =>
     activeGeneration !== undefined || activeInkPen.isBusy();
 
@@ -3343,6 +3548,7 @@ export function createParchmentLayer({
     renderActiveGenerationFrame();
     const screenRect = worldRectToScreenRect(worldRect, camera, safeW, safeH);
     activeInkPen.updateTargetRect(screenRect);
+    updateInkProgressRect(screenRect);
   };
 
   const updateActiveGenerationLabel = (
@@ -3354,17 +3560,22 @@ export function createParchmentLayer({
     }
     gen.statusLabel = statusLabel;
     activeGenTag.textContent = statusLabel;
+    updateInkProgressLabel(statusLabel);
   };
 
   const finishActiveGeneration = (
     gen: ActiveGenerationState,
-    options?: { immediateReturn?: boolean },
+    options?: { immediateReturn?: boolean; completed?: boolean; cached?: boolean },
   ): boolean => {
     if (gen.aborted || activeGeneration !== gen) {
       return false;
     }
     activeGeneration = undefined;
     activeGenFrame.hidden = true;
+    stopInkProgress({
+      ...(options?.completed !== undefined ? { completed: options.completed } : {}),
+      ...(options?.cached !== undefined ? { cached: options.cached } : {}),
+    });
     activeInkPen.finish({
       immediateReturn: Boolean(options?.immediateReturn),
     });
@@ -3384,6 +3595,7 @@ export function createParchmentLayer({
       activeGeneration = undefined;
     }
     activeGenFrame.hidden = true;
+    stopInkProgress();
     activeInkPen.resetImmediate();
     syncPenBusyUi();
   };
@@ -5695,30 +5907,79 @@ export function createParchmentLayer({
     }
   };
 
+  const createFavStarSvg = (filled: boolean): SVGSVGElement => {
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("class", "parchment-fav-star-svg");
+    svg.setAttribute("aria-hidden", "true");
+    const star = document.createElementNS(SVG_NS, "path");
+    star.setAttribute(
+      "d",
+      "M10 2.1 L12.35 7.0 L17.7 7.75 L13.8 11.5 L14.75 16.85 L10 14.3 L5.25 16.85 L6.2 11.5 L2.3 7.75 L7.65 7.0 Z",
+    );
+    star.setAttribute("fill", filled ? "#e2a928" : "none");
+    star.setAttribute("stroke", "#1f1208");
+    star.setAttribute("stroke-width", filled ? "1.65" : "1.55");
+    star.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(star);
+    return svg;
+  };
+
+  const getCatalogEntriesForCurrentMode = (
+    kind: BlueprintKind,
+  ): ReadonlyArray<BlueprintEntry> => {
+    const allForKind = blueprintCatalog.getByKind(kind);
+    if (kind !== "structure") {
+      return allForKind;
+    }
+    if (activePenMode === "road" || activePenMode === "town" || activePenMode === "continent") {
+      return [];
+    }
+    return allForKind.filter((entry) => {
+      const effCat = entry.creationCategory ?? classifyCreationCategory(entry.subject);
+      if (activePenMode === "nature") {
+        return effCat === "nature";
+      }
+      if (activePenMode === "landmark") {
+        return effCat === "landmark";
+      }
+      // Structure pen mode: show only buildings/structures (never nature or outdoor landmarks)
+      return effCat !== "nature" && effCat !== "landmark";
+    });
+  };
+
   const renderCatalogSheet = (): void => {
     if (!catalogOpen) {
       return;
     }
 
-    const kindEntries = blueprintCatalog.getByKind(catalogKind);
-    // Hide the contextual catalog immediately whenever it has no remembered items.
+    const kindEntries = getCatalogEntriesForCurrentMode(catalogKind);
+    // Hide the contextual catalog immediately whenever it has no remembered items for this pen mode.
     if (kindEntries.length === 0) {
       setCatalogOpen(false);
       return;
     }
 
     const isNpcCatalog = catalogKind === "npc";
-    catalogSheet.dataset["catalogKind"] = catalogKind;
-    catalogTitleEl.textContent = isNpcCatalog
+    const modeTitle = isNpcCatalog
       ? "Remembered NPCs"
-      : "Remembered Buildings";
-    catalogSheet.setAttribute(
-      "aria-label",
-      isNpcCatalog ? "Remembered NPCs catalog" : "Remembered Buildings catalog",
-    );
-    catalogSearchInput.placeholder = isNpcCatalog
+      : activePenMode === "nature"
+        ? "Remembered Nature"
+        : activePenMode === "landmark"
+          ? "Remembered Landmarks"
+          : "Remembered Buildings";
+    const modePlaceholder = isNpcCatalog
       ? "Search NPCs, roles, loops…"
-      : "Search buildings, stats, tags…";
+      : activePenMode === "nature"
+        ? "Search trees, forests, rivers…"
+        : activePenMode === "landmark"
+          ? "Search wells, gates, arches…"
+          : "Search buildings, stats, tags…";
+    catalogSheet.dataset["catalogKind"] = catalogKind;
+    catalogTitleEl.textContent = modeTitle;
+    catalogSheet.setAttribute("aria-label", `${modeTitle} catalog`);
+    catalogSearchInput.placeholder = modePlaceholder;
 
     const favCount = kindEntries.reduce((acc, e) => acc + (e.favorite ? 1 : 0), 0);
     catalogSubtitleEl.textContent =
@@ -5752,7 +6013,7 @@ export function createParchmentLayer({
       iconBox.className = "parchment-catalog-cat-icon";
       iconBox.setAttribute("aria-hidden", "true");
       if (cat.id === CATALOG_FAVORITES_FILTER) {
-        iconBox.appendChild(createInkIconElement("badge-star", { size: 14 }));
+        iconBox.appendChild(createFavStarSvg(true));
         iconBox.classList.add("parchment-catalog-cat-star");
       } else if (cat.iconPreviewSvg) {
         const previewUrl = getCatalogPreviewDataUrl(
@@ -5893,14 +6154,7 @@ export function createParchmentLayer({
         entry.favorite ? "Unstar favorite" : "Star as favorite",
         "top",
       );
-      favBtn.appendChild(
-        createInkIconElement("badge-star", {
-          size: 13,
-          className: entry.favorite
-            ? "parchment-fav-star parchment-fav-star--active"
-            : "parchment-fav-star",
-        }),
-      );
+      favBtn.appendChild(createFavStarSvg(entry.favorite));
       favBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         blueprintCatalog.toggleFavorite(entry.id);
@@ -6143,7 +6397,7 @@ export function createParchmentLayer({
   };
 
   const openContextualCatalog = (kind: BlueprintKind): boolean => {
-    if (blueprintCatalog.getByKind(kind).length === 0) {
+    if (getCatalogEntriesForCurrentMode(kind).length === 0) {
       setCatalogOpen(false);
       return false;
     }
@@ -6622,11 +6876,13 @@ export function createParchmentLayer({
 
       const isActive = continent.id === realmState.activeContinentId;
       const isSelected = continent.id === selectedContinentId;
+      const isAdjustingCont = continent.id === adjustingContinentId;
       const group = document.createElementNS(SVG_NS, "g");
       group.setAttribute("class", "parchment-continent-group");
       group.dataset["continentId"] = continent.id;
       group.dataset["active"] = isActive ? "true" : "false";
       group.dataset["selected"] = isSelected ? "true" : "false";
+      group.dataset["adjusting"] = isAdjustingCont ? "true" : "false";
 
       // Clickable landmass hit fill (subtle warm parchment tone; multiply-friendly)
       const hitFill = document.createElementNS(SVG_NS, "path");
@@ -6709,6 +6965,9 @@ export function createParchmentLayer({
           return;
         }
         selectContinent(continent.id);
+        if (adjustingContinentId === continent.id) {
+          startContinentMoveDrag(continent, ev.pointerId, ev.clientX, ev.clientY);
+        }
       });
 
       continentsCommittedGroup.appendChild(group);
@@ -6740,11 +6999,13 @@ export function createParchmentLayer({
           hashTownSeed(town.id),
         );
         const isSelected = town.id === selectedTownId;
+        const isAdjustingTown = town.id === adjustingTownId;
         const g = document.createElementNS(SVG_NS, "g");
         g.setAttribute("class", "parchment-town-group");
         g.dataset["townId"] = town.id;
         g.dataset["capital"] = town.isCapital ? "true" : "false";
         g.dataset["selected"] = isSelected ? "true" : "false";
+        g.dataset["adjusting"] = isAdjustingTown ? "true" : "false";
 
         // Hit rectangle for whole-town selection at overview zoom
         const hitRect = document.createElementNS(SVG_NS, "rect");
@@ -6983,6 +7244,18 @@ export function createParchmentLayer({
           );
         }
 
+        // Hide delete button on the Capital town (Capital can never be deleted!)
+        townDockDeleteBtn.hidden = town.isCapital;
+        const isMovingTown = adjustingTownId === town.id;
+        townDockMoveBtn.dataset["active"] = isMovingTown ? "true" : "false";
+        setInkTooltip(
+          townDockMoveBtn,
+          isMovingTown
+            ? "Done adjusting town position"
+            : "Adjust town position — drag to move town & everything inside",
+          "top",
+        );
+
         townActionDock.hidden = false;
         const sc = worldNormToScreen(town.centerX, bounds.minY, camera, safeW, safeH);
         const dockX = clamp(sc.x, 128, Math.max(128, safeW - 128));
@@ -7033,6 +7306,16 @@ export function createParchmentLayer({
           );
         }
 
+        const isMovingContinent = adjustingContinentId === continent.id;
+        continentDockMoveBtn.dataset["active"] = isMovingContinent ? "true" : "false";
+        setInkTooltip(
+          continentDockMoveBtn,
+          isMovingContinent
+            ? "Done adjusting continent position"
+            : "Adjust continent position — drag to move continent & everything inside",
+          "top",
+        );
+
         continentActionDock.hidden = false;
         const sc = worldNormToScreen(continent.centroid.x, continent.centroid.y, camera, safeW, safeH);
         const dockX = clamp(sc.x, 140, Math.max(140, safeW - 140));
@@ -7082,10 +7365,12 @@ export function createParchmentLayer({
     const next = townId && realmState.towns.some((t) => t.id === townId) ? townId : null;
     if (next) {
       selectedContinentId = null;
+      adjustingContinentId = null;
       onRealmDeselectItems();
     }
     if (next !== selectedTownId) {
       townRenameUi.form.hidden = true;
+      adjustingTownId = null;
     }
     selectedTownId = next;
     renderTownsLayer();
@@ -7100,6 +7385,7 @@ export function createParchmentLayer({
         : null;
     if (next) {
       selectedTownId = null;
+      adjustingTownId = null;
       realmState.activeContinentId = next;
       onRealmDeselectItems();
       const chosen = realmState.continents.find((c) => c.id === next);
@@ -7113,12 +7399,327 @@ export function createParchmentLayer({
     }
     if (next !== selectedContinentId) {
       continentRenameUi.form.hidden = true;
+      adjustingContinentId = null;
     }
     selectedContinentId = next;
     renderContinentsLayer();
     renderTownsLayer();
     updateRealmSelectionOverlays();
   };
+
+  const shiftItemByDelta = (item: ParchmentItemState, dx: number, dy: number): void => {
+    item.centerX += dx;
+    item.centerY += dy;
+    if (item.npcRuntime) {
+      item.npcRuntime.homeX += dx;
+      item.npcRuntime.homeY += dy;
+      item.npcRuntime.fromX += dx;
+      item.npcRuntime.fromY += dy;
+      item.npcRuntime.targetX += dx;
+      item.npcRuntime.targetY += dy;
+      if (item.npcRuntime.waypoints.length > 0) {
+        item.npcRuntime.waypoints = item.npcRuntime.waypoints.map((pt) => ({
+          x: pt.x + dx,
+          y: pt.y + dy,
+        }));
+      }
+    }
+  };
+
+  const shiftRoadByDelta = (road: ParchmentRoad, dx: number, dy: number): void => {
+    for (const pt of road.points) {
+      pt.x += dx;
+      pt.y += dy;
+    }
+  };
+
+  const collectAllContentsForContinentMove = (continent: Readonly<ContinentRecord>) => {
+    const townIds: string[] = [];
+    const outsideTownIds: string[] = [];
+    const insideTownBounds: Array<ReturnType<typeof getTownBounds>> = [];
+    for (const town of realmState.towns) {
+      if (
+        town.continentId === continent.id ||
+        isPointInsideContinent(town.centerX, town.centerY, continent)
+      ) {
+        townIds.push(town.id);
+        insideTownBounds.push(getTownBounds(town));
+      } else {
+        outsideTownIds.push(town.id);
+      }
+    }
+    const itemIds: string[] = [];
+    for (const item of items.values()) {
+      if (
+        isPointInsideContinent(item.centerX, item.centerY, continent) ||
+        insideTownBounds.some((b) => isPointInsideRect(item.centerX, item.centerY, b))
+      ) {
+        itemIds.push(item.id);
+      }
+    }
+    const roadIds: string[] = [];
+    for (const road of roads.values()) {
+      if (
+        road.points.some(
+          (pt) =>
+            isPointInsideContinent(pt.x, pt.y, continent) ||
+            insideTownBounds.some((b) => isPointInsideRect(pt.x, pt.y, b)),
+        )
+      ) {
+        roadIds.push(road.id);
+      }
+    }
+    return { townIds, itemIds, roadIds, outsideTownIds };
+  };
+
+  const applyTownMoveDelta = (
+    town: TownRecord,
+    dx: number,
+    dy: number,
+    itemIds: ReadonlyArray<string>,
+    roadIds: ReadonlyArray<string>,
+  ): boolean => {
+    const candidates: ReadonlyArray<[number, number]> = [
+      [dx, dy],
+      [dx, 0],
+      [0, dy],
+    ];
+    let chosen: [number, number] | undefined;
+    for (const [cdx, cdy] of candidates) {
+      if (Math.abs(cdx) < 1e-6 && Math.abs(cdy) < 1e-6) continue;
+      const check = validateTownMovePlacement(
+        town,
+        town.centerX + cdx,
+        town.centerY + cdy,
+        realmState.towns,
+        targetBoundary,
+        realmState.continents,
+      );
+      if (check.valid) {
+        chosen = [cdx, cdy];
+        break;
+      }
+    }
+    if (!chosen) {
+      return false;
+    }
+    const [stepDx, stepDy] = chosen;
+    town.centerX = Number((town.centerX + stepDx).toFixed(5));
+    town.centerY = Number((town.centerY + stepDy).toFixed(5));
+    const { width: stageW, height: stageH } = getStageSize();
+    for (const itemId of itemIds) {
+      const it = items.get(itemId);
+      if (it) {
+        shiftItemByDelta(it, stepDx, stepDy);
+        layoutItem(it, stageW, stageH);
+      }
+    }
+    for (const roadId of roadIds) {
+      const rd = roads.get(roadId);
+      if (rd) {
+        shiftRoadByDelta(rd, stepDx, stepDy);
+      }
+    }
+    renderTownsLayer();
+    if (roadIds.length > 0) {
+      renderRoadsLayer();
+    }
+    updateRealmSelectionOverlays();
+    return true;
+  };
+
+  const applyContinentMoveDelta = (
+    continent: ContinentRecord,
+    dx: number,
+    dy: number,
+    townIds: ReadonlyArray<string>,
+    itemIds: ReadonlyArray<string>,
+    roadIds: ReadonlyArray<string>,
+    outsideTownIds: ReadonlyArray<string>,
+  ): boolean => {
+    const outsideTownSet = new Set(outsideTownIds);
+    const outsideTowns = realmState.towns.filter((t) => outsideTownSet.has(t.id));
+    const candidates: ReadonlyArray<[number, number]> = [
+      [dx, dy],
+      [dx, 0],
+      [0, dy],
+    ];
+    let chosen: [number, number] | undefined;
+    for (const [cdx, cdy] of candidates) {
+      if (Math.abs(cdx) < 1e-6 && Math.abs(cdy) < 1e-6) continue;
+      const check = validateContinentMovePlacement(
+        continent,
+        cdx,
+        cdy,
+        realmState.continents,
+        targetBoundary,
+        outsideTowns,
+      );
+      if (check.valid) {
+        chosen = [cdx, cdy];
+        break;
+      }
+    }
+    if (!chosen) {
+      return false;
+    }
+    const [stepDx, stepDy] = chosen;
+    translateContinentRecord(continent, stepDx, stepDy);
+    for (const tId of townIds) {
+      const t = realmState.towns.find((cand) => cand.id === tId);
+      if (t) {
+        t.centerX = Number((t.centerX + stepDx).toFixed(5));
+        t.centerY = Number((t.centerY + stepDy).toFixed(5));
+      }
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    for (const itemId of itemIds) {
+      const it = items.get(itemId);
+      if (it) {
+        shiftItemByDelta(it, stepDx, stepDy);
+        layoutItem(it, stageW, stageH);
+      }
+    }
+    for (const roadId of roadIds) {
+      const rd = roads.get(roadId);
+      if (rd) {
+        shiftRoadByDelta(rd, stepDx, stepDy);
+      }
+    }
+    renderContinentsLayer();
+    renderTownsLayer();
+    if (roadIds.length > 0) {
+      renderRoadsLayer();
+    }
+    updateRealmSelectionOverlays();
+    return true;
+  };
+
+  const startTownMoveDrag = (
+    town: Readonly<TownRecord>,
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    const bounds = getTownBounds(town);
+    const itemIds: string[] = [];
+    for (const item of items.values()) {
+      if (isPointInsideRect(item.centerX, item.centerY, bounds)) {
+        itemIds.push(item.id);
+      }
+    }
+    const roadIds: string[] = [];
+    for (const road of roads.values()) {
+      if (road.points.every((pt) => isPointInsideRect(pt.x, pt.y, bounds))) {
+        roadIds.push(road.id);
+      }
+    }
+    realmMoveDragState = {
+      kind: "town",
+      targetId: town.id,
+      pointerId,
+      lastClientX: clientX,
+      lastClientY: clientY,
+      townIds: [town.id],
+      itemIds,
+      roadIds,
+      outsideTownIds: [],
+      moved: false,
+    };
+    stage.dataset["draggingRealm"] = "true";
+  };
+
+  const startContinentMoveDrag = (
+    continent: Readonly<ContinentRecord>,
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    const captured = collectAllContentsForContinentMove(continent);
+    realmMoveDragState = {
+      kind: "continent",
+      targetId: continent.id,
+      pointerId,
+      lastClientX: clientX,
+      lastClientY: clientY,
+      townIds: captured.townIds,
+      itemIds: captured.itemIds,
+      roadIds: captured.roadIds,
+      outsideTownIds: captured.outsideTownIds,
+      moved: false,
+    };
+    stage.dataset["draggingRealm"] = "true";
+  };
+
+  const onWindowPointerMoveRealmDrag = (event: PointerEvent): void => {
+    if (!realmMoveDragState || realmMoveDragState.pointerId !== event.pointerId) {
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const z = Math.max(0.05, camera.zoom);
+    const dx = (event.clientX - realmMoveDragState.lastClientX) / Math.max(stageW * z, 1);
+    const dy = (event.clientY - realmMoveDragState.lastClientY) / Math.max(stageH * z, 1);
+    if (Math.abs(dx) < 1e-5 && Math.abs(dy) < 1e-5) {
+      return;
+    }
+
+    let movedNow = false;
+    if (realmMoveDragState.kind === "town") {
+      const town = realmState.towns.find((t) => t.id === realmMoveDragState?.targetId);
+      if (town) {
+        movedNow = applyTownMoveDelta(
+          town,
+          dx,
+          dy,
+          realmMoveDragState.itemIds,
+          realmMoveDragState.roadIds,
+        );
+      }
+    } else {
+      const cont = realmState.continents.find((c) => c.id === realmMoveDragState?.targetId);
+      if (cont) {
+        movedNow = applyContinentMoveDelta(
+          cont,
+          dx,
+          dy,
+          realmMoveDragState.townIds,
+          realmMoveDragState.itemIds,
+          realmMoveDragState.roadIds,
+          realmMoveDragState.outsideTownIds,
+        );
+      }
+    }
+
+    realmMoveDragState.lastClientX = event.clientX;
+    realmMoveDragState.lastClientY = event.clientY;
+    if (movedNow) {
+      realmMoveDragState.moved = true;
+    }
+  };
+
+  const endRealmMoveDrag = (event: PointerEvent): void => {
+    if (!realmMoveDragState || realmMoveDragState.pointerId !== event.pointerId) {
+      return;
+    }
+    const didMove = realmMoveDragState.moved;
+    const kind = realmMoveDragState.kind;
+    realmMoveDragState = undefined;
+    delete stage.dataset["draggingRealm"];
+    if (didMove) {
+      invalidateLandmarksCache();
+      retargetAllNpcRuntimes();
+      syncHousingCounterHud();
+      if (kind === "continent") {
+        const { width: stageW, height: stageH } = getStageSize();
+        applyCameraAndOverlays(stageW, stageH);
+      }
+      emitChange();
+    }
+  };
+
+  window.addEventListener("pointermove", onWindowPointerMoveRealmDrag);
+  window.addEventListener("pointerup", endRealmMoveDrag);
+  window.addEventListener("pointercancel", endRealmMoveDrag);
 
   const closeDeleteConfirm = (): void => {
     pendingDeleteAction = undefined;
@@ -7178,6 +7779,22 @@ export function createParchmentLayer({
   const confirmEraseItem = (itemId: string): void => {
     const target = items.get(itemId);
     if (!target) {
+      return;
+    }
+    if (target.isMainBuilding) {
+      showStatusMessage(
+        "Your Main Building cannot be deleted — use Redraw to restyle it for free.",
+        "warning",
+        3800,
+      );
+      return;
+    }
+    if (target.isRuler) {
+      showStatusMessage(
+        "Your Ruler cannot be deleted — use Redraw to restyle them for free.",
+        "warning",
+        3800,
+      );
       return;
     }
     const extra =
@@ -7248,7 +7865,23 @@ export function createParchmentLayer({
     if (!town) {
       return false;
     }
+    if (town.isCapital) {
+      showStatusMessage(
+        `Your Capital town "${town.name}" cannot be deleted.`,
+        "warning",
+        4000,
+      );
+      return false;
+    }
     const contents = collectTownContents(town);
+    if (contents.itemsInside.some((i) => i.isMainBuilding || i.isRuler)) {
+      showStatusMessage(
+        `Cannot delete "${town.name}" because it houses your Main Building or Ruler.`,
+        "warning",
+        4200,
+      );
+      return false;
+    }
     for (const item of contents.itemsInside) {
       removeItem(item.id);
     }
@@ -7303,13 +7936,10 @@ export function createParchmentLayer({
         `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
       );
     }
-    const promotedNote = res.promotedCapitalTown
-      ? ` ${res.promotedCapitalTown.name} is now your Capital.`
-      : "";
     showStatusMessage(
       erasedParts.length > 0
-        ? `Deleted town "${town.name}" along with ${erasedParts.join(", ")}.${promotedNote}`
-        : `Deleted town "${town.name}".${promotedNote}`,
+        ? `Deleted town "${town.name}" along with ${erasedParts.join(", ")}.`
+        : `Deleted town "${town.name}".`,
       "warning",
       4600,
     );
@@ -7317,7 +7947,23 @@ export function createParchmentLayer({
   };
 
   const confirmEraseTown = (town: Readonly<TownRecord>): void => {
+    if (town.isCapital) {
+      showStatusMessage(
+        `Your Capital town "${town.name}" cannot be deleted.`,
+        "warning",
+        4000,
+      );
+      return;
+    }
     const contents = collectTownContents(town);
+    if (contents.itemsInside.some((i) => i.isMainBuilding || i.isRuler)) {
+      showStatusMessage(
+        `Cannot delete "${town.name}" because it houses your Main Building or Ruler.`,
+        "warning",
+        4200,
+      );
+      return;
+    }
     const parts: string[] = [];
     if (contents.structureCount > 0) {
       parts.push(
@@ -7332,13 +7978,12 @@ export function createParchmentLayer({
         `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
       );
     }
-    const capitalNote = town.isCapital ? " This is your Capital town!" : "";
     requestDeleteWithConfirmation({
       title: `Delete Town "${town.name}"?`,
       message:
         parts.length > 0
-          ? `Warning: Deleting "${town.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalNote} This cannot be undone.`
-          : `Warning: Deleting "${town.name}" will permanently erase this town and everything inside it.${capitalNote} This cannot be undone.`,
+          ? `Warning: Deleting "${town.name}" will permanently delete everything inside it (${parts.join(", ")}). This cannot be undone.`
+          : `Warning: Deleting "${town.name}" will permanently erase this town and everything inside it. This cannot be undone.`,
       confirmLabel: "Delete Everything",
       destructive: true,
       onConfirm: () => {
@@ -7351,15 +7996,19 @@ export function createParchmentLayer({
     const townsInside: TownRecord[] = [];
     const townBoundsInside: Array<ReturnType<typeof getTownBounds>> = [];
     let capitalTown: TownRecord | undefined;
+    let capitalBounds: ReturnType<typeof getTownBounds> | undefined;
     for (const town of realmState.towns) {
       if (
         town.continentId === continent.id ||
         isPointInsideContinent(town.centerX, town.centerY, continent)
       ) {
-        townsInside.push(town);
-        townBoundsInside.push(getTownBounds(town));
         if (town.isCapital) {
+          // Capital town (and everything inside it) is ALWAYS preserved when deleting its continent!
           capitalTown = town;
+          capitalBounds = getTownBounds(town);
+        } else {
+          townsInside.push(town);
+          townBoundsInside.push(getTownBounds(town));
         }
       }
     }
@@ -7368,6 +8017,12 @@ export function createParchmentLayer({
     let structureCount = 0;
     let npcCount = 0;
     for (const item of items.values()) {
+      if (item.isMainBuilding || item.isRuler) {
+        continue;
+      }
+      if (capitalBounds && isPointInsideRect(item.centerX, item.centerY, capitalBounds)) {
+        continue;
+      }
       const inCont =
         isPointInsideContinent(item.centerX, item.centerY, continent) ||
         townBoundsInside.some((b) => isPointInsideRect(item.centerX, item.centerY, b));
@@ -7383,6 +8038,13 @@ export function createParchmentLayer({
 
     const roadsInside: ParchmentRoad[] = [];
     for (const road of roads.values()) {
+      // Keep roads belonging strictly inside the preserved Capital town safe.
+      if (
+        capitalBounds &&
+        road.points.every((pt) => isPointInsideRect(pt.x, pt.y, capitalBounds))
+      ) {
+        continue;
+      }
       const inCont = road.points.some(
         (pt) =>
           isPointInsideContinent(pt.x, pt.y, continent) ||
@@ -7425,15 +8087,17 @@ export function createParchmentLayer({
         `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
       );
     }
-    const capitalNote = contents.capitalTown
-      ? ` This includes your Capital (${contents.capitalTown.name})!`
+    const capitalSafeNote = contents.capitalTown
+      ? ` Your Capital (${contents.capitalTown.name}) and everything inside it will remain safe.`
       : "";
     requestDeleteWithConfirmation({
       title: `Delete Continent "${continent.name}"?`,
       message:
         parts.length > 0
-          ? `Warning: Deleting "${continent.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalNote} This cannot be undone.`
-          : `Warning: Deleting "${continent.name}" will permanently erase this continent and everything inside it. This cannot be undone.`,
+          ? `Warning: Deleting "${continent.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalSafeNote} This cannot be undone.`
+          : contents.capitalTown
+            ? `Warning: Deleting "${continent.name}" will erase this continent while keeping your Capital (${contents.capitalTown.name}) safe. This cannot be undone.`
+            : `Warning: Deleting "${continent.name}" will permanently erase this continent and everything inside it. This cannot be undone.`,
       confirmLabel: "Delete Everything",
       destructive: true,
       onConfirm: () => {
@@ -7510,13 +8174,13 @@ export function createParchmentLayer({
         `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
       );
     }
-    const promotedNote = res.promotedCapitalTown
-      ? ` ${res.promotedCapitalTown.name} is now your Capital.`
+    const safeNote = res.preservedCapitalTown
+      ? ` Capital "${res.preservedCapitalTown.name}" was kept safe.`
       : "";
     showStatusMessage(
       erasedParts.length > 0
-        ? `Deleted "${continent.name}" along with ${erasedParts.join(", ")}.${promotedNote}`
-        : `Deleted continent "${continent.name}".${promotedNote}`,
+        ? `Deleted "${continent.name}" along with ${erasedParts.join(", ")}.${safeNote}`
+        : `Deleted continent "${continent.name}".${safeNote}`,
       "warning",
       4600,
     );
@@ -7672,7 +8336,7 @@ export function createParchmentLayer({
       unlock_continents:
         "Continent Charter unlocked! Select Continent in the Ink Pen menu and trace a closed coastline loop from start to end.",
       folded_parchment:
-        "Grand Parchment unfolded! Folded parchment edges revealed across the expanded atlas.",
+        "Grand Atlas expanded! More of the master parchment sheet is now open to chart.",
       wooden_table:
         "Master's Wooden Table reached — maximum atlas size unlocked! Build freely across towns, wilderness, and continents.",
     };
@@ -7692,6 +8356,23 @@ export function createParchmentLayer({
     if (!town) return;
     selectTown(null);
     focusCameraOnWorldPoint(town.centerX, town.centerY, 1.15);
+  });
+  townDockMoveBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const town = realmState.towns.find((t) => t.id === selectedTownId);
+    if (!town) return;
+    townRenameUi.form.hidden = true;
+    adjustingContinentId = null;
+    adjustingTownId = adjustingTownId === town.id ? null : town.id;
+    renderTownsLayer();
+    updateRealmSelectionOverlays();
+    if (adjustingTownId === town.id) {
+      showStatusMessage(
+        `Adjusting "${town.name}" position — drag the town (or press Arrow keys) to move it inside its continent.`,
+        "info",
+        3400,
+      );
+    }
   });
   townDockRenameBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -7743,6 +8424,23 @@ export function createParchmentLayer({
     executeTownOrWorldUpgrade(
       realmState.towns.length > 0 ? getCapitalTown(realmState).id : undefined,
     );
+  });
+  continentDockMoveBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const continent = realmState.continents.find((c) => c.id === selectedContinentId);
+    if (!continent) return;
+    continentRenameUi.form.hidden = true;
+    adjustingTownId = null;
+    adjustingContinentId = adjustingContinentId === continent.id ? null : continent.id;
+    renderContinentsLayer();
+    updateRealmSelectionOverlays();
+    if (adjustingContinentId === continent.id) {
+      showStatusMessage(
+        `Adjusting "${continent.name}" position — drag the continent (or press Arrow keys) without colliding with other continents.`,
+        "info",
+        3600,
+      );
+    }
   });
   continentDockRenameBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -7963,8 +8661,25 @@ export function createParchmentLayer({
     const visibleSet = new Set<InkPenMode>(visibleModes);
 
     // Dynamically switch active pen mode if zooming into a tier where the previous mode isn't offered.
+    const prevMode = activePenMode;
     if (!visibleSet.has(activePenMode)) {
       activePenMode = visibleModes[0] ?? "nature";
+      // Cancel any in-progress draft/preview belonging to the now-disallowed mode so players
+      // can never carry a mode across zoom tiers where it is forbidden!
+      townHoverPreview = undefined;
+      dismissPendingTownFound();
+      dismissPendingContinent();
+      if (pendingRoad && !pendingRoad.generating) {
+        dismissPendingRoad();
+      }
+      if (pendingRegion && !pendingRegion.generating && pendingRegion.kind === "structure") {
+        dismissPendingRegion();
+      }
+      renderTownsLayer();
+      renderContinentsLayer();
+    }
+    if (activePenMode !== prevMode && catalogOpen && catalogKind === "structure") {
+      openContextualCatalog("structure");
     }
 
     stage.dataset["penMode"] = activePenMode;
@@ -8046,6 +8761,17 @@ export function createParchmentLayer({
       syncPenModeUi();
       return;
     }
+    const curZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const modeCheck = checkPenModeForZoomTier(nextMode, curZoomTier, realmState.worldStage);
+    if (!modeCheck.allowed) {
+      syncPenModeUi();
+      showStatusMessage(
+        modeCheck.reason || "This pen mode is not available at the current zoom level.",
+        "warning",
+        3600,
+      );
+      return;
+    }
     const changed = activePenMode !== nextMode;
     activePenMode = nextMode;
     if (activeTool !== "draw") {
@@ -8089,7 +8815,7 @@ export function createParchmentLayer({
       }
     } else {
       dismissPendingRoad();
-      if (!pendingRegion) {
+      if (!pendingRegion || (catalogOpen && catalogKind === "structure")) {
         openContextualCatalog("structure");
       }
       if (changed) {
@@ -8123,6 +8849,10 @@ export function createParchmentLayer({
     if (nextTool !== "draw") {
       dismissPendingTownFound();
       dismissPendingContinent();
+      if (nextTool !== "select") {
+        adjustingTownId = null;
+        adjustingContinentId = null;
+      }
       renderTownsLayer();
       renderContinentsLayer();
     }
@@ -9010,12 +9740,19 @@ export function createParchmentLayer({
     syncPendingRoadUi();
 
     const boundsRect = getRoadBoundsRect(roadDraft.points);
+    const roadPathLen = computePolylineLength(roadDraft.points);
     activeInkPen.start(boundsRect);
+    startInkProgress({
+      screenRect: boundsRect,
+      sizeRatio: clamp(roadPathLen * 0.08, 0.02, 0.35),
+      kind: "road",
+      label: `Inking ${promptText}…`,
+    });
     syncPenBusyUi();
     showStatusMessage(`Inking "${promptText}" along your traced path…`, "info");
 
     try {
-      const pathLen = computePolylineLength(roadDraft.points);
+      const pathLen = roadPathLen;
       const mapContext = getMapContext();
       const evalRes = evaluateStructure
         ? await evaluateStructure({
@@ -9194,6 +9931,13 @@ export function createParchmentLayer({
       }
       syncFoundingBanner();
       const midPt = samplePolylineAtFraction(newRoad.points, 0.5);
+      await waitForInkProgressCompletion({
+        cached: !swatchSvg,
+        isAborted: () => pendingRoad !== roadDraft,
+      });
+      if (pendingRoad !== roadDraft) {
+        return;
+      }
       activeInkPen.finish();
       dismissPendingRoad();
       renderRoadsLayer();
@@ -9223,6 +9967,7 @@ export function createParchmentLayer({
       syncPendingRoadUi();
       showStatusMessage(msg, "warning", 4600);
     } finally {
+      stopInkProgress();
       syncPenBusyUi();
     }
   };
@@ -9915,9 +10660,11 @@ export function createParchmentLayer({
     if (activeGeneration) {
       const screenRect = worldRectToScreenRect(activeGeneration.rect, camera, safeW, safeH);
       activeInkPen.updateTargetRect(screenRect);
+      updateInkProgressRect(screenRect);
     } else if (pendingRoad?.generating) {
       const screenRect = getRoadBoundsRect(pendingRoad.points);
       activeInkPen.updateTargetRect(screenRect);
+      updateInkProgressRect(screenRect);
     } else if (activeRedrawItemId) {
       const redrawItemRef = items.get(activeRedrawItemId);
       if (redrawItemRef) {
@@ -9933,7 +10680,9 @@ export function createParchmentLayer({
           safeW,
           safeH,
         );
-        activeInkPen.updateTargetRect(worldRectToScreenRect(worldBox, camera, safeW, safeH));
+        const screenRect = worldRectToScreenRect(worldBox, camera, safeW, safeH);
+        activeInkPen.updateTargetRect(screenRect);
+        updateInkProgressRect(screenRect);
       }
     }
   };
@@ -10549,19 +11298,24 @@ export function createParchmentLayer({
       return;
     }
 
-    // --- In-place commit for Canvas-Based Structure Redraw (strictly >= 0 delta cost) ---
+    // --- In-place commit for Canvas-Based Structure Redraw (strictly >= 0 delta cost; free & stat-locked for Main Building) ---
     if (preview.redrawTargetId) {
       const target = items.get(preview.redrawTargetId);
       if (!target) {
         discardPendingPreview(true);
         return;
       }
-      const deltaCost = clampNonNegativeBundle(preview.cost);
-      const spent = spendResources(progression, deltaCost);
-      if (!spent.ok) {
-        updatePreviewConfirmCard();
-        showStatusMessage(spent.message, "warning", 5200);
-        return;
+      const isProtectedStarterRedraw = target.isMainBuilding || target.isRuler;
+      const deltaCost: ResourceBundle = isProtectedStarterRedraw
+        ? { ink: 0, coins: 0, supplies: 0 }
+        : clampNonNegativeBundle(preview.cost);
+      if (!isProtectedStarterRedraw) {
+        const spent = spendResources(progression, deltaCost);
+        if (!spent.ok) {
+          updatePreviewConfirmCard();
+          showStatusMessage(spent.message, "warning", 5200);
+          return;
+        }
       }
 
       preview.element.remove();
@@ -10571,18 +11325,8 @@ export function createParchmentLayer({
       setCatalogOpen(false);
 
       const prevHousing = target.housingSlots;
-      const nextTotalCost = preview.revisedTotalCost
-        ? clampNonNegativeBundle(preview.revisedTotalCost)
-        : {
-            ink: target.cost.ink + deltaCost.ink,
-            coins: target.cost.coins + deltaCost.coins,
-            supplies: target.cost.supplies + deltaCost.supplies,
-          };
-
       target.rawSvg = preview.rawSvg;
       target.sanitized = preview.sanitized;
-      target.subject = preview.subject;
-      target.label = preview.label;
       target.cacheKey = preview.cacheKey;
       target.centerX = preview.centerX;
       target.centerY = preview.centerY;
@@ -10590,27 +11334,39 @@ export function createParchmentLayer({
       target.regionBounds = preview.regionBounds
         ? { ...preview.regionBounds }
         : target.regionBounds;
-      target.cost = nextTotalCost;
-      target.housingSlots = preview.housingSlots;
-      target.visitYield = preview.visitYield ? { ...preview.visitYield } : undefined;
-      target.conversion = preview.conversion
-        ? {
-            input: { ...preview.conversion.input },
-            output: { ...preview.conversion.output },
-            trigger: preview.conversion.trigger,
-            description: preview.conversion.description,
-          }
-        : undefined;
-      target.workRoles = preview.workRoles ? [...preview.workRoles] : [];
-      target.supportsRest = preview.supportsRest ?? target.housingSlots > 0;
-      target.sizeCategory = preview.sizeCategory;
-      target.recommendedScale = preview.recommendedScale ?? target.recommendedScale;
       target.anchors = preview.anchors ?? target.anchors;
-      target.creationCategory =
-        preview.creationCategory ?? classifyCreationCategory(preview.subject);
       target.drawingPrompt = preview.drawingPrompt;
-      target.concealsInside = preview.concealsInside;
-      target.economySummary = preview.summary;
+
+      if (!isProtectedStarterRedraw) {
+        const nextTotalCost = preview.revisedTotalCost
+          ? clampNonNegativeBundle(preview.revisedTotalCost)
+          : {
+              ink: target.cost.ink + deltaCost.ink,
+              coins: target.cost.coins + deltaCost.coins,
+              supplies: target.cost.supplies + deltaCost.supplies,
+            };
+        target.subject = preview.subject;
+        target.label = preview.label;
+        target.cost = nextTotalCost;
+        target.housingSlots = preview.housingSlots;
+        target.visitYield = preview.visitYield ? { ...preview.visitYield } : undefined;
+        target.conversion = preview.conversion
+          ? {
+              input: { ...preview.conversion.input },
+              output: { ...preview.conversion.output },
+              trigger: preview.conversion.trigger,
+              description: preview.conversion.description,
+            }
+          : undefined;
+        target.workRoles = preview.workRoles ? [...preview.workRoles] : [];
+        target.supportsRest = preview.supportsRest ?? target.housingSlots > 0;
+        target.sizeCategory = preview.sizeCategory;
+        target.recommendedScale = preview.recommendedScale ?? target.recommendedScale;
+        target.creationCategory =
+          preview.creationCategory ?? classifyCreationCategory(preview.subject);
+        target.concealsInside = preview.concealsInside;
+        target.economySummary = preview.summary;
+      }
       target.rasterUrl = undefined;
       target.rasterWidth = 0;
       target.rasterHeight = 0;
@@ -11966,9 +12722,11 @@ export function createParchmentLayer({
     const isQuestGatedAction = foundingStageNow !== "founded";
 
     // Structure / Map / NPC circular buttons
-    const redrawCostLabel = progression.sandboxMode
-      ? "Free"
-      : formatCostShort(REDRAW_COST);
+    const isProtectedStarter = selected.isMainBuilding || selected.isRuler;
+    const redrawCostLabel =
+      progression.sandboxMode || isProtectedStarter
+        ? "Free"
+        : formatCostShort(REDRAW_COST);
     redrawBtn.hidden = !canGenerate || isQuestGatedAction;
     redrawBtn.disabled = isBusy || isPenBusy();
     setInkTooltip(
@@ -11977,9 +12735,13 @@ export function createParchmentLayer({
         ? "Redrawing ink artwork…"
         : isPenBusy()
           ? "Ink pen is currently drawing — wait for it to return"
-          : isNpc
-          ? `Redraw NPC portrait (${redrawCostLabel})`
-          : "Redraw on sketch canvas — edit ink/text with Gemini delta pricing (≥ 0)",
+          : selected.isRuler
+            ? "Redraw Ruler portrait (Free — keeps all stats)"
+            : selected.isMainBuilding
+              ? "Redraw Main Building on sketch canvas (Free — keeps all stats)"
+              : isNpc
+                ? `Redraw NPC portrait (${redrawCostLabel})`
+                : "Redraw on sketch canvas — edit ink/text with Gemini delta pricing (≥ 0)",
       "top",
     );
 
@@ -11995,8 +12757,8 @@ export function createParchmentLayer({
       "top",
     );
 
-    removeBtn.hidden = isQuestGatedAction;
-    removeBtn.disabled = isBusy;
+    removeBtn.hidden = isQuestGatedAction || isProtectedStarter;
+    removeBtn.disabled = isBusy || isProtectedStarter;
     setInkTooltip(
       removeBtn,
       isNpc ? "Dismiss & erase NPC (frees housing)" : "Erase structure (Delete)",
@@ -12175,6 +12937,10 @@ export function createParchmentLayer({
       scheduleItemRaster(item, box.width * rasterZoom, box.height * rasterZoom);
     }
 
+    const nextProtected = item.isMainBuilding || item.isRuler ? "true" : "false";
+    if (item.element.dataset["protected"] !== nextProtected) {
+      item.element.dataset["protected"] = nextProtected;
+    }
     const nextSelected = item.id === selectedId ? "true" : "false";
     if (item.element.dataset["selected"] !== nextSelected) {
       item.element.dataset["selected"] = nextSelected;
@@ -12429,7 +13195,7 @@ export function createParchmentLayer({
       return false;
     }
     const item = items.get(id);
-    if (!item) {
+    if (!item || item.isMainBuilding || item.isRuler) {
       return false;
     }
     item.element.remove();
@@ -12507,6 +13273,10 @@ export function createParchmentLayer({
     realmState = createInitialRealmState();
     selectedTownId = null;
     selectedContinentId = null;
+    adjustingTownId = null;
+    adjustingContinentId = null;
+    realmMoveDragState = undefined;
+    delete stage.dataset["draggingRealm"];
     closeDeleteConfirm();
     deleteConfirmSkipUntilMs = 0;
     dismissPendingTownFound();
@@ -13020,12 +13790,15 @@ export function createParchmentLayer({
       return;
     }
 
-    const spend = spendResources(progression, REDRAW_COST);
-    if (!spend.ok) {
-      showStatusMessage(spend.message, "warning", 5200);
-      return;
+    const isFreeStarterRedraw = item.isRuler;
+    if (!isFreeStarterRedraw) {
+      const spend = spendResources(progression, REDRAW_COST);
+      if (!spend.ok) {
+        showStatusMessage(spend.message, "warning", 5200);
+        return;
+      }
+      emitProgressionChange();
     }
-    emitProgressionChange();
 
     item.busyAction = "redraw";
     activeRedrawItemId = id;
@@ -13044,10 +13817,21 @@ export function createParchmentLayer({
     );
     const npcBox = worldRectToScreenRect(npcWorldBox, camera, stageW, stageH);
     activeInkPen.start(npcBox);
+    startInkProgress({
+      screenRect: npcBox,
+      sizeRatio: (npcBox.width * npcBox.height) / Math.max(1, stageW * stageH),
+      kind: "redraw",
+      label: `Re-inking ${item.label}…`,
+    });
     syncPenBusyUi();
     layout();
     emitChange();
-    showStatusMessage(`Redrawing "${item.label}" in monochrome ink…`, "info");
+    showStatusMessage(
+      isFreeStarterRedraw
+        ? `Redrawing Ruler "${item.label}" in monochrome ink (Free — stats preserved)…`
+        : `Redrawing "${item.label}" in monochrome ink…`,
+      "info",
+    );
 
     try {
       const result = await generateItem({
@@ -13066,8 +13850,10 @@ export function createParchmentLayer({
       }
 
       if (!result.ok) {
-        refundResources(progression, REDRAW_COST);
-        emitProgressionChange();
+        if (!isFreeStarterRedraw) {
+          refundResources(progression, REDRAW_COST);
+          emitProgressionChange();
+        }
         activeInkPen.finish({ immediateReturn: true });
         showStatusMessage(formatApiError(result.error), "warning", 5200);
         return;
@@ -13077,23 +13863,41 @@ export function createParchmentLayer({
         monochromeInk: current.monochromeInk,
         silhouetteCutout: true,
       });
-      current.rawSvg = result.data.svg;
-      current.sanitized = prepared;
-      current.cacheKey = result.data.cacheKey;
-      current.rasterUrl = undefined;
-      current.rasterWidth = 0;
-      current.rasterHeight = 0;
-      current.rasterToken += 1;
-      current.imgElement.src = prepared.dataUrl;
-      triggerInkRevealOnElement(current.element);
+      await waitForInkProgressCompletion({
+        cached: result.data.cached,
+        isAborted: () => !items.has(id),
+      });
+      const liveCurrent = items.get(id);
+      if (!liveCurrent) {
+        activeInkPen.finish({ immediateReturn: true });
+        return;
+      }
+      liveCurrent.rawSvg = result.data.svg;
+      liveCurrent.sanitized = prepared;
+      liveCurrent.cacheKey = result.data.cacheKey;
+      liveCurrent.rasterUrl = undefined;
+      liveCurrent.rasterWidth = 0;
+      liveCurrent.rasterHeight = 0;
+      liveCurrent.rasterToken += 1;
+      liveCurrent.imgElement.src = prepared.dataUrl;
+      triggerInkRevealOnElement(liveCurrent.element);
+      stopInkProgress({ completed: true, cached: result.data.cached });
       activeInkPen.finish();
-      if (!progression.sandboxMode) {
+      if (!progression.sandboxMode && !isFreeStarterRedraw) {
         animateResourceBundleToLedger(current.centerX, current.centerY, REDRAW_COST, "spend");
       }
-      showStatusMessage(`Redrew "${current.label}" cleanly onto parchment.`, "info", 3000);
+      showStatusMessage(
+        isFreeStarterRedraw
+          ? `Redrew Ruler "${current.label}" cleanly onto parchment (Free — all stats preserved).`
+          : `Redrew "${current.label}" cleanly onto parchment.`,
+        "info",
+        3000,
+      );
     } catch (error) {
-      refundResources(progression, REDRAW_COST);
-      emitProgressionChange();
+      if (!isFreeStarterRedraw) {
+        refundResources(progression, REDRAW_COST);
+        emitProgressionChange();
+      }
       activeInkPen.finish({ immediateReturn: true });
       const msg = error instanceof Error ? error.message : "Failed to redraw SVG.";
       showStatusMessage(msg, "warning", 5200);
@@ -13101,6 +13905,7 @@ export function createParchmentLayer({
       if (activeRedrawItemId === id) {
         activeRedrawItemId = undefined;
       }
+      stopInkProgress();
       const current = items.get(id);
       if (current) {
         current.busyAction = undefined;
@@ -13488,7 +14293,25 @@ export function createParchmentLayer({
     activeGeneration = gen;
     renderActiveGenerationFrame();
     const screenTargetRect = worldRectToScreenRect(worldRect, camera, safeW, safeH);
+    const viewportSizeRatio =
+      (screenTargetRect.width * screenTargetRect.height) /
+      Math.max(1, safeW * safeH);
+    const isFoundingMainStart =
+      input.kind === "structure" &&
+      !input.redrawItemId &&
+      getActiveFoundingStage() === "need_main_building";
     activeInkPen.start(screenTargetRect);
+    startInkProgress({
+      screenRect: screenTargetRect,
+      sizeRatio: viewportSizeRatio,
+      kind: input.redrawItemId
+        ? "redraw"
+        : input.kind === "npc"
+          ? "npc"
+          : "structure",
+      label: input.statusLabel,
+      ...(isFoundingMainStart ? { isMainBuilding: true } : {}),
+    });
     syncPenBusyUi();
     return gen;
   };
@@ -13706,8 +14529,11 @@ export function createParchmentLayer({
             concealsInside: false,
           };
         }
-        // Double-clamp deltaCost >= 0 on the client as well so erasures never grant free refunds.
-        const deltaCost = clampNonNegativeBundle(evaluated.deltaCost);
+        const isMainBuildingRedraw = targetItem.isMainBuilding;
+        // Double-clamp deltaCost >= 0 on the client as well; Main Building redraw is always Free and preserves all stats!
+        const deltaCost: ResourceBundle = isMainBuildingRedraw
+          ? { ink: 0, coins: 0, supplies: 0 }
+          : clampNonNegativeBundle(evaluated.deltaCost);
         const resolvedSubject =
           finalEval.inferredSubject?.trim() ||
           rawText ||
@@ -13718,8 +14544,8 @@ export function createParchmentLayer({
           finalEval.drawingPrompt?.trim() ||
           (rawText ? `${targetItem.subject}, ${rawText}` : targetItem.subject);
 
-        updateActiveGenerationLabel(gen, `Re-inking "${resolvedSubject}"…`);
-        showStatusMessage(`Re-inking "${resolvedSubject}"…`, "info");
+        updateActiveGenerationLabel(gen, `Re-inking "${isMainBuildingRedraw ? targetItem.label : resolvedSubject}"…`);
+        showStatusMessage(`Re-inking "${isMainBuildingRedraw ? targetItem.label : resolvedSubject}"…`, "info");
 
         const drawRes = await generateItem({
           subject: drawingSubject,
@@ -13752,11 +14578,20 @@ export function createParchmentLayer({
         const centerX = clampedCenter.x;
         const centerY = clampedCenter.y;
 
-        finishActiveGeneration(gen);
+        await waitForInkProgressCompletion({
+          cached: drawRes.data.cached,
+          isAborted: () => gen.aborted || activeGeneration !== gen,
+        });
+        if (gen.aborted || activeGeneration !== gen) {
+          return;
+        }
+        finishActiveGeneration(gen, { completed: true, cached: drawRes.data.cached });
         openPreview({
           kind: "structure",
-          subject: resolvedSubject,
-          label: formatStructureLabel(resolvedSubject, MIN_STRUCTURE_TIER),
+          subject: isMainBuildingRedraw ? targetItem.subject : resolvedSubject,
+          label: isMainBuildingRedraw
+            ? targetItem.label
+            : formatStructureLabel(resolvedSubject, MIN_STRUCTURE_TIER),
           npcRole: undefined,
           role: targetItem.role,
           scaleLevel: targetItem.scaleLevel,
@@ -13773,39 +14608,67 @@ export function createParchmentLayer({
           },
           regionAreaRatio,
           cost: deltaCost,
-          revisedTotalCost: finalEval.cost,
-          housingSlots: targetItem.role === "structure" ? finalEval.housingSlots : 0,
+          revisedTotalCost: isMainBuildingRedraw ? { ...targetItem.cost } : finalEval.cost,
+          housingSlots: isMainBuildingRedraw
+            ? targetItem.housingSlots
+            : targetItem.role === "structure"
+              ? finalEval.housingSlots
+              : 0,
           housingCost: 0,
           foodUpkeep: 0,
-          visitYield: finalEval.visitYield,
-          ...(finalEval.conversion !== undefined
-            ? { conversion: finalEval.conversion }
+          visitYield: isMainBuildingRedraw
+            ? (targetItem.visitYield ? { ...targetItem.visitYield } : undefined)
+            : finalEval.visitYield,
+          ...((isMainBuildingRedraw ? targetItem.conversion : finalEval.conversion) !== undefined
+            ? {
+                conversion: isMainBuildingRedraw
+                  ? targetItem.conversion!
+                  : finalEval.conversion!,
+              }
             : {}),
-          ...(finalEval.workRoles !== undefined
-            ? { workRoles: finalEval.workRoles }
+          ...((isMainBuildingRedraw ? targetItem.workRoles : finalEval.workRoles) !== undefined
+            ? {
+                workRoles: isMainBuildingRedraw
+                  ? [...targetItem.workRoles]
+                  : finalEval.workRoles!,
+              }
             : {}),
-          ...(finalEval.supportsRest !== undefined
-            ? { supportsRest: finalEval.supportsRest }
-            : {}),
-          sizeCategory: finalEval.sizeCategory,
-          ...(finalEval.recommendedScale !== undefined
-            ? { recommendedScale: finalEval.recommendedScale }
+          supportsRest: isMainBuildingRedraw
+            ? targetItem.supportsRest
+            : finalEval.supportsRest ?? false,
+          sizeCategory: isMainBuildingRedraw
+            ? targetItem.sizeCategory
+            : finalEval.sizeCategory,
+          ...((isMainBuildingRedraw ? targetItem.recommendedScale : finalEval.recommendedScale) !==
+          undefined
+            ? {
+                recommendedScale: isMainBuildingRedraw
+                  ? targetItem.recommendedScale!
+                  : finalEval.recommendedScale!,
+              }
             : {}),
           ...(finalEval.anchors !== undefined ? { anchors: finalEval.anchors } : {}),
           ...(targetItem.isMainBuilding ? { isMainBuilding: true } : {}),
-          creationCategory: resolvedCategory,
+          creationCategory: isMainBuildingRedraw
+            ? targetItem.creationCategory
+            : resolvedCategory,
           ...(finalEval.catalogCategory !== undefined
             ? { catalogCategory: finalEval.catalogCategory }
             : {}),
           ...(drawingSubject ? { drawingPrompt: drawingSubject } : {}),
           regionDraft: savedRegionDraft,
           redrawTargetId: targetItem.id,
-          changeSummary: evaluated.changeSummary,
-          concealsInside:
-            targetItem.role === "structure" ? finalEval.concealsInside : false,
+          changeSummary: isMainBuildingRedraw
+            ? "Cosmetic redraw (Free — Main Building stats unchanged)"
+            : evaluated.changeSummary,
+          concealsInside: isMainBuildingRedraw
+            ? targetItem.concealsInside
+            : targetItem.role === "structure"
+              ? finalEval.concealsInside
+              : false,
           canWork: true,
           grantsWorkYield: true,
-          summary: finalEval.summary,
+          summary: isMainBuildingRedraw ? targetItem.economySummary : finalEval.summary,
           source,
           loop: undefined,
           loopInstruction: undefined,
@@ -13978,7 +14841,14 @@ export function createParchmentLayer({
           promptText: rawText || draft.role,
         });
 
-        finishActiveGeneration(gen);
+        await waitForInkProgressCompletion({
+          cached: drawRes.data.cached,
+          isAborted: () => gen.aborted || activeGeneration !== gen,
+        });
+        if (gen.aborted || activeGeneration !== gen) {
+          return;
+        }
+        finishActiveGeneration(gen, { completed: true, cached: drawRes.data.cached });
         openPreview({
           kind: "npc",
           subject: draft.appearance,
@@ -14247,6 +15117,7 @@ export function createParchmentLayer({
         tier: MIN_STRUCTURE_TIER,
         role: targetRole,
         bypassCache: isRegenFromBackToEdit,
+        placementZone,
       });
 
       if (gen.aborted || activeGeneration !== gen) {
@@ -14298,7 +15169,14 @@ export function createParchmentLayer({
           resolvedCategory,
         );
 
-      finishActiveGeneration(gen);
+      await waitForInkProgressCompletion({
+        cached: result.data.cached,
+        isAborted: () => gen.aborted || activeGeneration !== gen,
+      });
+      if (gen.aborted || activeGeneration !== gen) {
+        return;
+      }
+      finishActiveGeneration(gen, { completed: true, cached: result.data.cached });
       openPreview({
         kind: "structure",
         subject: resolvedSubject,
@@ -15201,6 +16079,9 @@ export function createParchmentLayer({
             confirmEraseContinent(hitContinent);
           } else {
             selectContinent(hitContinent.id);
+            if (adjustingContinentId === hitContinent.id) {
+              startContinentMoveDrag(hitContinent, event.pointerId, event.clientX, event.clientY);
+            }
           }
           return;
         }
@@ -15227,6 +16108,9 @@ export function createParchmentLayer({
             confirmEraseTown(hitTown);
           } else {
             selectTown(hitTown.id);
+            if (adjustingTownId === hitTown.id) {
+              startTownMoveDrag(hitTown, event.pointerId, event.clientX, event.clientY);
+            }
           }
           return;
         }
@@ -15387,12 +16271,13 @@ export function createParchmentLayer({
   };
 
   const onArtLayerPointerMove = (event: PointerEvent): void => {
-    // Live ghost footprint + max level-2 clearance preview while hovering in Found Town mode.
+    // Live ghost footprint + max level-2 clearance preview while hovering in Found Town mode (only in allowed zoom tiers!).
     if (
       activeTool === "draw" &&
       activePenMode === "town" &&
       !pendingTownFound &&
-      !cameraPanState
+      !cameraPanState &&
+      checkPenModeForZoomTier("town", getMapZoomTier(camera.zoom, realmState.worldStage), realmState.worldStage).allowed
     ) {
       const stageRect = stage.getBoundingClientRect();
       const sx = clamp(event.clientX - stageRect.left, 0, stageRect.width);
@@ -15829,6 +16714,9 @@ export function createParchmentLayer({
     if (!Number.isFinite(event.deltaY) || event.deltaY === 0) {
       return;
     }
+    if (penSubmenuOpen) {
+      setPenSubmenuOpen(false);
+    }
     event.preventDefault();
     const { width: stageW, height: stageH } = getStageSize();
     const cursorX = clamp(event.clientX - cachedStageLeft, 0, stageW);
@@ -15963,6 +16851,20 @@ export function createParchmentLayer({
         updateSelectionOverlay();
         return;
       }
+      if (adjustingTownId) {
+        event.preventDefault();
+        adjustingTownId = null;
+        renderTownsLayer();
+        updateRealmSelectionOverlays();
+        return;
+      }
+      if (adjustingContinentId) {
+        event.preventDefault();
+        adjustingContinentId = null;
+        renderContinentsLayer();
+        updateRealmSelectionOverlays();
+        return;
+      }
       if (adjustingItemId) {
         event.preventDefault();
         adjustingItemId = null;
@@ -16047,21 +16949,79 @@ export function createParchmentLayer({
     }
 
     if (!selectedId) {
-      if (selectedTownId && (event.key === "Delete" || event.key === "Backspace")) {
+      if (selectedTownId) {
         const selTown = realmState.towns.find((t) => t.id === selectedTownId);
-        if (selTown) {
+        if (selTown && (event.key === "Delete" || event.key === "Backspace")) {
           event.preventDefault();
           confirmEraseTown(selTown);
+          return;
         }
-        return;
+        if (selTown && adjustingTownId === selTown.id) {
+          const nudgeTown = event.shiftKey ? 0.08 : 0.025;
+          let dx = 0;
+          let dy = 0;
+          if (event.key === "ArrowLeft") dx = -nudgeTown;
+          else if (event.key === "ArrowRight") dx = nudgeTown;
+          else if (event.key === "ArrowUp") dy = -nudgeTown;
+          else if (event.key === "ArrowDown") dy = nudgeTown;
+          if (dx !== 0 || dy !== 0) {
+            event.preventDefault();
+            const bounds = getTownBounds(selTown);
+            const tItems = Array.from(items.values())
+              .filter((it) => isPointInsideRect(it.centerX, it.centerY, bounds))
+              .map((it) => it.id);
+            const tRoads = Array.from(roads.values())
+              .filter((r) => r.points.every((pt) => isPointInsideRect(pt.x, pt.y, bounds)))
+              .map((r) => r.id);
+            if (applyTownMoveDelta(selTown, dx, dy, tItems, tRoads)) {
+              invalidateLandmarksCache();
+              retargetAllNpcRuntimes();
+              syncHousingCounterHud();
+              emitChange();
+            }
+          }
+          return;
+        }
       }
-      if (selectedContinentId && (event.key === "Delete" || event.key === "Backspace")) {
+      if (selectedContinentId) {
         const selCont = realmState.continents.find((c) => c.id === selectedContinentId);
-        if (selCont) {
+        if (selCont && (event.key === "Delete" || event.key === "Backspace")) {
           event.preventDefault();
           confirmEraseContinent(selCont);
+          return;
         }
-        return;
+        if (selCont && adjustingContinentId === selCont.id) {
+          const nudgeCont = event.shiftKey ? 0.16 : 0.05;
+          let dx = 0;
+          let dy = 0;
+          if (event.key === "ArrowLeft") dx = -nudgeCont;
+          else if (event.key === "ArrowRight") dx = nudgeCont;
+          else if (event.key === "ArrowUp") dy = -nudgeCont;
+          else if (event.key === "ArrowDown") dy = nudgeCont;
+          if (dx !== 0 || dy !== 0) {
+            event.preventDefault();
+            const captured = collectAllContentsForContinentMove(selCont);
+            if (
+              applyContinentMoveDelta(
+                selCont,
+                dx,
+                dy,
+                captured.townIds,
+                captured.itemIds,
+                captured.roadIds,
+                captured.outsideTownIds,
+              )
+            ) {
+              invalidateLandmarksCache();
+              retargetAllNpcRuntimes();
+              syncHousingCounterHud();
+              const { width: stageW, height: stageH } = getStageSize();
+              applyCameraAndOverlays(stageW, stageH);
+              emitChange();
+            }
+          }
+          return;
+        }
       }
       if (selectedRoadId) {
         const selRoad = roads.get(selectedRoadId);
@@ -16565,6 +17525,9 @@ export function createParchmentLayer({
     artLayer.removeEventListener("pointerup", endRegionDrag);
     artLayer.removeEventListener("pointercancel", endRegionDrag);
     stage.removeEventListener("pointerdown", onStagePointerDownCamera);
+    window.removeEventListener("pointermove", onWindowPointerMoveRealmDrag);
+    window.removeEventListener("pointerup", endRealmMoveDrag);
+    window.removeEventListener("pointercancel", endRealmMoveDrag);
     window.removeEventListener("pointermove", onWindowPointerMoveCamera);
     window.removeEventListener("pointerup", endCameraPan);
     window.removeEventListener("pointercancel", endCameraPan);

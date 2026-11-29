@@ -4,7 +4,15 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { buildInkPrompt } from "../src/inkStyle.ts";
 import { computeTooltipPlacement } from "../src/floatingTooltip.ts";
+import {
+  createInkPaintingProgress,
+  createInkTimingCalibrator,
+  estimateInkPaintingDurationSec,
+  recordInkPaintingCompletion,
+  stepInkPaintingProgress,
+} from "../src/inkProgress.ts";
 import {
   applyCapitalOrWorldUpgrade,
   applyTownSizeUpgrade,
@@ -41,8 +49,11 @@ import {
   TOWN_CLEARANCE_GAP,
   TOWN_SIZE_UPGRADE_COSTS,
   TOWN_TIER_DIMENSIONS,
+  translateContinentRecord,
   validateClosedContinentLoop,
+  validateContinentMovePlacement,
   validateNewTownPlacement,
+  validateTownMovePlacement,
   WILDERNESS_5X_UPGRADE_COST,
 } from "../src/realmProgression.ts";
 
@@ -246,9 +257,11 @@ test("Capital 3 upgrades -> 4th Continent Charter -> closed-loop continents -> F
   assert.ok(coastPaths.outlineD.endsWith("Z"));
   assert.ok(coastPaths.rippleD.includes("Q"));
 
-  // Folded Parchment upgrade succeeds once a continent is charted
+  // Grand Atlas upgrade succeeds once a continent is charted (no folding look/name)
   const foldedUpgrade = getNextCapitalOrWorldUpgrade(state);
   assert.equal(foldedUpgrade?.kind, "folded_parchment");
+  assert.equal(foldedUpgrade?.label, "Expand Grand Atlas");
+  assert.equal(foldedUpgrade?.shortLabel, "Grand Atlas");
   assert.equal(foldedUpgrade?.blockedReason, undefined);
   assert.equal(applyCapitalOrWorldUpgrade(state).ok, true);
   assert.equal(state.worldStage, "folded_parchment");
@@ -291,7 +304,8 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(layerSrc.includes("validateNewTownPlacement"));
   assert.ok(layerSrc.includes("validateClosedContinentLoop"));
   assert.ok(layerSrc.includes("isPointInOpenSea"));
-  assert.ok(parchmentSrc.includes("drawFoldedInnerCreases"));
+  assert.equal(parchmentSrc.includes("drawFoldedInnerCreases"), false);
+  assert.equal(parchmentSrc.includes("drawSingleAtlasFoldCrease"), false);
   assert.ok(parchmentSrc.includes("getOrCreateWoodTableTile"));
   assert.ok(cssSrc.includes('[data-town-overview="true"]'));
   assert.ok(cssSrc.includes(".parchment-realm-confirm-card[hidden]"));
@@ -310,7 +324,7 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   const worldArea = computeViewportNormalizedAreaRatio(1667, 1250, 1280, 800, 0.12);
   assert.ok(worldArea > 0.02 && worldArea < 0.05);
 
-  // Smaller town tools are gated at higher zoom tiers while native tier tools remain allowed
+  // Smaller/wrong-tier tools are strictly blocked at every zoom tier (matching visible pen modes 1:1)
   assert.equal(checkPenModeForZoomTier("structure", "world", "continents").allowed, false);
   assert.equal(checkPenModeForZoomTier("road", "world", "continents").allowed, false);
   assert.equal(checkPenModeForZoomTier("continent", "world", "continents").allowed, true);
@@ -318,6 +332,20 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.equal(checkPenModeForZoomTier("town", "world", "continents").allowed, true);
   assert.equal(checkPenModeForZoomTier("road", "overview", "wilderness_5x").allowed, true);
   assert.equal(checkPenModeForZoomTier("structure", "overview", "wilderness_5x").allowed, false);
+  assert.equal(checkPenModeForZoomTier("continent", "overview", "continents").allowed, false);
+  assert.equal(checkPenModeForZoomTier("continent", "detail", "continents").allowed, false);
+  assert.equal(checkPenModeForZoomTier("town", "detail", "continents").allowed, false);
+
+  // Open sea prompt explicitly tells F13/Espresso to float on open ocean water with NO solid ground surface
+  const seaPrompt = buildInkPrompt({
+    subject: "medieval galleon ship",
+    scale: "continent",
+    category: "landmark",
+    placementZone: "sea",
+  });
+  assert.equal(seaPrompt.kind, "drawing");
+  assert.match(seaPrompt.prompt, /open medieval ocean water/i);
+  assert.match(seaPrompt.prompt, /NO solid ground/i);
 
   // Dynamic Ink Pen categories hide irrelevant modes per zoom tier
   assert.equal(getVisiblePenModesForZoomTier("world", "continents").includes("structure"), false);
@@ -470,7 +498,7 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   );
   assert.equal(inlandTown.valid, true);
 
-  // Deleting a continent removes it and all towns inside it, and promotes a remaining town if Capital was inside
+  // Deleting the continent holding the Capital preserves the Capital town while deleting non-capital towns inside it
   const delState = createInitialRealmState();
   delState.worldStage = "wooden_table";
   delState.continents.push(
@@ -487,31 +515,46 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   delState.activeContinentId = existingCont.id;
   delState.towns[0].continentId = existingCont.id;
   delState.towns[0].capitalTier = 3;
-  delState.towns.push({
-    id: "town-aurelia",
-    name: "Eastbrook",
-    centerX: 3.7,
-    centerY: 0.5,
-    sizeTier: 0,
-    isCapital: false,
-    capitalTier: 0,
-    continentId: "cont-b",
-    createdAt: 3,
-  });
+  delState.towns.push(
+    {
+      id: "town-valoria-sub",
+      name: "Northkeep",
+      centerX: 1.0,
+      centerY: 0.5,
+      sizeTier: 0,
+      isCapital: false,
+      capitalTier: 0,
+      continentId: existingCont.id,
+      createdAt: 2,
+    },
+    {
+      id: "town-aurelia",
+      name: "Eastbrook",
+      centerX: 3.7,
+      centerY: 0.5,
+      sizeTier: 0,
+      isCapital: false,
+      capitalTier: 0,
+      continentId: "cont-b",
+      createdAt: 3,
+    },
+  );
 
   const delRes = deleteContinentFromState(delState, existingCont.id);
   assert.equal(delRes.ok, true);
-  assert.equal(delRes.deletedCapital, true);
+  assert.equal(delRes.deletedCapital, false);
+  assert.equal(delRes.preservedCapitalTown?.id, delState.towns[0]?.id);
   assert.equal(delRes.deletedTowns.length, 1);
-  assert.equal(delRes.promotedCapitalTown?.id, "town-aurelia");
+  assert.equal(delRes.deletedTowns[0]?.id, "town-valoria-sub");
   assert.equal(delState.continents.length, 1);
   assert.equal(delState.continents[0]?.id, "cont-b");
   assert.equal(delState.activeContinentId, "cont-b");
-  assert.equal(delState.towns.length, 1);
+  assert.equal(delState.towns.length, 2);
   assert.equal(delState.towns[0]?.isCapital, true);
+  assert.equal(delState.towns[0]?.continentId, undefined);
   assert.equal(delState.towns[0]?.capitalTier, 3);
 
-  // Unified 5-minute-skippable delete confirmation, Town/Continent deletion, Adjust Placement lock, & Spacebar NPC toggle
+  // Capital town can NEVER be deleted directly; non-capital towns CAN be deleted
   assert.equal(DELETE_CONFIRM_SUPPRESS_DURATION_MS, 5 * 60 * 1000);
   const townDelState = createInitialRealmState();
   townDelState.worldStage = "wilderness_5x";
@@ -526,13 +569,14 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
     capitalTier: 0,
     createdAt: 2,
   });
-  const delTownRes = deleteTownFromState(townDelState, townDelState.towns[0].id);
-  assert.equal(delTownRes.ok, true);
-  assert.equal(delTownRes.deletedCapital, true);
-  assert.equal(delTownRes.promotedCapitalTown?.id, "town-west");
+  const blockedCapDel = deleteTownFromState(townDelState, townDelState.towns[0].id);
+  assert.equal(blockedCapDel.ok, false);
+  assert.equal(townDelState.towns.length, 2);
+
+  const okSubDel = deleteTownFromState(townDelState, "town-west");
+  assert.equal(okSubDel.ok, true);
   assert.equal(townDelState.towns.length, 1);
   assert.equal(townDelState.towns[0]?.isCapital, true);
-  assert.equal(townDelState.towns[0]?.capitalTier, 2);
 
   assert.ok(layerSrc.includes("continentDockDeleteBtn"));
   assert.ok(layerSrc.includes("townDockDeleteBtn"));
@@ -621,4 +665,142 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.equal(t2Housing.housingCapacity, 2);
   assert.ok(cssSrc.includes(".parchment-res-counter[hidden]"));
   assert.ok(layerSrc.includes("syncHousingCounterHud()"));
+
+  // Adaptive Ink Painting Progress Bar: starts at 20s for Main Building and adapts dynamically to live Espresso API latency
+  const calibrator = createInkTimingCalibrator(20);
+  assert.equal(estimateInkPaintingDurationSec(0.08, "structure", calibrator, true), 20);
+
+  // Fast Espresso response (8s) lowers subsequent estimates dynamically
+  recordInkPaintingCompletion(calibrator, 8000, { cached: false });
+  const fasterSec = estimateInkPaintingDurationSec(0.08, "structure", calibrator);
+  assert.ok(fasterSec < 16);
+
+  // Cache hits do NOT skew the adaptive baseline
+  const beforeCache = calibrator.baselineSec;
+  recordInkPaintingCompletion(calibrator, 50, { cached: true });
+  assert.equal(calibrator.baselineSec, beforeCache);
+
+  // Slow Espresso response (45s) lifts subsequent estimates upward to match API pace
+  recordInkPaintingCompletion(calibrator, 45000, { cached: false });
+  recordInkPaintingCompletion(calibrator, 48000, { cached: false });
+  const slowerSec = estimateInkPaintingDurationSec(0.12, "structure", calibrator);
+  assert.ok(slowerSec > 30);
+
+  const prog = createInkPaintingProgress({
+    nowMs: 1000,
+    sizeRatio: 0.08,
+    kind: "structure",
+    baseLabel: "Inking Royal Keep…",
+    calibrator: createInkTimingCalibrator(20),
+    isMainBuilding: true,
+  });
+  assert.equal(prog.baseDurationMs, 20000);
+  const midSnap = stepInkPaintingProgress(prog, 1000 + prog.baseDurationMs * 0.5);
+  assert.equal(midSnap.isMishapActive, false);
+  assert.equal(midSnap.noteText, "Inking Royal Keep…");
+  assert.ok(midSnap.progress > 0.35 && midSnap.progress < 0.7);
+
+  // Overtime past initial estimate triggers "Ink spilled! +Xs" and extends target duration smoothly
+  const overtimeSnap = stepInkPaintingProgress(prog, 1000 + prog.baseDurationMs + 100);
+  assert.equal(overtimeSnap.mishapTriggered, true);
+  assert.equal(overtimeSnap.isMishapActive, true);
+  assert.match(overtimeSnap.noteText, /Ink spilled! \+\d+s/i);
+  assert.ok(prog.targetDurationMs > prog.baseDurationMs);
+  assert.ok(overtimeSnap.remainingSeconds >= 4);
+
+  assert.ok(layerSrc.includes("parchment-ink-progress-hud"));
+  assert.ok(layerSrc.includes("recordInkPaintingCompletion"));
+  assert.ok(cssSrc.includes(".parchment-ink-progress-track"));
+
+  // Main Building & Ruler are strictly undeletable, redraw for free, and preserve all stats/values
+  assert.ok(layerSrc.includes("if (!item || item.isMainBuilding || item.isRuler)"));
+  assert.ok(layerSrc.includes("removeBtn.hidden = isQuestGatedAction || isProtectedStarter;"));
+  assert.ok(layerSrc.includes("isFreeStarterRedraw = item.isRuler"));
+  assert.ok(layerSrc.includes("isMainBuildingRedraw = targetItem.isMainBuilding"));
+  assert.ok(layerSrc.includes("isProtectedStarterRedraw = target.isMainBuilding || target.isRuler"));
+  assert.ok(cssSrc.includes('[data-protected="true"]'));
+
+  // Ready-to-finish countdown never cuts short early, triggers zero extra mishaps, and completes cleanly at 100%
+  const readyProg = createInkPaintingProgress({
+    nowMs: 5000,
+    sizeRatio: 0.08,
+    kind: "structure",
+    baseLabel: "Inking Bakery…",
+    calibrator: createInkTimingCalibrator(20),
+    isMainBuilding: true,
+  });
+  readyProg.readyToFinish = true;
+  const nearEnd = stepInkPaintingProgress(readyProg, 5000 + 19800);
+  assert.equal(nearEnd.mishapTriggered, false);
+  assert.equal(nearEnd.completed, false);
+  const finishedSnap = stepInkPaintingProgress(readyProg, 5000 + 20050);
+  assert.equal(finishedSnap.mishapTriggered, false);
+  assert.equal(finishedSnap.completed, true);
+  assert.equal(finishedSnap.progress, 1);
+  assert.equal(finishedSnap.remainingSeconds, 0);
+
+  // Parchment-anchored progress HUD, crisp non-black favorite star button, & strict pen-mode catalog filtering
+  assert.ok(layerSrc.includes("waitForInkProgressCompletion"));
+  assert.ok(layerSrc.includes("createFavStarSvg"));
+  assert.ok(layerSrc.includes("getCatalogEntriesForCurrentMode"));
+  assert.ok(cssSrc.includes(".parchment-fav-star-svg"));
+  assert.ok(cssSrc.includes(".parchment-catalog-fav-btn:hover:not(:disabled)"));
+
+  // Adjusting town position strictly keeps towns inside their continent; adjusting continent position strictly prevents colliding with other continents
+  const moveBounds = getWorldStageBoundary("wooden_table");
+  const contA = {
+    id: "cont-move-a",
+    name: "Valoria",
+    points: outerRes.points.map((p) => ({ ...p })),
+    centroid: { ...outerRes.centroid },
+    bounds: { ...outerRes.bounds },
+    createdAt: 1,
+  };
+  const contB = {
+    id: "cont-move-b",
+    name: "Aurelia",
+    points: disjointRes.points.map((p) => ({ ...p })),
+    centroid: { ...disjointRes.centroid },
+    bounds: { ...disjointRes.bounds },
+    createdAt: 2,
+  };
+  const movableTown = {
+    id: "town-move-1",
+    name: "Aldervale",
+    centerX: 0.5,
+    centerY: 0.5,
+    sizeTier: 0,
+    isCapital: true,
+    capitalTier: 0,
+    continentId: contA.id,
+    createdAt: 1,
+  };
+  // Moving slightly inside Valoria succeeds
+  assert.equal(
+    validateTownMovePlacement(movableTown, 0.75, 0.55, [movableTown], moveBounds, [contA, contB]).valid,
+    true,
+  );
+  // Moving near/past Valoria's shoreline so max level-2 spills out fails
+  assert.equal(
+    validateTownMovePlacement(movableTown, 2.2, 0.5, [movableTown], moveBounds, [contA, contB]).valid,
+    false,
+  );
+  // Moving continent B cleanly further away in open sea succeeds
+  assert.equal(
+    validateContinentMovePlacement(contB, 0.2, 0.3, [contA, contB], moveBounds, [movableTown]).valid,
+    true,
+  );
+  // Moving continent B left into continent A collides and is rejected
+  assert.equal(
+    validateContinentMovePlacement(contB, -1.6, 0, [contA, contB], moveBounds, [movableTown]).valid,
+    false,
+  );
+  const oldCx = contB.centroid.x;
+  translateContinentRecord(contB, 0.25, -0.15);
+  assert.ok(Math.abs(contB.centroid.x - (oldCx + 0.25)) < 1e-6);
+
+  assert.ok(layerSrc.includes("townDockMoveBtn"));
+  assert.ok(layerSrc.includes("continentDockMoveBtn"));
+  assert.ok(layerSrc.includes("startTownMoveDrag"));
+  assert.ok(layerSrc.includes("startContinentMoveDrag"));
 });

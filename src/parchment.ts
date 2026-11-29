@@ -409,53 +409,6 @@ function drawHandInkedScaleBar(
   ctx.restore();
 }
 
-function drawSingleAtlasFoldCrease(
-  ctx: CanvasRenderingContext2D,
-  vertical: boolean,
-  coord: number,
-  start: number,
-  end: number,
-  strength: number,
-): void {
-  const span = end - start;
-  const segments = 24;
-  ctx.save();
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const trace = (offset: number): void => {
-    ctx.beginPath();
-    for (let i = 0; i <= segments; i += 1) {
-      const t = i / segments;
-      const wobble = Math.sin(t * Math.PI * 3 + coord * 0.01) * 2.2;
-      const x = vertical ? coord + wobble + offset : start + span * t;
-      const y = vertical ? start + span * t : coord + wobble + offset;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-  };
-  trace(0);
-  ctx.lineWidth = 14;
-  ctx.strokeStyle = `rgba(92, 60, 28, ${(0.05 * strength).toFixed(3)})`;
-  ctx.stroke();
-
-  trace(-1.2);
-  ctx.lineWidth = 2.0;
-  ctx.strokeStyle = `rgba(56, 34, 14, ${(0.18 * strength).toFixed(3)})`;
-  ctx.stroke();
-
-  trace(1.6);
-  ctx.lineWidth = 1.8;
-  ctx.strokeStyle = `rgba(255, 249, 232, ${(0.28 * strength).toFixed(3)})`;
-  ctx.stroke();
-  ctx.restore();
-}
-
-/**
- * Draws non-repeating world-space antique cartographic atmosphere, progressive scale ornamentation
- * (intimate town glow & scale bar -> wilderness hillock/grass tufts & compass -> portolan rhumb lines
- * & sea waves -> grand atlas folio folds), and unique organic tea washes so the parchment feels like
- * a single authentic hand-inked medieval map rather than a repeating tiled sheet.
- */
 function isPointInAnyPolygon(
   x: number,
   y: number,
@@ -703,14 +656,6 @@ function drawWorldCartographicLayer(
       Math.min(w, h) * 0.125,
       0.42,
     );
-  }
-
-  // 4) Consistent antique folio fold creases across the master parchment sheet (never shifting between upgrades!)
-  if (showAtlasChrome) {
-    const foldStrength = 0.72;
-    drawSingleAtlasFoldCrease(ctx, true, bounds.left + w * 0.334, bounds.top, bounds.bottom, foldStrength);
-    drawSingleAtlasFoldCrease(ctx, true, bounds.left + w * 0.668, bounds.top, bounds.bottom, foldStrength);
-    drawSingleAtlasFoldCrease(ctx, false, bounds.top + h * 0.502, bounds.left, bounds.right, foldStrength);
   }
 
   ctx.restore();
@@ -1002,80 +947,6 @@ function drawDeckledParchmentRectPath(
   ctx.closePath();
 }
 
-function drawFoldedInnerCreases(
-  ctx: CanvasRenderingContext2D,
-  sheetLeft: number,
-  sheetTop: number,
-  sheetRight: number,
-  sheetBottom: number,
-  foldBand: number,
-): void {
-  const w = sheetRight - sheetLeft;
-  const h = sheetBottom - sheetTop;
-  ctx.save();
-
-  // Crisp inner folded flap shadow along all four edges of the sheet
-  const topFold = ctx.createLinearGradient(0, sheetTop, 0, sheetTop + foldBand);
-  topFold.addColorStop(0, "rgba(72, 46, 20, 0.42)");
-  topFold.addColorStop(0.28, "rgba(255, 249, 232, 0.34)");
-  topFold.addColorStop(0.45, "rgba(88, 58, 28, 0.22)");
-  topFold.addColorStop(1, "rgba(88, 58, 28, 0)");
-  ctx.fillStyle = topFold;
-  ctx.fillRect(sheetLeft, sheetTop, w, foldBand);
-
-  const botFold = ctx.createLinearGradient(0, sheetBottom, 0, sheetBottom - foldBand);
-  botFold.addColorStop(0, "rgba(62, 38, 16, 0.48)");
-  botFold.addColorStop(0.26, "rgba(255, 248, 230, 0.3)");
-  botFold.addColorStop(0.45, "rgba(88, 58, 28, 0.22)");
-  botFold.addColorStop(1, "rgba(88, 58, 28, 0)");
-  ctx.fillStyle = botFold;
-  ctx.fillRect(sheetLeft, sheetBottom - foldBand, w, foldBand);
-
-  const leftFold = ctx.createLinearGradient(sheetLeft, 0, sheetLeft + foldBand, 0);
-  leftFold.addColorStop(0, "rgba(72, 46, 20, 0.42)");
-  leftFold.addColorStop(0.28, "rgba(255, 249, 232, 0.32)");
-  leftFold.addColorStop(0.45, "rgba(88, 58, 28, 0.2)");
-  leftFold.addColorStop(1, "rgba(88, 58, 28, 0)");
-  ctx.fillStyle = leftFold;
-  ctx.fillRect(sheetLeft, sheetTop, foldBand, h);
-
-  const rightFold = ctx.createLinearGradient(sheetRight, 0, sheetRight - foldBand, 0);
-  rightFold.addColorStop(0, "rgba(62, 38, 16, 0.46)");
-  rightFold.addColorStop(0.28, "rgba(255, 248, 230, 0.3)");
-  rightFold.addColorStop(0.45, "rgba(88, 58, 28, 0.2)");
-  rightFold.addColorStop(1, "rgba(88, 58, 28, 0)");
-  ctx.fillStyle = rightFold;
-  ctx.fillRect(sheetRight - foldBand, sheetTop, foldBand, h);
-
-  // Tucked dog-ear folded corner accents on all four corners
-  const dogEar = foldBand * 0.72;
-  const corners: Array<{ cx: number; cy: number; dx: number; dy: number }> = [
-    { cx: sheetLeft, cy: sheetTop, dx: 1, dy: 1 },
-    { cx: sheetRight, cy: sheetTop, dx: -1, dy: 1 },
-    { cx: sheetRight, cy: sheetBottom, dx: -1, dy: -1 },
-    { cx: sheetLeft, cy: sheetBottom, dx: 1, dy: -1 },
-  ];
-  for (const c of corners) {
-    ctx.beginPath();
-    ctx.moveTo(c.cx, c.cy);
-    ctx.lineTo(c.cx + c.dx * dogEar, c.cy);
-    ctx.lineTo(c.cx, c.cy + c.dy * dogEar);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(182, 148, 102, 0.48)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(72, 46, 20, 0.46)";
-    ctx.lineWidth = Math.max(1.5, foldBand * 0.035);
-    ctx.stroke();
-  }
-
-  // Crisp outer parchment crease border
-  ctx.strokeStyle = "rgba(56, 34, 15, 0.7)";
-  ctx.lineWidth = Math.max(2.4, foldBand * 0.05);
-  ctx.strokeRect(sheetLeft, sheetTop, w, h);
-
-  ctx.restore();
-}
-
 function getOrCreateSeamlessTile(
   seed: number,
   tileDpr: number,
@@ -1207,7 +1078,6 @@ export function renderParchment(
 
     const shadowOffset = Math.max(18, padX * 0.34);
     const wobble = Math.max(6, padX * 0.065);
-    const foldBand = Math.max(54, padX * 0.68);
 
     // Unified cast drop shadow on the oak table
     ctx.save();
@@ -1263,24 +1133,6 @@ export function renderParchment(
       ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
     }
     drawWorldCartographicLayer(ctx, masterSheetBounds, worldStage, seed, continentsPx);
-
-    // Before final unlock (`wooden_table`), gently veil the still-locked outer rim of the same master parchment
-    // with soft fold creases so upgrading smoothly reveals & unlocks the rest of the sheet!
-    if (
-      surfaceMode === "folded" &&
-      sheetBounds &&
-      (sheetBounds.left > masterSheetBounds.left + 8 ||
-        sheetBounds.right < masterSheetBounds.right - 8)
-    ) {
-      drawFoldedInnerCreases(
-        ctx,
-        sheetBounds.left,
-        sheetBounds.top,
-        sheetBounds.right,
-        sheetBounds.bottom,
-        foldBand * 0.7,
-      );
-    }
     ctx.restore();
 
     // Crisp hand-cut deckled paper rim & warm bevel highlight against the oak table

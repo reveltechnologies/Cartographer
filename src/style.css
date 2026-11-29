@@ -294,6 +294,13 @@ body {
   outline-offset: 2px;
 }
 
+.parchment-art-layer[data-tool="erase"] .parchment-item[data-protected="true"],
+.parchment-art-layer[data-tool="erase"] .parchment-item[data-protected="true"]:hover {
+  cursor: not-allowed;
+  opacity: 1;
+  outline: none;
+}
+
 /* Single Top-Level Fixed Opaque Hand-Inked Parchment Tooltip Portal (zero overflow clipping, zero bleed-through, zero GPU trail glitches) */
 .parchment-floating-tooltip {
   position: fixed;
@@ -2957,10 +2964,42 @@ body {
   flex: 0 0 auto;
 }
 
+.parchment-fav-star-svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+  pointer-events: none;
+  transition: transform 120ms ease, fill 120ms ease, stroke 120ms ease;
+}
+
+.parchment-catalog-fav-btn {
+  width: 22px;
+  height: 22px;
+  background: #f5ebd2;
+  border-color: rgba(36, 22, 11, 0.42);
+  color: #3a2310;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.parchment-catalog-fav-btn:hover:not(:disabled),
+.parchment-catalog-fav-btn:focus-visible {
+  background: #fae8b8;
+  border-color: #8a560b;
+  color: #24160b;
+  transform: scale(1.08);
+}
+
 .parchment-catalog-fav-btn[data-favorite="true"] {
-  background: #24160b;
-  color: #f4d378;
-  border-color: #24160b;
+  background: #f6de94;
+  border-color: #8a560b;
+  color: #24160b;
+}
+
+.parchment-catalog-fav-btn[data-favorite="true"]:hover:not(:disabled),
+.parchment-catalog-fav-btn[data-favorite="true"]:focus-visible {
+  background: #fbe8ad;
+  border-color: #6b3f06;
+  color: #1a0d04;
 }
 
 .parchment-catalog-card-meta {
@@ -3041,6 +3080,20 @@ body {
 [data-map-lod="world"][data-tool="erase"] .parchment-continent-group {
   pointer-events: auto;
   cursor: pointer;
+}
+
+[data-map-lod="world"][data-tool="select"] .parchment-continent-group[data-adjusting="true"] {
+  cursor: grab;
+}
+
+.stage[data-dragging-realm="true"] .parchment-continent-group[data-adjusting="true"],
+.stage[data-dragging-realm="true"] .parchment-town-group[data-adjusting="true"] .parchment-town-hit {
+  cursor: grabbing;
+}
+
+.parchment-continent-group[data-adjusting="true"] .parchment-continent-outline {
+  stroke: #2c5a1e;
+  stroke-dasharray: 12 6;
 }
 
 /* Keep continent interiors 100% clean transparent parchment (never darken insides!) */
@@ -3157,6 +3210,16 @@ body {
 [data-town-overview="true"][data-tool="erase"] .parchment-town-hit {
   pointer-events: auto;
   cursor: pointer;
+}
+
+[data-town-overview="true"][data-tool="select"] .parchment-town-group[data-adjusting="true"] .parchment-town-hit {
+  cursor: grab;
+}
+
+.parchment-town-group[data-adjusting="true"] .parchment-town-border,
+.parchment-town-group[data-adjusting="true"] .parchment-town-corners {
+  stroke: #2c5a1e;
+  opacity: 1;
 }
 
 .parchment-town-border {
@@ -4462,6 +4525,115 @@ body {
 .parchment-active-gen-frame {
   pointer-events: none;
   z-index: 6;
+}
+
+/* Gamified Screen-Space Hand-Inking Progress Bar ([Ink Pen icon] [Bar] + timer & mishap notes) */
+.parchment-ink-progress {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 42;
+  min-width: 224px;
+  max-width: min(290px, calc(100vw - 24px));
+  padding: 7px 11px 6px;
+  background: #f6ecd2;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.2);
+  outline-offset: -3.5px;
+  box-shadow:
+    0 5px 16px rgba(24, 14, 6, 0.28),
+    1.5px 2px 0 rgba(36, 22, 11, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+  user-select: none;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.parchment-ink-progress[hidden] {
+  display: none !important;
+}
+
+.parchment-ink-progress[data-mishap="true"] {
+  background: #fae8dc;
+  border-color: #8a1f14;
+}
+
+@keyframes ink-progress-mishap-jiggle {
+  0% { margin-left: 0; }
+  20% { margin-left: -4px; }
+  45% { margin-left: 4px; }
+  70% { margin-left: -2px; }
+  100% { margin-left: 0; }
+}
+
+.parchment-ink-progress[data-mishap-pulse="true"] {
+  animation: ink-progress-mishap-jiggle 340ms ease-out;
+}
+
+.parchment-ink-progress-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@keyframes ink-progress-pen-scribble {
+  0%, 100% { transform: rotate(-6deg) translateY(0); }
+  50% { transform: rotate(7deg) translateY(-1.5px); }
+}
+
+.parchment-ink-progress-icon {
+  flex: 0 0 auto;
+  animation: ink-progress-pen-scribble 0.85s ease-in-out infinite;
+}
+
+.parchment-ink-progress-track {
+  position: relative;
+  flex: 1 1 auto;
+  height: 10px;
+  background: #e5d5b0;
+  border: 1.4px solid #24160b;
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(36, 22, 11, 0.2);
+}
+
+.parchment-ink-progress-fill {
+  height: 100%;
+  width: 4%;
+  background: linear-gradient(90deg, #3a2311 0%, #1d1007 75%, #2b180b 100%);
+  transition: width 140ms linear;
+}
+
+.parchment-ink-progress[data-mishap="true"] .parchment-ink-progress-fill {
+  background: linear-gradient(90deg, #8b2618 0%, #5c160c 100%);
+}
+
+.parchment-ink-progress-time {
+  flex: 0 0 auto;
+  min-width: 26px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #1c1006;
+  text-align: right;
+}
+
+.parchment-ink-progress-note {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11px;
+  font-style: italic;
+  font-weight: 700;
+  color: #3a2310;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-ink-progress[data-mishap="true"] .parchment-ink-progress-note {
+  color: #7c1c10;
 }
 
 .parchment-active-pen {
