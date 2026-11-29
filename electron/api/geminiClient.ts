@@ -5,6 +5,11 @@ import {
 } from "./env.js";
 import { validateReferenceImageDataUrl } from "./espressoClient.js";
 import {
+  findGradiumVoiceById,
+  GRADIUM_MEDIEVAL_VOICES,
+  pickFallbackGradiumVoice,
+} from "./gradiumClient.js";
+import {
   ApiServiceError,
   type CategorizeBlueprintRequest,
   type CategorizeBlueprintResult,
@@ -30,7 +35,10 @@ import {
   type NpcLoopReaction,
   type NpcLoopStep,
   type NpcStepFitVerdict,
+  type NpcVoicePackLines,
   type RegionCreationCategory,
+  type ScriptNpcVoicesRequest,
+  type ScriptNpcVoicesResult,
   type StructureAnchors,
   type StructureConversionSpec,
   type StructureEconomySpec,
@@ -79,6 +87,7 @@ const NPC_STEP_SCHEMA = {
     condition: { type: "STRING" },
     onInterrupt: { type: "STRING" },
     entersInterior: { type: "BOOLEAN" },
+    voiceLine: { type: "STRING" },
   },
   required: ["id", "order", "action", "target", "summary", "durationTicks", "entersInterior"],
 };
@@ -500,7 +509,47 @@ const NORMALIZE_NPC_STEP_INSTRUCTION = [
   "- Preserve numbered landmark references (like 'Home 2', 'Tavern 2') when requested or present in mapContext.",
   "- entersInterior: false for outdoor spots (garden, yard, porch, outside, courtyard, square, lane, well, market stall, patrolling, guarding outside); true when entering inside an enclosed building (inside tavern, home, blacksmith, bakery, cottage).",
   "- durationTicks: positive integer between 3 and 16.",
+  "- voiceLine (optional): If the player asks the NPC to say, shout, greet, announce, sing, or speak something during this step (or keep an existing voice line), provide the concise spoken line (2 to 12 words, natural medieval tone, no stage directions). Leave empty if no spoken line was requested.",
   "- Return ONLY valid JSON matching the requested step schema.",
+].join("\n");
+
+const SCRIPT_NPC_VOICES_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    voiceId: { type: "STRING" },
+    greet: { type: "STRING" },
+    reply: { type: "STRING" },
+    work: { type: "STRING" },
+    idle: { type: "STRING" },
+    stepLines: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          order: { type: "INTEGER" },
+          text: { type: "STRING" },
+        },
+        required: ["order", "text"],
+      },
+    },
+  },
+  required: ["voiceId", "greet", "reply", "work", "idle"],
+};
+
+const SCRIPT_NPC_VOICES_INSTRUCTION = [
+  "You are the medieval voice director for Cartographer, a living hand-drawn parchment town game powered by Gradium TTS.",
+  "Your job is to pick the single best fitting Gradium voiceId from the provided list AND script 4 ultra-short, punchy, reusable spoken lines so townsfolk sound alive while conserving TTS credits.",
+  "CRITICAL RULES:",
+  "- Pick voiceId STRICTLY from the provided Allowed Voices list (match gender, nobility, age, and trade!).",
+  "- Keep EVERY line ultra-short (2 to 6 words, max 42 chars!) so Gradium audio is fast, natural, and credit-efficient.",
+  "- Prefer classic, reusable medieval town phrases that also cache well across NPCs sharing the same voice archetype!",
+  "- greet: short spontaneous road greeting when passing another villager (e.g. 'Oh, hi there!', 'Good morrow, friend!', 'Well met!').",
+  "- reply: short friendly response when another villager greets them (e.g. 'Hi back! Safe travels!', 'And a fine day to you!', 'Good to see you!').",
+  "- work: short in-character line while doing their craft or duty (e.g. 'Back to the forge!', 'Fresh bread coming up!', 'Keeping watch on the square.').",
+  "- idle: short warm ambient town murmur or rest remark (e.g. 'Fine weather today.', 'Time for a quick rest.', 'Peaceful evening in town.').",
+  "- stepLines (optional): ONLY include an entry if one of the NPC's steps explicitly implies speaking/announcing/singing; otherwise return an empty array.",
+  "- Never include quotation marks, emojis, stage directions, or speaker names inside lines.",
+  "- Return ONLY valid JSON matching the requested schema.",
 ].join("\n");
 
 const BLUEPRINT_CATEGORY_SCHEMA = {
@@ -660,6 +709,12 @@ function normalizeStep(raw: unknown, index: number): NpcLoopStep | undefined {
   }
   if (typeof raw["onInterrupt"] === "string" && raw["onInterrupt"].trim()) {
     step.onInterrupt = raw["onInterrupt"].trim();
+  }
+  if (typeof raw["voiceLine"] === "string" && raw["voiceLine"].trim()) {
+    step.voiceLine = raw["voiceLine"]
+      .trim()
+      .replace(/^["'“”]+|["'“”]+$/g, "")
+      .slice(0, 140);
   }
   return step;
 }
@@ -2211,6 +2266,125 @@ export class GeminiNpcCompiler {
       source: "fallback",
       model: this.model,
       categorizedAt: new Date().toISOString(),
+    };
+  }
+
+  async scriptNpcVoices(
+    request: ScriptNpcVoicesRequest,
+  ): Promise<ScriptNpcVoicesResult> {
+    const npcName = (request.npcName ?? "").trim() || "Villager";
+    const role = (request.role ?? "").trim() || "townsfolk";
+    const fallbackVoice = pickFallbackGradiumVoice(
+      npcName,
+      role,
+      Boolean(request.isRuler),
+    );
+    const fallbackLines: NpcVoicePackLines = request.isRuler
+      ? {
+          greet: "Good morrow, citizen!",
+          reply: "May the realm prosper!",
+          work: "Let us inspect the realm.",
+          idle: "A fine day for our town.",
+        }
+      : {
+          greet: "Oh, hi there!",
+          reply: "Hi back! Safe travels!",
+          work: "Back to work!",
+          idle: "Lovely weather today.",
+        };
+
+    const sanitizeLine = (v: unknown, fallback: string): string => {
+      if (typeof v !== "string") return fallback;
+      const cleaned = v
+        .trim()
+        .replace(/^["'“”]+|["'“”]+$/g, "")
+        .replace(/\s+/g, " ")
+        .slice(0, 72);
+      return cleaned.length >= 2 ? cleaned : fallback;
+    };
+
+    if (!this.isConfigured()) {
+      return {
+        voiceId: fallbackVoice.id,
+        voiceName: fallbackVoice.name,
+        lines: fallbackLines,
+        source: "fallback",
+        model: this.model,
+        scriptedAt: new Date().toISOString(),
+      };
+    }
+
+    const voicesCatalogText = GRADIUM_MEDIEVAL_VOICES.map(
+      (v) => `- ${v.id} (${v.name}, ${v.gender}, ${v.archetype}): ${v.description}`,
+    ).join("\n");
+    const stepsText =
+      Array.isArray(request.steps) && request.steps.length > 0
+        ? request.steps
+            .slice(0, 8)
+            .map((s) => `${s.order}. [${s.action}] ${s.target}: ${s.summary}`)
+            .join("\n")
+        : "";
+
+    const promptLines = [
+      `NPC Name: ${npcName}`,
+      `Role / Trade: ${role}`,
+      ...(request.isRuler ? ["Ruler of the Realm: YES"] : []),
+      ...(request.summary?.trim() ? [`Summary: ${request.summary.trim()}`] : []),
+      ...(stepsText ? [`Behavior Steps:\n${stepsText}`] : []),
+      `Allowed Voices:\n${voicesCatalogText}`,
+    ];
+
+    try {
+      const parsed = await this.generateStructuredJson(
+        SCRIPT_NPC_VOICES_INSTRUCTION,
+        promptLines.join("\n"),
+        SCRIPT_NPC_VOICES_SCHEMA,
+        "scripting NPC voice lines for Gradium",
+      );
+      if (isRecord(parsed)) {
+        const pickedVoice = findGradiumVoiceById(
+          typeof parsed["voiceId"] === "string" ? parsed["voiceId"].trim() : fallbackVoice.id,
+        );
+        const lines: NpcVoicePackLines = {
+          greet: sanitizeLine(parsed["greet"], fallbackLines.greet),
+          reply: sanitizeLine(parsed["reply"], fallbackLines.reply),
+          work: sanitizeLine(parsed["work"], fallbackLines.work),
+          idle: sanitizeLine(parsed["idle"], fallbackLines.idle),
+        };
+        const rawStepLines = Array.isArray(parsed["stepLines"])
+          ? parsed["stepLines"]
+              .filter(isRecord)
+              .map((entry) => ({
+                order:
+                  typeof entry["order"] === "number" && Number.isFinite(entry["order"])
+                    ? Math.max(1, Math.round(entry["order"]))
+                    : 0,
+                text: sanitizeLine(entry["text"], ""),
+              }))
+              .filter((e) => e.order > 0 && e.text.length >= 2)
+              .slice(0, 4)
+          : [];
+        return {
+          voiceId: pickedVoice.id,
+          voiceName: pickedVoice.name,
+          lines,
+          ...(rawStepLines.length > 0 ? { stepLines: rawStepLines } : {}),
+          source: "gemini",
+          model: this.model,
+          scriptedAt: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fall back cleanly if Gemini is temporarily unavailable.
+    }
+
+    return {
+      voiceId: fallbackVoice.id,
+      voiceName: fallbackVoice.name,
+      lines: fallbackLines,
+      source: "fallback",
+      model: this.model,
+      scriptedAt: new Date().toISOString(),
     };
   }
 

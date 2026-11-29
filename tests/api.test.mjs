@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import {
+  AudioPromptCache,
+  GradiumClient,
+  GRADIUM_MEDIEVAL_VOICES,
+} from "../build/electron/api/gradiumClient.js";
 import { CartographerApiService } from "../build/electron/api/apiService.js";
 import { loadServerConfig, parseDotEnv, redactSecrets } from "../build/electron/api/env.js";
 import {
@@ -1236,5 +1241,151 @@ test("GeminiNpcCompiler strips all NPC resource yields, housing, work roles, and
     assert.equal(res.evaluation.concealsInside, false);
     assert.equal(res.evaluation.conversion, undefined);
   }
+});
+
+test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk, and exposes HTTP endpoints", async () => {
+  await withTempDir(async (dir) => {
+    const fakeWav = Buffer.concat([
+      Buffer.from("RIFF", "ascii"),
+      Buffer.alloc(64, 7),
+    ]);
+    let gradiumCalls = 0;
+    let capturedKey = null;
+    let capturedBody = null;
+
+    const gradiumFetch = async (_url, init) => {
+      gradiumCalls += 1;
+      capturedKey = new Headers(init?.headers).get("x-api-key");
+      capturedBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(fakeWav, {
+        status: 200,
+        headers: { "content-type": "audio/wav" },
+      });
+    };
+
+    const audioCache1 = new AudioPromptCache({ cacheDir: path.join(dir, "audio-cache") });
+    const client1 = new GradiumClient({
+      apiKey: "gd_secret_hackathon_key",
+      cache: audioCache1,
+      fetchImpl: gradiumFetch,
+    });
+
+    const first = await client1.synthesizeSpeech({
+      text: "Oh, hi there!",
+      voiceId: GRADIUM_MEDIEVAL_VOICES[0].id,
+    });
+    assert.equal(first.cached, false);
+    assert.equal(first.cacheLayer, "none");
+    assert.equal(capturedKey, "gd_secret_hackathon_key");
+    assert.equal(capturedBody.voice_id, GRADIUM_MEDIEVAL_VOICES[0].id);
+    assert.equal(capturedBody.output_format, "wav");
+    assert.equal(capturedBody.only_audio, true);
+    assert.ok(first.audioDataUrl.startsWith("data:audio/wav;base64,"));
+    assert.equal(gradiumCalls, 1);
+
+    // Second call with different casing/spacing reuses memory cache (0 Gradium credits!)
+    const memHit = await client1.synthesizeSpeech({
+      text: "  oh,   hi there! ",
+      voiceId: GRADIUM_MEDIEVAL_VOICES[0].id,
+    });
+    assert.equal(memHit.cached, true);
+    assert.equal(memHit.cacheLayer, "memory");
+    assert.equal(gradiumCalls, 1);
+
+    // Fresh instance loads from persistent disk cache without hitting Gradium API
+    const audioCache2 = new AudioPromptCache({ cacheDir: path.join(dir, "audio-cache") });
+    const client2 = new GradiumClient({
+      apiKey: "gd_secret_hackathon_key",
+      cache: audioCache2,
+      fetchImpl: gradiumFetch,
+    });
+    const diskHit = await client2.synthesizeSpeech({
+      text: "Oh, hi there!",
+      voiceId: GRADIUM_MEDIEVAL_VOICES[0].id,
+    });
+    assert.equal(diskHit.cached, true);
+    assert.equal(diskHit.cacheLayer, "disk");
+    assert.equal(gradiumCalls, 1);
+
+    // Full HTTP server exposes /api/gradium/voices, /api/gradium/tts, and /api/gemini/script-npc-voices
+    const voiceService = new CartographerApiService({
+      config: {
+        espressoApiKey: "esp-key",
+        geminiApiKey: "gem-key",
+        gradiumApiKey: "gd_secret_hackathon_key",
+        espressoBaseUrl: "https://example.invalid/v1",
+        geminiBaseUrl: "https://example.invalid/v1beta",
+        geminiModel: "gemini-3.8-flash",
+        gradiumBaseUrl: "https://example.invalid/api",
+        port: 0,
+        cacheDir: path.join(dir, "svg-cache"),
+        audioCacheDir: path.join(dir, "http-audio-cache"),
+        envFilePath: undefined,
+      },
+      gradiumFetch,
+      geminiFetch: async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        voiceId: GRADIUM_MEDIEVAL_VOICES[1].id,
+                        greet: "Good morrow, neighbor!",
+                        reply: "Well met, friend!",
+                        work: "Fresh herbs ready!",
+                        idle: "Peaceful day in town.",
+                        stepLines: [{ order: 1, text: "Opening the herb stall!" }],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+
+    const handle = await startApiHttpServer(voiceService, { host: "127.0.0.1", port: 0 });
+    try {
+      const voicesRes = await fetch(`${handle.url}/api/gradium/voices`);
+      const voicesJson = await voicesRes.json();
+      assert.equal(voicesJson.ok, true);
+      assert.equal(voicesJson.data.configured, true);
+      assert.ok(voicesJson.data.voices.length >= 6);
+
+      const scriptRes = await fetch(`${handle.url}/api/gemini/script-npc-voices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          npcName: "Elara",
+          role: "Herbalist",
+          steps: [{ order: 1, action: "trade", target: "Market", summary: "Open stall" }],
+        }),
+      });
+      const scriptJson = await scriptRes.json();
+      assert.equal(scriptJson.ok, true);
+      assert.equal(scriptJson.data.voiceId, GRADIUM_MEDIEVAL_VOICES[1].id);
+      assert.equal(scriptJson.data.lines.greet, "Good morrow, neighbor!");
+      assert.equal(scriptJson.data.stepLines[0].text, "Opening the herb stall!");
+
+      const ttsRes = await fetch(`${handle.url}/api/gradium/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: "Good morrow, neighbor!",
+          voiceId: GRADIUM_MEDIEVAL_VOICES[1].id,
+        }),
+      });
+      const ttsJson = await ttsRes.json();
+      assert.equal(ttsJson.ok, true);
+      assert.ok(ttsJson.data.audioDataUrl.startsWith("data:audio/wav;base64,"));
+    } finally {
+      await handle.close();
+    }
+  });
 });
 

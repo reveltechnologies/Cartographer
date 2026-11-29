@@ -819,6 +819,97 @@ async function handleRequest(
     return;
   }
 
+  if (method === "GET" && pathname === "/api/gradium/voices") {
+    sendJson(res, 200, service.getGradiumVoices());
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gradium/tts") {
+    try {
+      const body = await readJsonBody(req);
+      const ttsReq: {
+        text: string;
+        voiceId?: string;
+        paddingBonus?: number;
+        bypassCache?: boolean;
+      } = {
+        text: typeof body["text"] === "string" ? body["text"] : "",
+      };
+      if (typeof body["voiceId"] === "string" && body["voiceId"].trim()) {
+        ttsReq.voiceId = body["voiceId"].trim();
+      }
+      if (typeof body["paddingBonus"] === "number" && Number.isFinite(body["paddingBonus"])) {
+        ttsReq.paddingBonus = body["paddingBonus"];
+      }
+      if (typeof body["bypassCache"] === "boolean") {
+        ttsReq.bypassCache = body["bypassCache"];
+      }
+      const result = await service.synthesizeSpeech(ttsReq);
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle Gradium TTS request.",
+        });
+      }
+    }
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/gemini/script-npc-voices") {
+    try {
+      const body = await readJsonBody(req);
+      const rawSteps = Array.isArray(body["steps"]) ? body["steps"] : [];
+      const steps = rawSteps
+        .filter(isRecord)
+        .slice(0, 10)
+        .map((s, idx) => ({
+          order:
+            typeof s["order"] === "number" && Number.isFinite(s["order"])
+              ? Math.max(1, Math.round(s["order"]))
+              : idx + 1,
+          action: parseNpcAction(s["action"]) ?? "custom",
+          target: typeof s["target"] === "string" ? s["target"] : "town",
+          summary: typeof s["summary"] === "string" ? s["summary"] : "",
+        }));
+      const result = await service.scriptNpcVoices({
+        npcName: typeof body["npcName"] === "string" ? body["npcName"] : "Villager",
+        role: typeof body["role"] === "string" ? body["role"] : "townsfolk",
+        ...(typeof body["summary"] === "string" ? { summary: body["summary"] } : {}),
+        ...(typeof body["isRuler"] === "boolean" ? { isRuler: body["isRuler"] } : {}),
+        ...(steps.length > 0 ? { steps } : {}),
+      });
+      if (result.ok) {
+        sendJson(res, 200, result);
+      } else {
+        sendError(res, result.error);
+      }
+    } catch (error) {
+      if (isErrorPayload(error)) {
+        sendError(res, error);
+      } else {
+        sendError(res, {
+          status: 500,
+          code: "internal_error",
+          provider: "server",
+          retryable: false,
+          message: "Failed to handle NPC voice scripting request.",
+        });
+      }
+    }
+    return;
+  }
+
   sendError(res, {
     status: 404,
     code: "not_found",

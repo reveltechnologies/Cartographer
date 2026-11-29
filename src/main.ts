@@ -7,8 +7,11 @@ import {
   evaluateStructure,
   evaluateStructureRedraw,
   generateDrawing,
+  getGradiumVoices,
   locateStructureAnchors,
   normalizeNpcStep,
+  scriptNpcVoices,
+  synthesizeSpeech,
 } from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
 import { installFloatingTooltip } from "./floatingTooltip";
@@ -60,6 +63,9 @@ function boot(): void {
     normalizeStep: (request) => normalizeNpcStep(request),
     categorizeBlueprint: (request) => categorizeBlueprint(request),
     locateAnchors: (request) => locateStructureAnchors(request),
+    synthesizeSpeech: (request) => synthesizeSpeech(request),
+    scriptNpcVoices: (request) => scriptNpcVoices(request),
+    getGradiumVoices: () => getGradiumVoices(),
   });
 
   let resizeFrame: number | undefined;

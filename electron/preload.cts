@@ -16,10 +16,15 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  GradiumTtsRequest,
+  GradiumTtsResult,
+  GradiumVoicesResult,
   LocateStructureAnchorsRequest,
   LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
+  ScriptNpcVoicesRequest,
+  ScriptNpcVoicesResult,
 } from "./api/types.js";
 
 const FULLSCREEN_CHANGED_CHANNEL = "window:fullscreen-changed";
@@ -99,5 +104,21 @@ contextBridge.exposeInMainWorld("cartographerApi", {
     request: LocateStructureAnchorsRequest,
   ): Promise<ApiResult<LocateStructureAnchorsResult>> {
     return ipcRenderer.invoke("api:locate-anchors", request);
+  },
+
+  getGradiumVoices(): Promise<ApiResult<GradiumVoicesResult>> {
+    return ipcRenderer.invoke("api:gradium-voices");
+  },
+
+  synthesizeSpeech(
+    request: GradiumTtsRequest,
+  ): Promise<ApiResult<GradiumTtsResult>> {
+    return ipcRenderer.invoke("api:gradium-tts", request);
+  },
+
+  scriptNpcVoices(
+    request: ScriptNpcVoicesRequest,
+  ): Promise<ApiResult<ScriptNpcVoicesResult>> {
+    return ipcRenderer.invoke("api:script-npc-voices", request);
   },
 });

@@ -3594,10 +3594,140 @@ body {
 }
 
 [data-town-overview="true"] .parchment-npc-badges,
-[data-town-overview="true"] .parchment-npc-status-layer {
+[data-town-overview="true"] .parchment-npc-status-layer,
+[data-town-overview="true"] .parchment-npc-speech-layer {
   opacity: 0;
   pointer-events: none;
   transition: opacity 200ms ease;
+}
+
+/* Floating Hand-Inked NPC Speech Bubbles (Gradium Voices & Road Conversations) */
+.parchment-npc-speech-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 26;
+}
+
+.parchment-npc-speech-bubble {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 196px;
+  padding: 4px 8px;
+  background: #f8f0da;
+  border: 1.4px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  box-shadow: 1.5px 2px 0 rgba(36, 22, 11, 0.24);
+  color: #190d04;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11px;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.28;
+  text-align: center;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.parchment-npc-speech-bubble[hidden] {
+  display: none !important;
+}
+
+.parchment-npc-speech-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translateX(-50%);
+  border-width: 6px 5px 0 5px;
+  border-style: solid;
+  border-color: #24160b transparent transparent transparent;
+}
+
+/* Gradium Voice & Text-to-Speech Section Inside NPC Inspector */
+.parchment-npc-voice-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(36, 22, 11, 0.22);
+}
+
+.parchment-npc-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.parchment-npc-voice-label {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #4f341b;
+}
+
+.parchment-npc-voice-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1.2px solid rgba(36, 22, 11, 0.45);
+  background: #fbf4e2;
+  color: #1c1006;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.parchment-voice-sample-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.parchment-npc-tts-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.parchment-npc-tts-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.parchment-npc-tts-btn {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.parchment-step-voice-input {
+  width: 100%;
+  font-size: 10.5px;
+  font-style: italic;
+}
+
+.parchment-rung-voice-tag {
+  margin-top: 1px;
+  font-size: 10px;
+  font-style: italic;
+  font-weight: 700;
+  color: #5b330c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-voice-mute-btn[data-muted="true"] {
+  opacity: 0.56;
 }
 
 /* World-Anchored Whole-Town & Continent Selection Docks + Inline Confirm Cards */

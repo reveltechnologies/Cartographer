@@ -6,16 +6,20 @@ export const DEFAULT_ESPRESSO_BASE_URL =
 export const DEFAULT_GEMINI_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta";
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GRADIUM_BASE_URL = "https://api.gradium.ai/api";
 export const DEFAULT_HTTP_PORT = 3000;
 
 export interface ServerConfig {
   espressoApiKey: string;
   geminiApiKey: string;
+  gradiumApiKey?: string;
   espressoBaseUrl: string;
   geminiBaseUrl: string;
   geminiModel: string;
+  gradiumBaseUrl?: string;
   port: number;
   cacheDir: string;
+  audioCacheDir?: string;
   envFilePath: string | undefined;
 }
 
@@ -137,9 +141,11 @@ export function loadServerConfig(options: {
 
   const rawEspresso = (targetEnv["ESPRESSO_API_KEY"] ?? "").trim();
   const rawGemini = (targetEnv["GEMINI_API_KEY"] ?? "").trim();
+  const rawGradium = (targetEnv["GRADIUM_API_KEY"] ?? "").trim();
 
   const espressoApiKey = isPlaceholderKey(rawEspresso) ? "" : rawEspresso;
   const geminiApiKey = isPlaceholderKey(rawGemini) ? "" : rawGemini;
+  const gradiumApiKey = isPlaceholderKey(rawGradium) ? "" : rawGradium;
 
   const espressoBaseUrl = (
     targetEnv["ESPRESSO_BASE_URL"]?.trim() || DEFAULT_ESPRESSO_BASE_URL
@@ -149,21 +155,31 @@ export function loadServerConfig(options: {
     targetEnv["GEMINI_BASE_URL"]?.trim() || DEFAULT_GEMINI_BASE_URL
   ).replace(/\/+$/, "");
 
+  const gradiumBaseUrl = (
+    targetEnv["GRADIUM_BASE_URL"]?.trim() || DEFAULT_GRADIUM_BASE_URL
+  ).replace(/\/+$/, "");
+
   const geminiModel = targetEnv["GEMINI_MODEL"]?.trim() || DEFAULT_GEMINI_MODEL;
   const port = parsePort(targetEnv["PORT"]);
   const cacheDir =
     options.cacheDir ??
     targetEnv["CARTOGRAPHER_CACHE_DIR"]?.trim() ??
     path.join(cwd, ".cache", "svg");
+  const audioCacheDir =
+    targetEnv["CARTOGRAPHER_AUDIO_CACHE_DIR"]?.trim() ??
+    path.join(path.dirname(cacheDir), "audio");
 
   return {
     espressoApiKey,
     geminiApiKey,
+    gradiumApiKey,
     espressoBaseUrl,
     geminiBaseUrl,
     geminiModel,
+    gradiumBaseUrl,
     port,
     cacheDir,
+    audioCacheDir,
     envFilePath: loadedPath,
   };
 }

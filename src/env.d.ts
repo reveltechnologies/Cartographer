@@ -15,10 +15,15 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  GradiumTtsRequest,
+  GradiumTtsResult,
+  GradiumVoicesResult,
   LocateStructureAnchorsRequest,
   LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
+  ScriptNpcVoicesRequest,
+  ScriptNpcVoicesResult,
 } from "./apiTypes";
 
 export interface CartographerWindowApi {
@@ -54,6 +59,13 @@ export interface CartographerApiBridge {
   locateStructureAnchors(
     request: LocateStructureAnchorsRequest,
   ): Promise<ApiResult<LocateStructureAnchorsResult>>;
+  getGradiumVoices(): Promise<ApiResult<GradiumVoicesResult>>;
+  synthesizeSpeech(
+    request: GradiumTtsRequest,
+  ): Promise<ApiResult<GradiumTtsResult>>;
+  scriptNpcVoices(
+    request: ScriptNpcVoicesRequest,
+  ): Promise<ApiResult<ScriptNpcVoicesResult>>;
 }
 
 declare global {

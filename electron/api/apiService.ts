@@ -6,6 +6,7 @@ import {
   EspressoClient,
 } from "./espressoClient.js";
 import { GeminiNpcCompiler } from "./geminiClient.js";
+import { AudioPromptCache, GradiumClient } from "./gradiumClient.js";
 import { SlidingWindowRateLimiter } from "./rateLimiter.js";
 import { SvgPromptCache } from "./svgCache.js";
 import {
@@ -27,10 +28,15 @@ import {
   type EvaluateStructureRedrawResult,
   type EvaluateStructureRequest,
   type EvaluateStructureResult,
+  type GradiumTtsRequest,
+  type GradiumTtsResult,
+  type GradiumVoicesResult,
   type LocateStructureAnchorsRequest,
   type LocateStructureAnchorsResult,
   type NormalizeNpcStepRequest,
   type NormalizeNpcStepResult,
+  type ScriptNpcVoicesRequest,
+  type ScriptNpcVoicesResult,
 } from "./types.js";
 
 export interface CartographerApiServiceOptions {
@@ -38,15 +44,19 @@ export interface CartographerApiServiceOptions {
   cwd?: string;
   envPath?: string;
   cacheDir?: string;
+  audioCacheDir?: string;
   espressoFetch?: typeof fetch;
   geminiFetch?: typeof fetch;
+  gradiumFetch?: typeof fetch;
   espressoRateLimiter?: SlidingWindowRateLimiter;
 }
 
 export class CartographerApiService {
   readonly espresso: EspressoClient;
   readonly gemini: GeminiNpcCompiler;
+  readonly gradium: GradiumClient;
   readonly cache: SvgPromptCache;
+  readonly audioCache: AudioPromptCache;
   private readonly secrets: readonly string[];
   private httpPort: number | undefined;
 
@@ -59,8 +69,17 @@ export class CartographerApiService {
         ...(options.cacheDir !== undefined ? { cacheDir: options.cacheDir } : {}),
       });
 
-    this.secrets = [config.espressoApiKey, config.geminiApiKey];
+    this.secrets = [
+      config.espressoApiKey,
+      config.geminiApiKey,
+      config.gradiumApiKey ?? "",
+    ];
     this.cache = new SvgPromptCache({ cacheDir: config.cacheDir });
+    const resolvedAudioCacheDir =
+      options.audioCacheDir ??
+      config.audioCacheDir ??
+      `${config.cacheDir}-audio`;
+    this.audioCache = new AudioPromptCache({ cacheDir: resolvedAudioCacheDir });
 
     this.espresso = new EspressoClient({
       apiKey: config.espressoApiKey,
@@ -81,6 +100,17 @@ export class CartographerApiService {
       model: config.geminiModel,
       ...(options.geminiFetch !== undefined ? { fetchImpl: options.geminiFetch } : {}),
     });
+
+    this.gradium = new GradiumClient({
+      apiKey: config.gradiumApiKey ?? "",
+      ...(config.gradiumBaseUrl !== undefined
+        ? { baseUrl: config.gradiumBaseUrl }
+        : {}),
+      cache: this.audioCache,
+      ...(options.gradiumFetch !== undefined
+        ? { fetchImpl: options.gradiumFetch }
+        : {}),
+    });
   }
 
   setHttpPort(port: number | undefined): void {
@@ -91,11 +121,13 @@ export class CartographerApiService {
     const status: ApiStatusResult = {
       espressoConfigured: this.espresso.isConfigured(),
       geminiConfigured: this.gemini.isConfigured(),
+      gradiumConfigured: this.gradium.isConfigured(),
       espressoModel: ESPRESSO_MODEL,
       espressoMaxRetries: ESPRESSO_MAX_RETRIES,
       espressoRateLimitPerSecond: ESPRESSO_RATE_LIMIT_PER_SECOND,
       geminiModel: this.gemini.model,
       cache: this.cache.getStats(),
+      audioCache: this.audioCache.getStats(),
     };
     if (this.httpPort !== undefined) {
       status.httpPort = this.httpPort;
@@ -202,9 +234,41 @@ export class CartographerApiService {
     }
   }
 
+  async scriptNpcVoices(
+    request: ScriptNpcVoicesRequest,
+  ): Promise<ApiResult<ScriptNpcVoicesResult>> {
+    try {
+      const data = await this.gemini.scriptNpcVoices(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gemini") };
+    }
+  }
+
+  getGradiumVoices(): ApiResult<GradiumVoicesResult> {
+    return {
+      ok: true,
+      data: {
+        configured: this.gradium.isConfigured(),
+        voices: this.gradium.getVoices(),
+      },
+    };
+  }
+
+  async synthesizeSpeech(
+    request: GradiumTtsRequest,
+  ): Promise<ApiResult<GradiumTtsResult>> {
+    try {
+      const data = await this.gradium.synthesizeSpeech(request);
+      return { ok: true, data };
+    } catch (error) {
+      return { ok: false, error: this.toSafeError(error, "gradium") };
+    }
+  }
+
   private toSafeError(
     error: unknown,
-    fallbackProvider: "espresso" | "gemini" | "server",
+    fallbackProvider: "espresso" | "gemini" | "gradium" | "server",
   ): ApiErrorPayload {
     if (error instanceof ApiServiceError) {
       const payload = error.toPayload();

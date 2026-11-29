@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildInkPrompt } from "../src/inkStyle.ts";
 import { computeTooltipPlacement } from "../src/floatingTooltip.ts";
+import { computeSpatialVoiceMix } from "../src/voiceEngine.ts";
 import {
   createInkPaintingProgress,
   createInkTimingCalibrator,
@@ -803,4 +804,65 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(layerSrc.includes("continentDockMoveBtn"));
   assert.ok(layerSrc.includes("startTownMoveDrag"));
   assert.ok(layerSrc.includes("startContinentMoveDrag"));
+
+  // Spatial Gradium NPC voice attenuation: silent when invisible/offscreen/inside/zoomed out; low town crowd; loud close-up
+  const hiddenNpcMix = computeSpatialVoiceMix({
+    npcScreenX: 640,
+    npcScreenY: 400,
+    stageWidth: 1280,
+    stageHeight: 800,
+    cameraZoom: 1.8,
+    isVisible: false,
+  });
+  assert.equal(hiddenNpcMix.audible, false);
+  assert.equal(hiddenNpcMix.gain, 0);
+
+  const zoomedOutMix = computeSpatialVoiceMix({
+    npcScreenX: 640,
+    npcScreenY: 400,
+    stageWidth: 1280,
+    stageHeight: 800,
+    cameraZoom: 0.45,
+    isVisible: true,
+  });
+  assert.equal(zoomedOutMix.audible, false);
+  assert.equal(zoomedOutMix.gain, 0);
+
+  const offscreenMix = computeSpatialVoiceMix({
+    npcScreenX: 1800,
+    npcScreenY: 400,
+    stageWidth: 1280,
+    stageHeight: 800,
+    cameraZoom: 1.6,
+    isVisible: true,
+  });
+  assert.equal(offscreenMix.audible, false);
+  assert.equal(offscreenMix.gain, 0);
+
+  const townCrowdMix = computeSpatialVoiceMix({
+    npcScreenX: 640,
+    npcScreenY: 400,
+    stageWidth: 1280,
+    stageHeight: 800,
+    cameraZoom: 0.88,
+    isVisible: true,
+  });
+  const closeFollowMix = computeSpatialVoiceMix({
+    npcScreenX: 640,
+    npcScreenY: 400,
+    stageWidth: 1280,
+    stageHeight: 800,
+    cameraZoom: 1.9,
+    isVisible: true,
+  });
+  assert.equal(townCrowdMix.audible, true);
+  assert.equal(closeFollowMix.audible, true);
+  assert.ok(townCrowdMix.gain > 0.08 && townCrowdMix.gain < 0.45);
+  assert.ok(closeFollowMix.gain > 0.8);
+  assert.ok(closeFollowMix.lowpassHz > townCrowdMix.lowpassHz);
+
+  assert.ok(layerSrc.includes("hydrateNpcVoicePack"));
+  assert.ok(layerSrc.includes("checkNpcRoadConversations"));
+  assert.ok(layerSrc.includes("npcTtsForm"));
+  assert.ok(cssSrc.includes(".parchment-npc-speech-bubble"));
 });

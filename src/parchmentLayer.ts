@@ -15,6 +15,10 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
+  GradiumTtsRequest,
+  GradiumTtsResult,
+  GradiumVoiceOption,
+  GradiumVoicesResult,
   LocateStructureAnchorsRequest,
   LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
@@ -22,7 +26,10 @@ import type {
   NpcActionType,
   NpcFitStructureInput,
   NpcLoopStep,
+  NpcVoicePackLines,
   RegionCreationCategory,
+  ScriptNpcVoicesRequest,
+  ScriptNpcVoicesResult,
   StructureAnchors,
   StructureConversionSpec,
   StructureEconomySpec,
@@ -40,6 +47,12 @@ import {
   type InkPaintingKind,
   type InkPaintingProgressState,
 } from "./inkProgress";
+import {
+  computeSpatialVoiceMix,
+  createSpatialVoiceEngine,
+  DEFAULT_MEDIEVAL_VOICES_FALLBACK,
+  type SpatialVoiceMix,
+} from "./voiceEngine";
 import {
   buildCategorySummaries,
   CATALOG_ALL_FILTER,
@@ -476,6 +489,14 @@ interface ParchmentItemState {
   lastBadgeStatus: string;
   lastBadgeHidden: boolean | undefined;
   lastStatusKey: string;
+  voiceId?: string;
+  voiceName?: string;
+  voiceLines?: NpcVoicePackLines;
+  voiceHydrating?: boolean;
+  lastSpokeAtMs?: number;
+  lastChatAtMs?: number;
+  speechBubbleEl?: HTMLDivElement | undefined;
+  speechBubbleTimer?: number | undefined;
 }
 
 interface RegionEditDraft {
@@ -546,6 +567,16 @@ export type ParchmentChangeListener = (
   selectedId: string | null,
 ) => void;
 
+export type ParchmentSpeechSynthesizer = (
+  request: GradiumTtsRequest,
+) => Promise<ApiResult<GradiumTtsResult>>;
+
+export type ParchmentVoiceScripter = (
+  request: ScriptNpcVoicesRequest,
+) => Promise<ApiResult<ScriptNpcVoicesResult>>;
+
+export type ParchmentVoicesFetcher = () => Promise<ApiResult<GradiumVoicesResult>>;
+
 export interface ParchmentLayerOptions {
   stage: HTMLElement;
   generateItem?: ParchmentItemGenerator;
@@ -557,6 +588,9 @@ export interface ParchmentLayerOptions {
   normalizeStep?: ParchmentNpcStepNormalizer;
   categorizeBlueprint?: ParchmentBlueprintCategorizer;
   locateAnchors?: ParchmentStructureAnchorLocator;
+  synthesizeSpeech?: ParchmentSpeechSynthesizer;
+  scriptNpcVoices?: ParchmentVoiceScripter;
+  getGradiumVoices?: ParchmentVoicesFetcher;
   initialScale?: MapScale;
   onChange?: ParchmentChangeListener;
 }
@@ -1139,6 +1173,9 @@ export function createParchmentLayer({
   normalizeStep,
   categorizeBlueprint,
   locateAnchors,
+  synthesizeSpeech,
+  scriptNpcVoices,
+  getGradiumVoices,
   initialScale = "town",
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
@@ -1451,7 +1488,15 @@ export function createParchmentLayer({
   setInkTooltip(globalPlayBtn, "Pause / Play all NPC behavior loops (Space)", "top");
   setCircleGlyph(globalPlayBtn, ACTION_GLYPHS.pause, "#1f1208");
 
-  globalLoopGroup.append(loopDivider, globalPlayBtn);
+  const globalVoiceMuteBtn = document.createElement("button");
+  globalVoiceMuteBtn.type = "button";
+  globalVoiceMuteBtn.className = "parchment-dock-btn parchment-dock-glyph-btn parchment-voice-mute-btn";
+  globalVoiceMuteBtn.dataset["muted"] = "false";
+  globalVoiceMuteBtn.textContent = "🔊";
+  globalVoiceMuteBtn.setAttribute("aria-label", "Mute NPC voices");
+  setInkTooltip(globalVoiceMuteBtn, "NPC Voices ON (Gradium spatial audio) — click to mute", "top");
+
+  globalLoopGroup.append(loopDivider, globalPlayBtn, globalVoiceMuteBtn);
 
   toolDock.append(toolRadioGroup, globalLoopGroup);
 
@@ -2276,6 +2321,51 @@ export function createParchmentLayer({
   npcReactionsRow.className = "parchment-prompt-chips parchment-npc-reactions";
   npcReactionsRow.hidden = true;
 
+  // --- Gradium NPC Voice & Text-to-Speech Controls ---
+  const npcVoiceBox = document.createElement("div");
+  npcVoiceBox.className = "parchment-npc-voice-box";
+  npcVoiceBox.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+
+  const npcVoiceHeaderRow = document.createElement("div");
+  npcVoiceHeaderRow.className = "parchment-npc-voice-row";
+  const npcVoiceLabel = document.createElement("span");
+  npcVoiceLabel.className = "parchment-npc-voice-label";
+  npcVoiceLabel.textContent = "Voice";
+  const npcVoiceSelect = document.createElement("select");
+  npcVoiceSelect.className = "parchment-npc-voice-select";
+  npcVoiceSelect.setAttribute("aria-label", "Select NPC Gradium voice");
+  for (const v of DEFAULT_MEDIEVAL_VOICES_FALLBACK) {
+    const opt = document.createElement("option");
+    opt.value = v.id;
+    opt.textContent = `${v.name} · ${v.archetype}`;
+    npcVoiceSelect.appendChild(opt);
+  }
+  const npcVoiceSampleBtn = document.createElement("button");
+  npcVoiceSampleBtn.type = "button";
+  npcVoiceSampleBtn.className = "parchment-rung-btn parchment-voice-sample-btn";
+  npcVoiceSampleBtn.textContent = "♪";
+  npcVoiceSampleBtn.setAttribute("aria-label", "Preview NPC voice");
+  setInkTooltip(npcVoiceSampleBtn, "Hear this NPC's voice greeting (Gradium TTS)", "top");
+  npcVoiceHeaderRow.append(npcVoiceLabel, npcVoiceSelect, npcVoiceSampleBtn);
+
+  const npcTtsForm = document.createElement("form");
+  npcTtsForm.className = "parchment-npc-tts-row";
+  npcTtsForm.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  const npcTtsInput = document.createElement("input");
+  npcTtsInput.type = "text";
+  npcTtsInput.className = "parchment-step-text-input parchment-npc-tts-input";
+  npcTtsInput.placeholder = "Type line for NPC to speak (Gradium)…";
+  npcTtsInput.maxLength = 160;
+  npcTtsInput.setAttribute("aria-label", "Custom text-to-speech line for this NPC");
+  const npcTtsSubmitBtn = document.createElement("button");
+  npcTtsSubmitBtn.type = "submit";
+  npcTtsSubmitBtn.className = "parchment-prompt-submit parchment-npc-tts-btn";
+  npcTtsSubmitBtn.textContent = "Speak";
+  setInkTooltip(npcTtsSubmitBtn, "Generate & speak this text aloud with Gradium TTS", "top");
+  npcTtsForm.append(npcTtsInput, npcTtsSubmitBtn);
+
+  npcVoiceBox.append(npcVoiceHeaderRow, npcTtsForm);
+
   const npcRedraftDetails = document.createElement("details");
   npcRedraftDetails.className = "parchment-loop-redraft";
   const npcRedraftSummary = document.createElement("summary");
@@ -2312,6 +2402,7 @@ export function createParchmentLayer({
     npcPagerRow,
     npcAddStepContainer,
     npcReactionsRow,
+    npcVoiceBox,
     npcRedraftDetails,
   );
 
@@ -2651,10 +2742,16 @@ export function createParchmentLayer({
 
   // All map-bound overlays live inside `worldOverlayPlane` so they stay anchored to parchment coordinates
   // and pan/scale naturally with the map; only flying ledger tokens & the active ink pen stay in screen space.
+  const npcSpeechLayer = document.createElement("div");
+  npcSpeechLayer.id = "parchment-npc-speech-layer";
+  npcSpeechLayer.className = "parchment-npc-speech-layer";
+  npcSpeechLayer.setAttribute("aria-hidden", "true");
+
   worldOverlayPlane.append(
     roadPreviewSvg,
     npcBadgesLayer,
     npcStatusLayer,
+    npcSpeechLayer,
     locateBeacon,
     rewardPopupsLayer,
     regionMarquee,
@@ -3506,6 +3603,431 @@ export function createParchmentLayer({
     delete inkProgressHud.dataset["mishap"];
     delete inkProgressHud.dataset["mishapPulse"];
   };
+
+  const spatialVoiceEngine = createSpatialVoiceEngine({ maxConcurrentVoices: 3 });
+  const sharedVoiceAudioCache = new Map<
+    string,
+    { audioDataUrl: string; cacheKey: string }
+  >();
+  let gradiumVoicesCatalog: ReadonlyArray<GradiumVoiceOption> =
+    DEFAULT_MEDIEVAL_VOICES_FALLBACK;
+  let gradiumConfigured = Boolean(synthesizeSpeech);
+  let lastRoadChatCheckMs = 0;
+
+  if (getGradiumVoices) {
+    void getGradiumVoices()
+      .then((res) => {
+        if (!res.ok) return;
+        gradiumConfigured = res.data.configured;
+        if (res.data.voices.length > 0) {
+          gradiumVoicesCatalog = res.data.voices;
+          npcVoiceSelect.replaceChildren();
+          for (const v of gradiumVoicesCatalog) {
+            const opt = document.createElement("option");
+            opt.value = v.id;
+            opt.textContent = `${v.name} · ${v.archetype}`;
+            npcVoiceSelect.appendChild(opt);
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  const pickLocalDefaultVoiceForNpc = (
+    item: Pick<ParchmentItemState, "label" | "npcRole" | "subject" | "isRuler">,
+  ): GradiumVoiceOption => {
+    const combined = `${item.label} ${item.npcRole ?? ""} ${item.subject}`.toLowerCase();
+    if (/\b(queen|lady|duchess|empress|princess|matron|nun|priestess)\b/.test(combined)) {
+      return gradiumVoicesCatalog[1] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[1]!;
+    }
+    if (item.isRuler || /\b(king|lord|duke|knight|blacksmith|smithy|forge)\b/.test(combined)) {
+      return gradiumVoicesCatalog[0] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[0]!;
+    }
+    if (/\b(wizard|mage|scribe|scholar|alchemist|sage|monk|librarian)\b/.test(combined)) {
+      return gradiumVoicesCatalog[3] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[3]!;
+    }
+    if (/\b(bard|jester|joker|clown|minstrel|herald|crier)\b/.test(combined)) {
+      return gradiumVoicesCatalog[5] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[5]!;
+    }
+    if (/\b(fairy|pixie|sprite|apprentice|maiden)\b/.test(combined)) {
+      return gradiumVoicesCatalog[6] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[6]!;
+    }
+    if (/\b(herbalist|weaver|healer|barmaid|witch|tavern\s*keeper|innkeeper)\b/.test(combined)) {
+      return gradiumVoicesCatalog[4] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[4]!;
+    }
+    if (/\b(guard|watchman|watch|captain|soldier|archer|farmer|woodcutter|mason)\b/.test(combined)) {
+      return gradiumVoicesCatalog[7] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[7]!;
+    }
+    return gradiumVoicesCatalog[2] ?? DEFAULT_MEDIEVAL_VOICES_FALLBACK[2]!;
+  };
+
+  const resolveNpcSpatialMix = (item: ParchmentItemState): SpatialVoiceMix => {
+    const { width: stageW, height: stageH } = getStageSize();
+    const isVisible =
+      item.element.dataset["culled"] !== "true" &&
+      !isTownOverviewLod(camera.zoom, realmState.worldStage);
+    const sc = worldNormToScreen(item.centerX, item.centerY, camera, stageW, stageH);
+    return computeSpatialVoiceMix({
+      npcScreenX: sc.x,
+      npcScreenY: sc.y,
+      stageWidth: stageW,
+      stageHeight: stageH,
+      cameraZoom: camera.zoom,
+      isVisible,
+      isInsideBuilding: Boolean(item.insideStructureId),
+    });
+  };
+
+  const syncNpcSpeechBubblePosition = (
+    item: ParchmentItemState,
+    stageW: number,
+    stageH: number,
+  ): void => {
+    const bubble = item.speechBubbleEl;
+    if (!bubble || bubble.hidden) {
+      return;
+    }
+    const bx = item.centerX * stageW;
+    const by = item.centerY * stageH - Math.max(38, item.lastBoxH * 0.56);
+    bubble.style.transform = `translate3d(${bx.toFixed(1)}px, ${by.toFixed(1)}px, 0) translate(-50%, -100%)`;
+  };
+
+  const clearNpcSpeechBubble = (item: ParchmentItemState): void => {
+    if (item.speechBubbleTimer !== undefined) {
+      window.clearTimeout(item.speechBubbleTimer);
+      item.speechBubbleTimer = undefined;
+    }
+    if (item.speechBubbleEl) {
+      item.speechBubbleEl.hidden = true;
+    }
+  };
+
+  const showNpcSpeechBubble = (
+    item: ParchmentItemState,
+    text: string,
+    durationMs = 3400,
+  ): void => {
+    if (!item.speechBubbleEl) {
+      const bubble = document.createElement("div");
+      bubble.className = "parchment-npc-speech-bubble";
+      bubble.hidden = true;
+      npcSpeechLayer.appendChild(bubble);
+      item.speechBubbleEl = bubble;
+    }
+    item.speechBubbleEl.textContent = text;
+    item.speechBubbleEl.hidden = false;
+    const { width: stageW, height: stageH } = getStageSize();
+    syncNpcSpeechBubblePosition(item, stageW, stageH);
+    if (item.speechBubbleTimer !== undefined) {
+      window.clearTimeout(item.speechBubbleTimer);
+    }
+    item.speechBubbleTimer = window.setTimeout(() => {
+      item.speechBubbleTimer = undefined;
+      if (item.speechBubbleEl) {
+        item.speechBubbleEl.hidden = true;
+      }
+    }, durationMs);
+  };
+
+  const fetchOrSynthesizeVoiceAudio = async (
+    voiceId: string,
+    text: string,
+  ): Promise<{ audioDataUrl: string; cacheKey: string } | undefined> => {
+    const clean = text.trim().replace(/\s+/g, " ").slice(0, 160);
+    if (!clean || !synthesizeSpeech || !gradiumConfigured) {
+      return undefined;
+    }
+    const localKey = `${voiceId}::${clean.toLowerCase()}`;
+    const memHit = sharedVoiceAudioCache.get(localKey);
+    if (memHit) {
+      return memHit;
+    }
+    const res = await synthesizeSpeech({ text: clean, voiceId }).catch(() => undefined);
+    if (!res || !res.ok) {
+      if (res && !res.ok && res.error.code === "gradium_not_configured") {
+        gradiumConfigured = false;
+      }
+      return undefined;
+    }
+    const entry = { audioDataUrl: res.data.audioDataUrl, cacheKey: res.data.cacheKey };
+    sharedVoiceAudioCache.set(localKey, entry);
+    return entry;
+  };
+
+  const speakLineForNpc = async (
+    item: ParchmentItemState,
+    rawText: string,
+    options?: {
+      forceAudiblePreview?: boolean;
+      onEnded?: () => void;
+    },
+  ): Promise<boolean> => {
+    const text = rawText.trim().replace(/\s+/g, " ").slice(0, 160);
+    if (!text || !items.has(item.id)) {
+      return false;
+    }
+    const mix = resolveNpcSpatialMix(item);
+    const effectiveMix: SpatialVoiceMix =
+      options?.forceAudiblePreview && !mix.audible
+        ? { audible: true, gain: 0.72, pan: 0, lowpassHz: 16000 }
+        : mix;
+
+    // Never waste TTS synthesis or play audio for invisible/out-of-range ambient chatter!
+    if (!effectiveMix.audible && !options?.forceAudiblePreview) {
+      return false;
+    }
+
+    const fallbackVoice = pickLocalDefaultVoiceForNpc(item);
+    const voiceId = item.voiceId || fallbackVoice.id;
+    item.voiceId = voiceId;
+    item.voiceName = item.voiceName || fallbackVoice.name;
+    item.lastSpokeAtMs = performance.now();
+
+    if (mix.audible || options?.forceAudiblePreview) {
+      showNpcSpeechBubble(item, text, Math.max(2800, Math.min(5400, text.length * 75)));
+    }
+
+    if (spatialVoiceEngine.isMuted()) {
+      options?.onEnded?.();
+      return true;
+    }
+
+    const audio = await fetchOrSynthesizeVoiceAudio(voiceId, text);
+    if (!audio || !items.has(item.id)) {
+      options?.onEnded?.();
+      return false;
+    }
+    const liveMix = resolveNpcSpatialMix(item);
+    const playMix =
+      options?.forceAudiblePreview && !liveMix.audible
+        ? { audible: true, gain: 0.72, pan: 0, lowpassHz: 16000 }
+        : liveMix;
+    if (!playMix.audible) {
+      options?.onEnded?.();
+      return false;
+    }
+    return spatialVoiceEngine.playVoice({
+      npcId: item.id,
+      cacheKey: audio.cacheKey,
+      audioDataUrl: audio.audioDataUrl,
+      initialMix: playMix,
+      ...(options?.onEnded ? { onEnded: options.onEnded } : {}),
+    });
+  };
+
+  /**
+   * Non-blocking background voice pack generator invoked when an NPC spawns:
+   * 1. Gemini picks the matching Gradium voice & 4 ultra-short reusable lines (greet/reply/work/idle).
+   * 2. Pre-warms only the short `greet` and `reply` clips through Gradium's shared cache (conserving credits!).
+   */
+  const hydrateNpcVoicePack = async (item: ParchmentItemState): Promise<void> => {
+    if (item.role !== "npc" || item.voiceHydrating) {
+      return;
+    }
+    item.voiceHydrating = true;
+    const defaultVoice = pickLocalDefaultVoiceForNpc(item);
+    item.voiceId = item.voiceId || defaultVoice.id;
+    item.voiceName = item.voiceName || defaultVoice.name;
+    item.voiceLines = item.voiceLines ?? (item.isRuler
+      ? {
+          greet: "Good morrow, citizen!",
+          reply: "May the realm prosper!",
+          work: "Let us inspect the realm.",
+          idle: "A fine day for our town.",
+        }
+      : {
+          greet: "Oh, hi there!",
+          reply: "Hi back! Safe travels!",
+          work: "Back to work!",
+          idle: "Lovely weather today.",
+        });
+
+    try {
+      if (scriptNpcVoices) {
+        const steps = item.npcRuntime?.loop.steps.map((s) => ({
+          order: s.order,
+          action: s.action,
+          target: s.target,
+          summary: s.summary,
+        }));
+        const res = await scriptNpcVoices({
+          npcName: item.label,
+          role: item.npcRole || item.subject,
+          ...(item.npcRuntime?.loop.summary ? { summary: item.npcRuntime.loop.summary } : {}),
+          isRuler: item.isRuler,
+          ...(steps && steps.length > 0 ? { steps } : {}),
+        }).catch(() => undefined);
+
+        if (res && res.ok && items.has(item.id)) {
+          item.voiceId = res.data.voiceId;
+          item.voiceName = res.data.voiceName;
+          item.voiceLines = { ...res.data.lines };
+          if (res.data.stepLines && item.npcRuntime) {
+            for (const sl of res.data.stepLines) {
+              const step = item.npcRuntime.loop.steps.find((st) => st.order === sl.order);
+              if (step && !step.voiceLine && sl.text.trim()) {
+                step.voiceLine = sl.text.trim();
+              }
+            }
+          }
+          if (selectedId === item.id && npcInspectorOpenItemId === item.id) {
+            lastLadderRenderKey = "";
+            renderNpcLoopLadder(item);
+          }
+        }
+      }
+
+      // Pre-warm only the 2 short road-conversation lines (reused via disk/memory cache across NPCs!)
+      if (items.has(item.id) && item.voiceId && item.voiceLines && gradiumConfigured) {
+        await fetchOrSynthesizeVoiceAudio(item.voiceId, item.voiceLines.greet);
+        if (items.has(item.id) && item.voiceId && item.voiceLines) {
+          await fetchOrSynthesizeVoiceAudio(item.voiceId, item.voiceLines.reply);
+        }
+      }
+    } finally {
+      item.voiceHydrating = false;
+    }
+  };
+
+  /**
+   * Detects two visible outdoor NPCs passing near each other on the road and triggers a
+   * brief natural two-way Gradium conversation ("Oh, hi there!" -> "Hi back! Safe travels!").
+   */
+  const checkNpcRoadConversations = (nowMs: number): void => {
+    if (nowMs - lastRoadChatCheckMs < 750) {
+      return;
+    }
+    lastRoadChatCheckMs = nowMs;
+    if (
+      isTownOverviewLod(camera.zoom, realmState.worldStage) ||
+      spatialVoiceEngine.getActiveVoiceCount() >= 2
+    ) {
+      return;
+    }
+
+    const candidates: ParchmentItemState[] = [];
+    for (const item of items.values()) {
+      if (
+        item.role !== "npc" ||
+        !item.npcRuntime ||
+        item.npcRuntime.status !== "playing" ||
+        item.insideStructureId ||
+        item.isHungry ||
+        spatialVoiceEngine.isNpcSpeaking(item.id) ||
+        nowMs - (item.lastChatAtMs ?? 0) < 15_000
+      ) {
+        continue;
+      }
+      if (resolveNpcSpatialMix(item).audible) {
+        candidates.push(item);
+      }
+    }
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const a = candidates[i]!;
+      for (let j = i + 1; j < candidates.length; j += 1) {
+        const b = candidates[j]!;
+        const dist = Math.hypot(a.centerX - b.centerX, a.centerY - b.centerY);
+        if (dist <= 0.092) {
+          a.lastChatAtMs = nowMs;
+          b.lastChatAtMs = nowMs;
+          const greetText = a.voiceLines?.greet || "Oh, hi there!";
+          const replyText = b.voiceLines?.reply || "Hi back! Safe travels!";
+          let replyScheduled = false;
+          const triggerReply = (): void => {
+            if (replyScheduled || !items.has(b.id) || b.insideStructureId) {
+              return;
+            }
+            replyScheduled = true;
+            window.setTimeout(() => {
+              if (items.has(b.id) && !b.insideStructureId) {
+                void speakLineForNpc(b, replyText);
+              }
+            }, 220);
+          };
+          void speakLineForNpc(a, greetText, { onEnded: triggerReply }).then((started) => {
+            if (!started) {
+              window.setTimeout(triggerReply, 950);
+            }
+          });
+          return;
+        }
+      }
+    }
+  };
+
+  globalVoiceMuteBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    spatialVoiceEngine.unlock();
+    const nextMuted = !spatialVoiceEngine.isMuted();
+    spatialVoiceEngine.setMuted(nextMuted);
+    globalVoiceMuteBtn.dataset["muted"] = nextMuted ? "true" : "false";
+    globalVoiceMuteBtn.textContent = nextMuted ? "🔇" : "🔊";
+    globalVoiceMuteBtn.setAttribute(
+      "aria-label",
+      nextMuted ? "Unmute NPC voices" : "Mute NPC voices",
+    );
+    setInkTooltip(
+      globalVoiceMuteBtn,
+      nextMuted
+        ? "NPC Voices MUTED — click to unmute Gradium spatial voices"
+        : "NPC Voices ON (Gradium spatial audio) — click to mute",
+      "top",
+    );
+  });
+
+  npcVoiceSelect.addEventListener("change", (ev) => {
+    ev.stopPropagation();
+    if (!selectedId) return;
+    const npc = items.get(selectedId);
+    if (!npc || npc.role !== "npc") return;
+    const chosen = gradiumVoicesCatalog.find((v) => v.id === npcVoiceSelect.value);
+    if (!chosen) return;
+    npc.voiceId = chosen.id;
+    npc.voiceName = chosen.name;
+    spatialVoiceEngine.unlock();
+    showStatusMessage(
+      `${npc.label}'s Gradium voice set to ${chosen.name} (${chosen.archetype}).`,
+      "info",
+      2400,
+    );
+    const sampleLine = npc.voiceLines?.greet || "Oh, hi there!";
+    void speakLineForNpc(npc, sampleLine, { forceAudiblePreview: true });
+  });
+
+  npcVoiceSampleBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!selectedId) return;
+    const npc = items.get(selectedId);
+    if (!npc || npc.role !== "npc") return;
+    spatialVoiceEngine.unlock();
+    const line = npc.voiceLines?.greet || "Oh, hi there!";
+    void speakLineForNpc(npc, line, { forceAudiblePreview: true });
+  });
+
+  npcTtsForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!selectedId) return;
+    const npc = items.get(selectedId);
+    if (!npc || npc.role !== "npc") return;
+    const text = npcTtsInput.value.trim().slice(0, 160);
+    if (!text) return;
+    spatialVoiceEngine.unlock();
+    npcTtsSubmitBtn.disabled = true;
+    npcTtsSubmitBtn.textContent = "…";
+    void speakLineForNpc(npc, text, { forceAudiblePreview: true }).finally(() => {
+      npcTtsSubmitBtn.disabled = false;
+      npcTtsSubmitBtn.textContent = "Speak";
+      npcTtsInput.value = "";
+    });
+  });
+
+  const onFirstGestureUnlockAudio = (): void => {
+    spatialVoiceEngine.unlock();
+  };
+  window.addEventListener("pointerdown", onFirstGestureUnlockAudio, { passive: true });
+  window.addEventListener("keydown", onFirstGestureUnlockAudio, { passive: true });
 
   const isPenBusy = (): boolean =>
     activeGeneration !== undefined || activeInkPen.isBusy();
@@ -9180,6 +9702,33 @@ export function createParchmentLayer({
           advanced.completedStep.matchedLandmarkId,
           Boolean(advanced.completedStep.loopCompleted),
         );
+        // Trigger custom action voice line (or occasional ambient work/idle voice line) when visible & audible!
+        if (!item.insideStructureId && !item.isHungry) {
+          const customLine = advanced.completedStep.step.voiceLine?.trim();
+          const nowVoiceMs = performance.now();
+          if (customLine) {
+            void speakLineForNpc(item, customLine);
+          } else if (
+            nowVoiceMs - (item.lastSpokeAtMs ?? 0) >= 18_000 &&
+            item.voiceLines
+          ) {
+            const act = advanced.completedStep.step.action;
+            const ambientLine =
+              act === "rest" || act === "wait"
+                ? item.voiceLines.idle
+                : item.voiceLines.work;
+            if (ambientLine) {
+              void speakLineForNpc(item, ambientLine);
+            }
+          }
+        }
+      }
+      if (item.speechBubbleEl && !item.speechBubbleEl.hidden) {
+        if (item.insideStructureId) {
+          clearNpcSpeechBubble(item);
+        } else {
+          syncNpcSpeechBubblePosition(item, stageW, stageH);
+        }
       }
 
       if (
@@ -9213,6 +9762,16 @@ export function createParchmentLayer({
     if (locateTargetNpcId) {
       syncLocateBeaconPosition();
     }
+
+    // Live spatial volume/pan/filter update as NPCs move, plus road-crossing short conversations!
+    spatialVoiceEngine.updateAllSpatialPositions((npcId) => {
+      const npc = items.get(npcId);
+      if (!npc) {
+        return { audible: false, gain: 0, pan: 0, lowpassHz: 1400 };
+      }
+      return resolveNpcSpatialMix(npc);
+    });
+    checkNpcRoadConversations(performance.now());
 
     if (shouldEmit) {
       if (castleHubOpenItemId) {
@@ -10591,6 +11150,15 @@ export function createParchmentLayer({
     // Live per-town Housing HUD update (switches per viewed town at Town zoom; hides at Region/Continent zoom).
     syncHousingCounterHud();
 
+    // Live spatial audio attenuation whenever camera pans or zooms (silent when NPCs aren't visible!).
+    spatialVoiceEngine.updateAllSpatialPositions((npcId) => {
+      const npc = items.get(npcId);
+      if (!npc) {
+        return { audible: false, gain: 0, pan: 0, lowpassHz: 1400 };
+      }
+      return resolveNpcSpatialMix(npc);
+    });
+
     // Compute visible world-pixel AABB with generous 180px screen-space margin for zero-pop culling.
     const invZoom = 1 / Math.max(0.05, zoom);
     const marginWorld = 180 * invZoom;
@@ -11901,6 +12469,7 @@ export function createParchmentLayer({
       editText?: string;
       presetAction?: NpcActionType;
       presetTarget?: string;
+      voiceLine?: string;
     },
   ): Promise<void> => {
     const item = items.get(itemId);
@@ -11940,10 +12509,21 @@ export function createParchmentLayer({
         : undefined;
       const nextStep =
         res && res.ok ? res.data.step : buildFallbackNormalizedStep(request);
+      if (options.voiceLine !== undefined) {
+        const cleanVoice = options.voiceLine.trim().slice(0, 140);
+        if (cleanVoice) {
+          nextStep.voiceLine = cleanVoice;
+        } else {
+          delete nextStep.voiceLine;
+        }
+      }
 
       const current = items.get(itemId);
       if (!current?.npcRuntime) {
         return;
+      }
+      if (nextStep.voiceLine && current.voiceId) {
+        void fetchOrSynthesizeVoiceAudio(current.voiceId, nextStep.voiceLine);
       }
 
       updateNpcLoopStep(
@@ -11982,6 +12562,7 @@ export function createParchmentLayer({
       editText?: string;
       presetAction?: NpcActionType;
       presetTarget?: string;
+      voiceLine?: string;
     },
   ): Promise<void> => {
     const item = items.get(itemId);
@@ -12013,10 +12594,16 @@ export function createParchmentLayer({
         : undefined;
       const nextStep =
         res && res.ok ? res.data.step : buildFallbackNormalizedStep(request);
+      if (options.voiceLine?.trim()) {
+        nextStep.voiceLine = options.voiceLine.trim().slice(0, 140);
+      }
 
       const current = items.get(itemId);
       if (!current?.npcRuntime) {
         return;
+      }
+      if (nextStep.voiceLine && current.voiceId) {
+        void fetchOrSynthesizeVoiceAudio(current.voiceId, nextStep.voiceLine);
       }
 
       addNpcLoopStep(current.npcRuntime, nextStep);
@@ -12121,12 +12708,24 @@ export function createParchmentLayer({
     });
 
     textRow.append(textInput, saveBtn, cancelBtn);
-    form.append(pickRow, textRow);
+
+    const voiceInput = document.createElement("input");
+    voiceInput.type = "text";
+    voiceInput.className = "parchment-step-text-input parchment-step-voice-input";
+    voiceInput.placeholder = 'Optional Gradium voice line (e.g. "Fresh bread ready!")';
+    voiceInput.maxLength = 140;
+    voiceInput.setAttribute("aria-label", "Optional custom voice line for this step");
+    if (existing?.voiceLine) {
+      voiceInput.value = existing.voiceLine;
+    }
+
+    form.append(pickRow, textRow, voiceInput);
 
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       const rawText = textInput.value.trim();
+      const rawVoice = voiceInput.value.trim();
       const chosenAction = actionSelect.value as NpcActionType;
       const chosenTarget = targetSelect.value.trim();
       const textUnchanged = existing && rawText === existing.summary.trim();
@@ -12135,6 +12734,7 @@ export function createParchmentLayer({
         editText?: string;
         presetAction?: NpcActionType;
         presetTarget?: string;
+        voiceLine?: string;
       } = {};
       if (rawText && (!textUnchanged || (!chosenTarget && chosenAction === existing?.action))) {
         payload.editText = rawText;
@@ -12146,6 +12746,9 @@ export function createParchmentLayer({
         payload.presetTarget = chosenTarget;
       } else if (!payload.editText && existing) {
         payload.presetTarget = existing.target;
+      }
+      if (rawVoice || existing?.voiceLine) {
+        payload.voiceLine = rawVoice;
       }
 
       if (mode === "add") {
@@ -12267,9 +12870,19 @@ export function createParchmentLayer({
       npcPagerRow.hidden = true;
     }
 
+    // Sync Gradium voice selector for the currently inspected NPC
+    const resolvedVoice = item.voiceId || pickLocalDefaultVoiceForNpc(item).id;
+    if (npcVoiceSelect.value !== resolvedVoice) {
+      npcVoiceSelect.value = resolvedVoice;
+    }
+    npcVoiceSelect.disabled = isBusy;
+    npcVoiceSampleBtn.disabled = isBusy;
+    npcTtsInput.disabled = isBusy;
+    npcTtsSubmitBtn.disabled = isBusy;
+
     // Preserve active inline input focus while NPC animates between steps!
     const structuralKey = rt
-      ? `${item.id}|p${ladderPage}|${editingStepIndex ?? "none"}|${addingStepOpen ? "add" : "no"}|${stepEditBusy ? "busy" : "idle"}|${rt.loop.steps.map((s) => `${s.id}:${s.action}:${s.target}:${s.summary}:${s.entersInterior ?? ""}`).join(";")}`
+      ? `${item.id}|p${ladderPage}|${editingStepIndex ?? "none"}|${addingStepOpen ? "add" : "no"}|${stepEditBusy ? "busy" : "idle"}|${rt.loop.steps.map((s) => `${s.id}:${s.action}:${s.target}:${s.summary}:${s.entersInterior ?? ""}:${s.voiceLine ?? ""}`).join(";")}`
       : `${item.id}|empty`;
 
     if (structuralKey === lastLadderRenderKey && rt) {
@@ -12353,6 +12966,13 @@ export function createParchmentLayer({
           setInkTooltip(summaryLine, step.summary.trim(), "top");
         }
         body.append(topLine, summaryLine);
+        if (step.voiceLine?.trim()) {
+          const voiceTag = document.createElement("div");
+          voiceTag.className = "parchment-rung-voice-tag";
+          voiceTag.textContent = `♪ “${step.voiceLine.trim()}”`;
+          setInkTooltip(voiceTag, `Custom Gradium voice line: ${step.voiceLine.trim()}`, "top");
+          body.appendChild(voiceTag);
+        }
 
         const btns = document.createElement("div");
         btns.className = "parchment-rung-actions";
@@ -13201,6 +13821,9 @@ export function createParchmentLayer({
     item.element.remove();
     item.badgeElement?.remove();
     item.statusElement?.remove();
+    clearNpcSpeechBubble(item);
+    item.speechBubbleEl?.remove();
+    spatialVoiceEngine.stopNpc(id);
     items.delete(id);
     invalidateLandmarksCache();
     for (const other of items.values()) {
@@ -13277,6 +13900,8 @@ export function createParchmentLayer({
     adjustingContinentId = null;
     realmMoveDragState = undefined;
     delete stage.dataset["draggingRealm"];
+    spatialVoiceEngine.stopAll();
+    npcSpeechLayer.replaceChildren();
     closeDeleteConfirm();
     deleteConfirmSkipUntilMs = 0;
     dismissPendingTownFound();
@@ -17433,6 +18058,8 @@ export function createParchmentLayer({
     } else if (state.role === "npc") {
       syncNpcInteriorState(state);
       evaluateFitForNpc(state);
+      // Generate NPC's reusable Gradium voice pack asynchronously in the background (never blocks NPC spawning!).
+      void hydrateNpcVoicePack(state);
     }
     if (input.playInkReveal) {
       triggerInkRevealOnElement(element);
@@ -17510,6 +18137,9 @@ export function createParchmentLayer({
     window.clearTimeout(invalidMarqueeTimer);
     clearLocateBeacon();
     abortActiveGeneration();
+    spatialVoiceEngine.destroy();
+    window.removeEventListener("pointerdown", onFirstGestureUnlockAudio);
+    window.removeEventListener("keydown", onFirstGestureUnlockAudio);
     activeInkPen.destroy();
     discardPendingPreview(true);
     unsubscribeCatalog();
