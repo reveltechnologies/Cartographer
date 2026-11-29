@@ -95,6 +95,14 @@ Cartographer is hardened end-to-end for desktop and local API execution:
 - **Path-Traversal Protection & Ephemeral Electron Saves**: `electron/sessionSaveManager.ts` allow-lists only `"campaign" | "sandbox" | "quick-demo"` filenames and writes atomically; `electron/main.ts` purges all session saves and Chromium `localstorage`/`indexdb` (including Remembered Builds) on both Electron quit (`before-quit`) and fresh startup.
 - **Clean Dependency Tree**: `npm audit` reports **0 vulnerabilities** (`0 critical, 0 high, 0 moderate, 0 low`) with minimal runtime dependencies.
 
+#### Aikido Security Scan Report
+
+![Aikido Security Report for Cartographer](./docs/aikido-security-report.png)
+
+- **Current application status:** **0 Critical, 0 High, 0 Medium** issues — **0 SAST vulnerabilities**, **0 dependency CVEs**, and **0 active secrets** on `main`.
+- **Why 1 Low-risk (Score 10) git-history item appears in the screenshot:** Early commit [`7cfe30bb`](https://github.com/yigit-guven/Cartographer/blob/7cfe30bb49f1b6457db5ce73d1088229039f2861/tests/api.test.mjs#L54) included synthetic dummy strings (`sk-esp-secret-12345` and `real-gemini-secret-abc`) inside [`tests/api.test.mjs`](./tests/api.test.mjs) strictly to unit-test our `.env` parser and `redactSecrets()` sanitizer—they were **never real API keys**.
+- **Resolved in the current codebase:** All key-like test literals were replaced with neutral fixture tokens in commit `582f0ea`. As confirmed in the Aikido report itself (*"This secret was not detected in the latest version of your app"* / *"Downgraded: Secret not present in current application"*), no secret or key-like pattern remains in the repository today. We intentionally preserved our original linear git commit history rather than force-rewriting commits.
+
 ---
 
 ## Quick Start & Installation
