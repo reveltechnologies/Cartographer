@@ -54,18 +54,23 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 40px;
+  height: 40px;
   padding: 2px;
-  border: none;
+  border: 1.5px solid transparent;
   outline: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  border-radius: 50%;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 3px 10px rgba(16, 9, 3, 0);
   color: #160c05;
   cursor: pointer;
   opacity: 0.9;
   transition:
     opacity 150ms ease,
-    transform 120ms ease;
+    transform 120ms ease,
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
 }
 
 .fullscreen-btn:hover,
@@ -455,59 +460,102 @@ body {
   -webkit-user-drag: none;
 }
 
-/* Top-Left Background-Free Hand-Inked Resource Counters (clean dark-sepia ink, no box/wallpaper) */
+/* Top-Left Background-Free Hand-Inked Resource Counters (clean dark-sepia ink, fades into warm parchment bubble at World-Map zoom) */
 .parchment-resource-hud {
   position: fixed;
   top: 12px;
-  left: 18px;
+  left: 16px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 22px;
-  padding: 2px 0;
-  border: none;
+  padding: 5px 14px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
   outline: none;
-  background: transparent;
-  box-shadow: none;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 4px 14px rgba(16, 9, 3, 0);
   color: #160c05;
   font-family: inherit;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
+  transition:
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
 }
 
-/* Over dark oak wooden table at World-Map zoom: crisp warm-parchment ink with zero white glow halo */
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-res-value,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-res-value {
-  color: #e6d8b8;
-  text-shadow: 0 1px 2px rgba(10, 5, 2, 0.72);
+/* Only when the dark oak wooden table around the master parchment is visible in viewport:
+ * keep crisp dark-sepia ink icons (never inverted white!) and smoothly fade in warm parchment background bubbles */
+[data-ui-bubbles="true"] .parchment-resource-hud {
+  background: rgba(244, 234, 208, 0.94);
+  border-color: rgba(36, 22, 11, 0.62);
+  box-shadow:
+    0 4px 14px rgba(16, 9, 3, 0.34),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.11);
 }
 
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-ledger-sandbox,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-ledger-sandbox {
-  color: #b7c995;
-  border-left-color: rgba(230, 216, 184, 0.34);
-  text-shadow: 0 1px 2px rgba(10, 5, 2, 0.72);
+[data-ui-bubbles="true"] .fullscreen-btn {
+  background: rgba(244, 234, 208, 0.94);
+  border-color: rgba(36, 22, 11, 0.62);
+  box-shadow:
+    0 3px 10px rgba(16, 9, 3, 0.34),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.11);
+  opacity: 0.96;
 }
 
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-res-icon,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-res-icon,
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-icon,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-icon,
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-glyph-btn,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-glyph-btn,
-[data-surface-mode="wooden_table"][data-map-lod="world"] .fullscreen-btn .icon,
-[data-surface-mode="folded"][data-map-lod="world"] .fullscreen-btn .icon {
-  filter: invert(0.84) sepia(0.24) saturate(0.75) drop-shadow(0 1px 1.5px rgba(10, 5, 2, 0.65));
+[data-ui-bubbles="true"] .fullscreen-btn:hover,
+[data-ui-bubbles="true"] .fullscreen-btn:focus-visible {
+  background: rgba(248, 240, 218, 0.98);
+  border-color: #1c1007;
 }
 
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-btn::before,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-btn::before {
-  filter: invert(0.86) sepia(0.24);
+[data-ui-bubbles="true"] .parchment-dock-btn {
+  background: rgba(244, 234, 208, 0.94);
+  border-color: rgba(36, 22, 11, 0.64);
+  box-shadow:
+    0 3px 11px rgba(16, 9, 3, 0.34),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.11);
+  opacity: 0.96;
 }
 
-[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-divider,
-[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-divider {
-  background: rgba(230, 216, 184, 0.34);
+[data-ui-bubbles="true"] .parchment-dock-btn:hover,
+[data-ui-bubbles="true"] .parchment-dock-btn:focus-visible {
+  background: rgba(248, 240, 218, 0.98);
+  border-color: #1c1007;
+  box-shadow:
+    0 5px 14px rgba(16, 9, 3, 0.4),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.16);
+}
+
+[data-ui-bubbles="true"] .parchment-dock-btn[data-active="true"] {
+  background: rgba(232, 214, 174, 0.98);
+  border-color: #160c05;
+}
+
+[data-ui-bubbles="true"] .parchment-dock-btn::before {
+  left: 11px;
+  right: 11px;
+  bottom: 4px;
+}
+
+[data-ui-bubbles="true"] .parchment-dock-divider {
+  background: rgba(244, 234, 208, 0.44);
+}
+
+[data-ui-bubbles="true"] .parchment-zoom-tier-caption {
+  background: rgba(244, 234, 208, 0.92);
+  border-color: rgba(36, 22, 11, 0.5);
+  box-shadow: 0 3px 10px rgba(16, 9, 3, 0.28);
+  text-shadow: none;
+}
+
+[data-ui-bubbles="true"] .parchment-quest-list {
+  padding: 10px 14px;
+  background: rgba(244, 234, 208, 0.92);
+  border-color: rgba(36, 22, 11, 0.54);
+  box-shadow: 0 4px 14px rgba(16, 9, 3, 0.3);
+  text-shadow: none;
 }
 
 .parchment-res-counter {
@@ -731,20 +779,23 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 52px;
+  min-width: 56px;
   height: 56px;
-  padding: 2px 4px 8px;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  padding: 4px 10px 8px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 3px 11px rgba(16, 9, 3, 0);
   color: #160c05;
   font-family: inherit;
   cursor: pointer;
   opacity: 0.84;
   transition:
     opacity 130ms ease,
-    transform 120ms ease;
+    transform 120ms ease,
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
 }
 
 /* Hand-inked calligraphic brush underline for active / hovered floating tool */
@@ -799,15 +850,16 @@ body {
 }
 
 .parchment-dock-glyph-btn {
-  min-width: 34px;
+  min-width: 44px;
   height: 46px;
+  padding: 2px 8px;
   font-size: 18px;
   font-weight: 700;
   letter-spacing: 0;
 }
 
 .parchment-dock-scale-btn {
-  padding: 3px 5px 7px;
+  padding: 4px 11px 7px;
 }
 
 .parchment-dock-scale-pip {
@@ -3014,6 +3066,11 @@ body {
 }
 
 .parchment-continent-group {
+  pointer-events: none;
+  cursor: default;
+}
+
+[data-map-lod="world"][data-tool="select"] .parchment-continent-group {
   pointer-events: auto;
   cursor: pointer;
 }
@@ -3079,23 +3136,23 @@ body {
 
 .parchment-continent-trace {
   stroke: #24160b;
-  stroke-width: 4.5px;
+  stroke-width: 2.6px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-dasharray: 16 10;
-  opacity: 0.85;
+  stroke-dasharray: 10 7;
+  opacity: 0.88;
 }
 
 .parchment-continent-trace--closed {
   stroke-dasharray: none;
-  stroke-width: 5.5px;
+  stroke-width: 3.1px;
   opacity: 0.96;
 }
 
 .parchment-continent-start-ring {
   fill: rgba(247, 238, 214, 0.45);
   stroke: #24160b;
-  stroke-width: 3.5px;
+  stroke-width: 2.2px;
   transition: stroke 140ms ease, fill 140ms ease;
 }
 
@@ -3201,9 +3258,14 @@ body {
   opacity: 1;
 }
 
-[data-map-lod="world"][data-tool="select"] .parchment-town-world-pin {
+[data-map-lod="world"][data-tool="select"]:not([data-has-continents="true"]) .parchment-town-world-pin {
   pointer-events: auto;
   cursor: pointer;
+}
+
+[data-map-lod="world"][data-has-continents="true"] .parchment-town-hit,
+[data-map-lod="world"][data-has-continents="true"] .parchment-town-world-pin {
+  pointer-events: none !important;
 }
 
 .parchment-town-world-emblem {
@@ -3268,23 +3330,107 @@ body {
   pointer-events: none !important;
 }
 
+/* 3-Tier Cartographic Visual Hierarchy:
+ * Each zoom tier edits its own native scale tier while showing big structures/landmarks
+ * from the smaller zoom as non-editable look-only visuals. */
 .parchment-item[data-role="structure"] {
   transition: opacity 240ms ease;
 }
 
-/* In World-Map view, hide tiny town-tier buildings (represented by Town/Capital emblems) while keeping World & Wilderness Nature features! */
+/* Regional ("overview") zoom:
+ * - Show Town Main Buildings and Major/Big town structures as non-editable look visuals.
+ * - Hide small/normal town-tier buildings so towns stay clean and readable.
+ * - Keep World-tier features softly non-editable as outer map context. */
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"] {
+  pointer-events: none !important;
+}
+
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="true"] {
+  opacity: 0.94;
+}
+
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="false"][data-landmark-size="major"] {
+  opacity: 0.78;
+}
+
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="false"][data-landmark-size="normal"] {
+  opacity: 0 !important;
+}
+
+[data-map-lod="overview"] .parchment-item[data-scale-tier="world"] {
+  opacity: 0.64;
+  pointer-events: none !important;
+}
+
+/* World-Map ("world") zoom:
+ * - Hide town-tier buildings (towns are represented by their iconic World-Map Keep/Town emblems).
+ * - Show Major/Big Regional features as non-editable look visuals; fade out tiny regional details. */
 [data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="false"] {
   opacity: 0 !important;
   pointer-events: none !important;
 }
 
-/* When zoomed all the way down into Town Detail view, let giant World-scale features softly step back so village editing stays clean */
-[data-map-lod="detail"] .parchment-item[data-scale-tier="world"] {
-  opacity: 0.34;
-  pointer-events: none;
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="true"] {
+  pointer-events: none !important;
+  opacity: 0.62;
 }
 
-/* Keep world-anchored creation controls, sketch rings, tags & confirm cards crisp and readable at Regional & World zoom */
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="true"][data-landmark-size="normal"] {
+  opacity: 0 !important;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"] {
+  pointer-events: none !important;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"][data-landmark-size="major"] {
+  opacity: 0.8;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"][data-landmark-size="normal"] {
+  opacity: 0 !important;
+}
+
+/* When zoomed all the way down into Town Detail view, let outer Regional & World-scale features softly step back so village editing stays clean */
+[data-map-lod="detail"] .parchment-item[data-scale-tier="overview"] {
+  opacity: 0.56;
+  pointer-events: none !important;
+}
+
+[data-map-lod="detail"] .parchment-item[data-scale-tier="world"] {
+  opacity: 0.34;
+  pointer-events: none !important;
+}
+
+/* Keep world-anchored selection docks, handles, creation controls, sketch rings, tags & confirm cards crisp 1:1 readable at Regional & World zoom */
+[data-map-lod="overview"] .parchment-action-dock,
+[data-map-lod="world"] .parchment-action-dock {
+  transform: translateX(-50%) scale(var(--ui-inv-zoom, 1));
+  transform-origin: center bottom;
+}
+
+[data-map-lod="overview"] .parchment-selection-box[data-toolbar-position="bottom"] .parchment-action-dock,
+[data-map-lod="world"] .parchment-selection-box[data-toolbar-position="bottom"] .parchment-action-dock {
+  transform: translateX(-50%) scale(var(--ui-inv-zoom, 1));
+  transform-origin: center top;
+}
+
+[data-map-lod="overview"] .parchment-road-selection-dock,
+[data-map-lod="world"] .parchment-road-selection-dock {
+  transform: translate(-50%, -100%) scale(var(--ui-inv-zoom, 1));
+  transform-origin: center bottom;
+}
+
+[data-map-lod="overview"] .parchment-handle,
+[data-map-lod="world"] .parchment-handle {
+  transform: scale(var(--ui-inv-zoom, 1));
+}
+
+[data-map-lod="overview"] .parchment-selection-box .ink-frame-svg path,
+[data-map-lod="world"] .parchment-selection-box .ink-frame-svg path {
+  vector-effect: non-scaling-stroke;
+}
+
 [data-map-lod="overview"] .parchment-region-mode-ring,
 [data-map-lod="world"] .parchment-region-mode-ring {
   transform: scale(var(--ui-inv-zoom, 1));
@@ -3324,6 +3470,11 @@ body {
 
 /* Quiet background-free scale caption above bottom dock when working at Regional or World-Map scale */
 .parchment-zoom-tier-caption {
+  padding: 3px 13px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 3px 10px rgba(16, 9, 3, 0);
   font-family: Georgia, "Times New Roman", serif;
   font-size: 12px;
   font-style: italic;
@@ -3335,6 +3486,10 @@ body {
     0 0 6px rgba(240, 228, 198, 0.85);
   pointer-events: none;
   user-select: none;
+  transition:
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
 }
 
 .parchment-zoom-tier-caption[hidden] {
@@ -3401,7 +3556,79 @@ body {
 .parchment-realm-dock[hidden],
 .parchment-realm-confirm-card[hidden],
 .parchment-pen-sub-btn[hidden] {
-  display: none;
+  display: none !important;
+}
+
+/* Hand-Inked Inline Rename Popover for Continents, Towns, Main Buildings, Structures & NPCs */
+.parchment-inline-rename-form {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  padding: 6px 8px;
+  background: rgba(247, 238, 216, 0.97);
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.24);
+}
+
+.parchment-inline-rename-form[hidden] {
+  display: none !important;
+}
+
+.parchment-inline-rename-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.parchment-inline-rename-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.parchment-inline-rename-row[hidden] {
+  display: none !important;
+}
+
+.parchment-inline-rename-label {
+  min-width: 34px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-style: italic;
+  color: #4f341b;
+  text-align: right;
+}
+
+.parchment-inline-rename-label[hidden] {
+  display: none !important;
+}
+
+.parchment-inline-rename-input {
+  width: 148px;
+  padding: 4px 7px;
+  border: 1.25px solid rgba(36, 22, 11, 0.56);
+  background: rgba(252, 246, 230, 0.96);
+  color: #1a0e05;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  outline: none;
+}
+
+.parchment-inline-rename-input:focus {
+  border-color: #160c05;
+  background: #fffaf0;
+}
+
+.parchment-inline-rename-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .parchment-realm-dock {
@@ -3900,10 +4127,11 @@ body {
   z-index: 14;
   width: min(312px, calc(100vw - 40px));
   padding: 2px 0;
-  border: none;
+  border: 1.5px solid transparent;
+  border-radius: 12px;
   outline: none;
-  background: transparent;
-  box-shadow: none;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 4px 14px rgba(16, 9, 3, 0);
   color: #140a03;
   text-shadow:
     0 1px 0 rgba(246, 237, 214, 0.92),
@@ -3912,7 +4140,13 @@ body {
   flex-direction: column;
   gap: 8px;
   pointer-events: auto;
-  transition: opacity 440ms ease, transform 440ms cubic-bezier(0.22, 0.85, 0.35, 1);
+  transition:
+    opacity 440ms ease,
+    transform 440ms cubic-bezier(0.22, 0.85, 0.35, 1),
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease,
+    padding 260ms ease;
 }
 
 .parchment-quest-list[hidden] {

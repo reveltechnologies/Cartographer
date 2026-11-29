@@ -30,6 +30,7 @@ test("INK_UI_ICONS defines resource, fullscreen, and bottom dock tool icons with
     "action-city-upgrade",
     "action-inspect",
     "action-locate",
+    "action-rename",
     "status-no-work",
     "status-no-rest",
     "status-hungry",

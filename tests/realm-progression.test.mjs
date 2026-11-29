@@ -343,4 +343,124 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.equal(isPointInOpenSea(0.5, 0.5, seaState), false);
   assert.equal(isPointInOpenSea(2.2, 2.2, seaState), true);
   assert.equal(layerSrc.includes("placementZone,"), true);
+
+  // Locked pen modes (Town & Continent) are strictly hidden and disallowed before unlock
+  assert.equal(getVisiblePenModesForZoomTier("detail", "town_0").includes("town"), false);
+  assert.equal(getVisiblePenModesForZoomTier("detail", "town_0").includes("continent"), false);
+  assert.equal(getVisiblePenModesForZoomTier("overview", "wilderness_5x").includes("town"), true);
+  assert.equal(getVisiblePenModesForZoomTier("overview", "wilderness_5x").includes("continent"), false);
+  assert.equal(getVisiblePenModesForZoomTier("world", "wilderness_5x").includes("continent"), false);
+  assert.equal(checkPenModeForZoomTier("town", "detail", "town_2").allowed, false);
+  assert.equal(checkPenModeForZoomTier("continent", "overview", "wilderness_5x").allowed, false);
+
+  // World-Map UI uses warm parchment background bubbles ONLY when dark oak table is visible (never inverted white)
+  assert.equal(cssSrc.includes("filter: invert(0.84)"), false);
+  assert.ok(cssSrc.includes('[data-ui-bubbles="true"] .parchment-resource-hud'));
+  assert.ok(cssSrc.includes('[data-ui-bubbles="true"] .parchment-dock-btn'));
+  assert.ok(cssSrc.includes('[data-ui-bubbles="true"] .fullscreen-btn'));
+
+  // World-Map zoom tier never triggers early before continents unlock or above 0.18 zoom
+  assert.equal(getMapZoomTier(0.22, "wilderness_5x"), "overview");
+  assert.equal(getMapZoomTier(0.14, "wilderness_5x"), "overview");
+  assert.equal(getMapZoomTier(0.22, "continents"), "overview");
+  assert.equal(getMapZoomTier(0.14, "continents"), "world");
+
+  // Zoom-tier visual hierarchy: big structures from smaller zoom visible as non-editable visuals
+  assert.ok(cssSrc.includes('[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="true"]'));
+  assert.ok(cssSrc.includes('[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="false"][data-landmark-size="major"]'));
+  assert.ok(cssSrc.includes('[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"][data-landmark-size="major"]'));
+
+  // Zoom-aware empty space clicks & continent-priority at World zoom
+  assert.ok(cssSrc.includes('[data-map-lod="world"][data-tool="select"] .parchment-continent-group'));
+  assert.ok(cssSrc.includes('[data-map-lod="world"][data-has-continents="true"] .parchment-town-world-pin'));
+  assert.ok(layerSrc.includes('clickZoomTier === "world"'));
+
+  // Full-size UI at full zoom-out, anchored road ink pen, fast trace-only continent draw, Name Town quest, & ghost cleanup
+  assert.ok(cssSrc.includes('[data-map-lod="world"] .parchment-action-dock'));
+  assert.ok(layerSrc.includes("pendingRoad?.generating"));
+  assert.ok(layerSrc.includes("scheduleContinentTraceRender"));
+  assert.ok(layerSrc.includes("fullSheetBoundsPx"));
+  assert.ok(layerSrc.includes('"name-town"'));
+
+  // Town-clamped drag & inline rename wiring for Continent, Town, Main Building, Structures & NPCs
+  assert.ok(layerSrc.includes("dragState.ownerTown"));
+  assert.ok(layerSrc.includes("pendingPreview.ownerTown"));
+  assert.ok(layerSrc.includes('itemRenameBtn.addEventListener("click"'));
+  assert.ok(layerSrc.includes('townDockRenameBtn.addEventListener("click"'));
+  assert.ok(layerSrc.includes('continentDockRenameBtn.addEventListener("click"'));
+  assert.ok(cssSrc.includes(".parchment-inline-rename-form"));
+
+  // Continents cannot be drawn inside each other, wrapping each other, or crossing coastlines
+  const contBounds = getWorldStageBoundary("wooden_table");
+  const makeCircleRing = (cx, cy, rx, ry) => {
+    const pts = [];
+    for (let i = 0; i <= 20; i += 1) {
+      const a = (i / 20) * Math.PI * 2;
+      pts.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry });
+    }
+    return pts;
+  };
+  const outerRes = validateClosedContinentLoop(makeCircleRing(0.5, 0.5, 2.0, 1.8), contBounds);
+  assert.equal(outerRes.valid, true);
+  const existingCont = {
+    id: "cont-a",
+    name: "Valoria",
+    points: outerRes.points,
+    centroid: outerRes.centroid,
+    bounds: outerRes.bounds,
+    createdAt: 1,
+  };
+  // Nested continent inside existing continent is rejected
+  const nestedRes = validateClosedContinentLoop(
+    makeCircleRing(0.5, 0.5, 0.7, 0.6),
+    contBounds,
+    [existingCont],
+  );
+  assert.equal(nestedRes.valid, false);
+  assert.match(nestedRes.reason ?? "", /inside Valoria/i);
+  // Wrapping continent around existing continent is rejected
+  const wrapRes = validateClosedContinentLoop(
+    makeCircleRing(0.5, 0.5, 2.8, 2.5),
+    contBounds,
+    [existingCont],
+  );
+  assert.equal(wrapRes.valid, false);
+  assert.match(wrapRes.reason ?? "", /around Valoria/i);
+  // Crossing/overlapping continent is rejected
+  const crossRes = validateClosedContinentLoop(
+    makeCircleRing(2.2, 0.5, 1.0, 0.9),
+    contBounds,
+    [existingCont],
+  );
+  assert.equal(crossRes.valid, false);
+  // Disjoint continent in open sea succeeds
+  const disjointRes = validateClosedContinentLoop(
+    makeCircleRing(3.7, 0.5, 0.85, 0.8),
+    contBounds,
+    [existingCont],
+  );
+  assert.equal(disjointRes.valid, true);
+
+  // Towns MUST fit completely inside a continent at max level-2 size (center on land near shore is rejected!)
+  const nearShoreTown = validateNewTownPlacement(
+    0.5 + 1.65, // inside radius 2.0, but max level-2 halfWidth (0.73) spills to 2.38 > 2.0 (into sea!)
+    0.5,
+    [],
+    contBounds,
+    undefined,
+    [existingCont],
+  );
+  assert.equal(nearShoreTown.valid, false);
+  assert.match(nearShoreTown.reason ?? "", /coastline|completely inside/i);
+
+  // Town well inland where full max level-2 rectangle fits inside the continent succeeds
+  const inlandTown = validateNewTownPlacement(
+    0.5,
+    0.5,
+    [],
+    contBounds,
+    undefined,
+    [existingCont],
+  );
+  assert.equal(inlandTown.valid, true);
 });

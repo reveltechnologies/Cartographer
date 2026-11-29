@@ -101,8 +101,8 @@ export interface RealmProgressionState {
 /** Zoom threshold below which towns switch to overview LOD (hide NPCs, clear borders, whole-town click). */
 export const TOWN_OVERVIEW_ZOOM_THRESHOLD = 0.62;
 
-/** Zoom threshold below which the map enters World-Map / Continent scale mode. */
-export const WORLD_MAP_ZOOM_THRESHOLD = 0.28;
+/** Zoom threshold below which the map enters World-Map / Continent scale mode (once Continents are unlocked). */
+export const WORLD_MAP_ZOOM_THRESHOLD = 0.18;
 
 /** Minimum clearance gap (in normalized world units) between two towns' max level-2 footprints. */
 export const TOWN_CLEARANCE_GAP = 0.06;
@@ -448,7 +448,7 @@ export function getMapZoomTier(
   if (!isTownOverviewLod(zoom, worldStage)) {
     return "detail";
   }
-  if (zoom < WORLD_MAP_ZOOM_THRESHOLD) {
+  if (areContinentsUnlocked(worldStage) && zoom < WORLD_MAP_ZOOM_THRESHOLD) {
     return "world";
   }
   return "overview";
@@ -510,10 +510,10 @@ export function isPointInOpenSea(
 export function getVisiblePenModesForZoomTier(
   zoomTier: MapZoomTier,
   worldStage: WorldMapStage,
-  sandboxMode = false,
 ): ReadonlyArray<"structure" | "road" | "nature" | "landmark" | "town" | "continent"> {
-  const canTown = sandboxMode || isWildernessUnlocked(worldStage);
-  const canContinent = sandboxMode || areContinentsUnlocked(worldStage);
+  // Strictly never show locked Town or Continent pen modes before they are unlocked!
+  const canTown = isWildernessUnlocked(worldStage);
+  const canContinent = areContinentsUnlocked(worldStage);
 
   if (zoomTier === "world") {
     return [
@@ -546,6 +546,18 @@ export function checkPenModeForZoomTier(
   zoomTier: MapZoomTier,
   worldStage: WorldMapStage,
 ): { allowed: boolean; reason?: string } {
+  if (penMode === "town" && !isWildernessUnlocked(worldStage)) {
+    return {
+      allowed: false,
+      reason: "Expand to 5x Wilderness at your Capital before founding new towns.",
+    };
+  }
+  if (penMode === "continent" && !areContinentsUnlocked(worldStage)) {
+    return {
+      allowed: false,
+      reason: "Complete the 4th Capital upgrade (Continent Charter) to chart continents.",
+    };
+  }
   if (zoomTier === "detail") {
     return { allowed: true };
   }
@@ -574,12 +586,6 @@ export function checkPenModeForZoomTier(
         "Local roads are hidden at World-Map zoom — zoom into Regional or Town view to lay roads.",
     };
   }
-  if (penMode === "continent" && !areContinentsUnlocked(worldStage)) {
-    return {
-      allowed: false,
-      reason: "Complete the 4th Capital upgrade (Continent Charter) to chart continents.",
-    };
-  }
   return { allowed: true };
 }
 
@@ -599,17 +605,19 @@ export function validateNewTownPlacement(
   const candidateBaseBounds = getTownBounds({ centerX, centerY, sizeTier: 0 }, 0);
   const candidateMaxBounds = getTownBounds({ centerX, centerY, sizeTier: 2 }, 2);
 
-  if (
-    continents.length > 0 &&
-    findContinentAtPoint(centerX, centerY, continents) === undefined
-  ) {
-    return {
-      valid: false,
-      reason:
-        "Cannot found a town in the open sea — place it inside a charted continent.",
-      candidateBaseBounds,
-      candidateMaxBounds,
-    };
+  if (continents.length > 0) {
+    const containing = findContinentContainingRect(candidateMaxBounds, continents);
+    if (!containing) {
+      const centerCont = findContinentAtPoint(centerX, centerY, continents);
+      return {
+        valid: false,
+        reason: centerCont
+          ? "Too close to the coastline — towns must stay completely inside a continent even at max level-2 size."
+          : "Cannot found a town in the open sea — place it well inside a charted continent.",
+        candidateBaseBounds,
+        candidateMaxBounds,
+      };
+    }
   }
 
   const borderInset = 0.015;
@@ -793,12 +801,24 @@ export function getNextCapitalOrWorldUpgrade(
 export function applyTownSizeUpgrade(
   state: RealmProgressionState,
   townId: string,
-): { ok: boolean; town?: TownRecord; stageChanged: boolean } {
+): { ok: boolean; town?: TownRecord; stageChanged: boolean; reason?: string } {
   const town = state.towns.find((t) => t.id === townId);
   if (!town || town.sizeTier >= 2) {
     return { ok: false, stageChanged: false };
   }
-  town.sizeTier = (town.sizeTier + 1) as TownSizeTier;
+  const nextTier = (town.sizeTier + 1) as TownSizeTier;
+  if (state.continents.length > 0) {
+    const nextBounds = getTownBounds(town, nextTier);
+    const currentContinent = findContinentAtPoint(town.centerX, town.centerY, state.continents);
+    if (currentContinent && !isRectInsideContinent(nextBounds, currentContinent)) {
+      return {
+        ok: false,
+        stageChanged: false,
+        reason: `Cannot expand ${town.name} — its upgraded border would extend into the open sea outside ${currentContinent.name}.`,
+      };
+    }
+  }
+  town.sizeTier = nextTier;
 
   let stageChanged = false;
   if (town.isCapital && !isWildernessUnlocked(state.worldStage)) {
@@ -986,13 +1006,177 @@ function smoothAndResampleClosedRing(
   return out;
 }
 
+function orientation2d(
+  a: Readonly<RoadPoint>,
+  b: Readonly<RoadPoint>,
+  c: Readonly<RoadPoint>,
+): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function pointOnSegment2d(
+  p: Readonly<RoadPoint>,
+  a: Readonly<RoadPoint>,
+  b: Readonly<RoadPoint>,
+  eps = 1e-7,
+): boolean {
+  return (
+    p.x >= Math.min(a.x, b.x) - eps &&
+    p.x <= Math.max(a.x, b.x) + eps &&
+    p.y >= Math.min(a.y, b.y) - eps &&
+    p.y <= Math.max(a.y, b.y) + eps
+  );
+}
+
+function segmentsIntersect2d(
+  a1: Readonly<RoadPoint>,
+  a2: Readonly<RoadPoint>,
+  b1: Readonly<RoadPoint>,
+  b2: Readonly<RoadPoint>,
+): boolean {
+  const eps = 1e-8;
+  const o1 = orientation2d(a1, a2, b1);
+  const o2 = orientation2d(a1, a2, b2);
+  const o3 = orientation2d(b1, b2, a1);
+  const o4 = orientation2d(b1, b2, a2);
+  if (o1 * o2 < -eps && o3 * o4 < -eps) {
+    return true;
+  }
+  if (Math.abs(o1) <= eps && pointOnSegment2d(b1, a1, a2)) return true;
+  if (Math.abs(o2) <= eps && pointOnSegment2d(b2, a1, a2)) return true;
+  if (Math.abs(o3) <= eps && pointOnSegment2d(a1, b1, b2)) return true;
+  if (Math.abs(o4) <= eps && pointOnSegment2d(a2, b1, b2)) return true;
+  return false;
+}
+
+function isPointInsidePolygonRing(
+  x: number,
+  y: number,
+  pts: ReadonlyArray<RoadPoint>,
+): boolean {
+  const n = pts.length;
+  if (n < 3) {
+    return false;
+  }
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = pts[i]!.x;
+    const yi = pts[i]!.y;
+    const xj = pts[j]!.x;
+    const yj = pts[j]!.y;
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function rectsOverlapWithPad(
+  a: Readonly<WorldRect>,
+  b: Readonly<WorldRect>,
+  pad = 0,
+): boolean {
+  return (
+    a.minX <= b.maxX + pad &&
+    a.maxX >= b.minX - pad &&
+    a.minY <= b.maxY + pad &&
+    a.maxY >= b.minY - pad
+  );
+}
+
+function doesRectIntersectPolygonBoundary(
+  rect: Readonly<WorldRect>,
+  pts: ReadonlyArray<RoadPoint>,
+): boolean {
+  const corners: ReadonlyArray<RoadPoint> = [
+    { x: rect.minX, y: rect.minY },
+    { x: rect.maxX, y: rect.minY },
+    { x: rect.maxX, y: rect.maxY },
+    { x: rect.minX, y: rect.maxY },
+  ];
+  const rectEdges: ReadonlyArray<readonly [RoadPoint, RoadPoint]> = [
+    [corners[0]!, corners[1]!],
+    [corners[1]!, corners[2]!],
+    [corners[2]!, corners[3]!],
+    [corners[3]!, corners[0]!],
+  ];
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p1 = pts[i]!;
+    const p2 = pts[i + 1]!;
+    for (const [r1, r2] of rectEdges) {
+      if (segmentsIntersect2d(p1, p2, r1, r2)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Validates that a player-traced continent coastline is properly closed from start to end
- * and encloses enough landmass to form a valid continent.
+ * Returns true strictly when EVERY corner, center, and edge of `rect` lies inside
+ * the continent polygon with zero coastline intrusion (prevents towns spilling into open sea).
+ */
+export function isRectInsideContinent(
+  rect: Readonly<WorldRect>,
+  continent: Readonly<ContinentRecord>,
+): boolean {
+  if (
+    rect.minX < continent.bounds.minX ||
+    rect.maxX > continent.bounds.maxX ||
+    rect.minY < continent.bounds.minY ||
+    rect.maxY > continent.bounds.maxY
+  ) {
+    return false;
+  }
+  const cx = (rect.minX + rect.maxX) * 0.5;
+  const cy = (rect.minY + rect.maxY) * 0.5;
+  const samples: ReadonlyArray<RoadPoint> = [
+    { x: cx, y: cy },
+    { x: rect.minX, y: rect.minY },
+    { x: rect.maxX, y: rect.minY },
+    { x: rect.maxX, y: rect.maxY },
+    { x: rect.minX, y: rect.maxY },
+    { x: cx, y: rect.minY },
+    { x: cx, y: rect.maxY },
+    { x: rect.minX, y: cy },
+    { x: rect.maxX, y: cy },
+  ];
+  for (const pt of samples) {
+    if (!isPointInsideContinent(pt.x, pt.y, continent)) {
+      return false;
+    }
+  }
+  if (doesRectIntersectPolygonBoundary(rect, continent.points)) {
+    return false;
+  }
+  return true;
+}
+
+export function findContinentContainingRect(
+  rect: Readonly<WorldRect>,
+  continents: ReadonlyArray<ContinentRecord>,
+): ContinentRecord | undefined {
+  for (let i = continents.length - 1; i >= 0; i -= 1) {
+    const c = continents[i]!;
+    if (isRectInsideContinent(rect, c)) {
+      return c;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Validates that a player-traced continent coastline is properly closed from start to end,
+ * encloses enough landmass, does not overlap/nest inside any existing continent, and does not
+ * slice through existing towns leaving part of them in open sea.
  */
 export function validateClosedContinentLoop(
   rawPoints: ReadonlyArray<RoadPoint>,
   playableBoundary: Readonly<LevelBoundary>,
+  existingContinents: ReadonlyArray<ContinentRecord> = [],
+  existingTowns: ReadonlyArray<TownRecord> = [],
 ): ContinentLoopValidation {
   const emptyBounds: WorldRect = {
     minX: 0.5,
@@ -1069,6 +1253,108 @@ export function validateClosedContinentLoop(
       bounds,
       area,
     };
+  }
+
+  // Strictly prevent drawing continents inside each other, wrapping around another continent, or crossing coastlines.
+  for (const existing of existingContinents) {
+    if (!rectsOverlapWithPad(bounds, existing.bounds, 0.02)) {
+      continue;
+    }
+    const candidateWrapsExisting =
+      isPointInsidePolygonRing(existing.centroid.x, existing.centroid.y, ringVertices) &&
+      bounds.width >= existing.bounds.width &&
+      bounds.height >= existing.bounds.height;
+    if (candidateWrapsExisting) {
+      return {
+        valid: false,
+        reason: `Cannot draw a continent around ${existing.name} — keep continents separate.`,
+        points: closedRing,
+        centroid,
+        bounds,
+        area,
+      };
+    }
+    if (isPointInsideContinent(centroid.x, centroid.y, existing)) {
+      return {
+        valid: false,
+        reason: `Cannot chart a continent inside ${existing.name} — draw new continents in open sea.`,
+        points: closedRing,
+        centroid,
+        bounds,
+        area,
+      };
+    }
+    if (isPointInsidePolygonRing(existing.centroid.x, existing.centroid.y, ringVertices)) {
+      return {
+        valid: false,
+        reason: `Cannot draw a continent around ${existing.name} — keep continents separate.`,
+        points: closedRing,
+        centroid,
+        bounds,
+        area,
+      };
+    }
+    for (const pt of ringVertices) {
+      if (isPointInsideContinent(pt.x, pt.y, existing)) {
+        return {
+          valid: false,
+          reason: `Coastline enters ${existing.name} — keep continents cleanly separated by sea.`,
+          points: closedRing,
+          centroid,
+          bounds,
+          area,
+        };
+      }
+    }
+    for (let j = 0; j < existing.points.length - 1; j += 1) {
+      const ePt = existing.points[j]!;
+      if (isPointInsidePolygonRing(ePt.x, ePt.y, ringVertices)) {
+        return {
+          valid: false,
+          reason: `Coastline overlaps ${existing.name} — keep continents cleanly separated by sea.`,
+          points: closedRing,
+          centroid,
+          bounds,
+          area,
+        };
+      }
+    }
+    for (let i = 0; i < closedRing.length - 1; i += 1) {
+      const a1 = closedRing[i]!;
+      const a2 = closedRing[i + 1]!;
+      for (let j = 0; j < existing.points.length - 1; j += 1) {
+        const b1 = existing.points[j]!;
+        const b2 = existing.points[j + 1]!;
+        if (segmentsIntersect2d(a1, a2, b1, b2)) {
+          return {
+            valid: false,
+            reason: `Coastline crosses ${existing.name} — chart continents separately without overlapping.`,
+            points: closedRing,
+            centroid,
+            bounds,
+            area,
+          };
+        }
+      }
+    }
+  }
+
+  // Ensure the coastline never cuts through an existing town's max level-2 footprint (leaving half the town in sea).
+  for (const town of existingTowns) {
+    const townMax = getTownBounds(town, 2);
+    if (!rectsOverlapWithPad(bounds, townMax, 0.01)) {
+      continue;
+    }
+    if (doesRectIntersectPolygonBoundary(townMax, closedRing)) {
+      return {
+        valid: false,
+        reason: `Coastline cuts through ${town.name}'s max town borders — enclose ${town.name} completely or stay outside it.`,
+        points: closedRing,
+        centroid,
+        bounds,
+        area,
+      };
+    }
   }
 
   return {

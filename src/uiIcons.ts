@@ -19,6 +19,7 @@ export type InkIconId =
   | "action-city-upgrade"
   | "action-inspect"
   | "action-locate"
+  | "action-rename"
   | "status-no-work"
   | "status-no-rest"
   | "status-hungry"
@@ -203,6 +204,14 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     assetPath: "./assets/ink-icons/action-locate.svg",
     prompt: `small antique brass spyglass telescope, ${ICON_STYLE_SUFFIX}`,
     fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="14" r="7.4" stroke-width="2.15"/><circle cx="14" cy="14" r="2.2" stroke-width="2.0"/><path d="M14 3.4 V7.2 M14 20.8 V24.6 M3.4 14 H7.2 M20.8 14 H24.6" stroke-width="2.0"/></svg>`,
+  },
+  {
+    id: "action-rename",
+    label: "Rename",
+    filename: "action-rename.svg",
+    assetPath: "./assets/ink-icons/action-rename.svg",
+    prompt: `small medieval feather quill pen writing a title line on a parchment banner ribbon, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 22.6 Q10.8 16.4 18.4 6.6 Q21.6 4.4 23.4 5.4 Q22.4 10.6 16.8 15.8 Q12.4 19.6 5.4 22.6 Z" stroke-width="2.1"/><path d="M5.4 22.6 L19.2 8.8" stroke-width="1.5"/><path d="M14.2 11.4 L11.4 9.6 M16.8 14.2 L19.6 15.4" stroke-width="1.45"/><path d="M4.2 24.4 Q12.8 23.4 23.8 24.4" stroke-width="2.05"/></svg>`,
   },
   {
     id: "status-no-work",

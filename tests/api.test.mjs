@@ -1180,3 +1180,61 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
   });
 });
 
+test("GeminiNpcCompiler strips all NPC resource yields, housing, work roles, and conversions outside towns", async () => {
+  const compiler = new GeminiNpcCompiler({
+    apiKey: "gemini-wild-test-key",
+    model: "gemini-3.8-flash",
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      cost: { ink: 14, coins: 18, supplies: 4 },
+                      housingSlots: 2,
+                      visitYield: { ink: 5, coins: 4, supplies: 6 },
+                      conversion: {
+                        input: { ink: 0, coins: 0, supplies: 2 },
+                        output: { ink: 0, coins: 8, supplies: 0 },
+                        trigger: "worker",
+                        description: "2 Food -> 8 Coins",
+                      },
+                      workRoles: ["woodcutter", "ranger"],
+                      supportsRest: true,
+                      concealsInside: true,
+                      sizeCategory: "large",
+                      category: "nature",
+                      themeAllowed: true,
+                      inferredSubject: "Ancient Pine Forest",
+                      drawingPrompt: "flat 2D front elevation of a dense medieval pine forest",
+                      summary: "Produces timber and shelters rangers.",
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  });
+
+  for (const zone of ["wilderness", "sea"]) {
+    const res = await compiler.evaluateStructure({
+      subject: zone === "sea" ? "sea serpent" : "ancient pine forest",
+      scale: "region",
+      regionAreaRatio: 0.08,
+      placementZone: zone,
+    });
+    assert.deepEqual(res.evaluation.visitYield, { ink: 0, coins: 0, supplies: 0 });
+    assert.equal(res.evaluation.housingSlots, 0);
+    assert.deepEqual(res.evaluation.workRoles, []);
+    assert.equal(res.evaluation.supportsRest, false);
+    assert.equal(res.evaluation.concealsInside, false);
+    assert.equal(res.evaluation.conversion, undefined);
+  }
+});
+

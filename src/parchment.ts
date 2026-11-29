@@ -11,8 +11,20 @@ export interface ParchmentOptions {
   seed?: number;
   surfaceMode?: "normal" | "folded" | "wooden_table";
   worldStage?: ParchmentWorldStage;
-  /** World-pixel rectangle of the active playable boundary for ornamentation, folded edges & oak table framing. */
+  /** World-pixel rectangle of the active playable boundary. */
   sheetBoundsPx?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  };
+  /**
+   * World-pixel rectangle of the full final master parchment sheet (`wooden_table` max bounds).
+   * Anchoring the physical parchment sheet, oak table, compass rose, and folio creases to this
+   * fixed rectangle guarantees that map upgrades reveal & unlock more of the SAME parchment
+   * without shifting, resizing, or morphing the sheet or table!
+   */
+  fullSheetBoundsPx?: {
     left: number;
     top: number;
     right: number;
@@ -534,7 +546,9 @@ function drawWorldCartographicLayer(
     worldStage === "folded_parchment" ||
     worldStage === "wooden_table";
 
-  const isMaxMap = worldStage === "wooden_table";
+  // Anchor the compass rose, rhumb lines, Leagues bar, and folio creases consistently to the master sheet
+  // once continents/atlas stages open so later upgrades simply reveal & unlock more of the exact same sheet!
+  const showAtlasChrome = isContinentOrLarger;
 
   // 2) Subtle non-repeating wilderness / sea ornamentation on larger maps
   if (isWildernessOrLarger) {
@@ -543,8 +557,8 @@ function drawWorldCartographicLayer(
     ctx.rect(bounds.left, bounds.top, w, h);
     ctx.clip();
 
-    // Faint antique portolan rhumb lines radiating ONLY from the single bottom-right compass on the max map
-    if (isMaxMap) {
+    // Faint antique portolan rhumb lines radiating from the single bottom-right compass on the master sheet
+    if (showAtlasChrome) {
       const roseR = Math.min(w, h) * 0.052;
       const roseX = bounds.right - w * 0.088;
       const roseY = bounds.bottom - h * 0.105;
@@ -560,10 +574,25 @@ function drawWorldCartographicLayer(
       }
     }
 
+    // Precompute AABBs for fast continent hit-testing during ornament scatter
+    const polyBboxes = continentsPx.map((pts) => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      return { pts, minX, maxX, minY, maxY };
+    });
+
     // Subtle hand-inked cartographic ornamentation scattered organically:
     // - Once continents exist: grass & rocky hillocks ONLY inside continents (land), ONLY sea waves outside (ocean)!
     // - Before continents exist (wilderness_5x): grass & rocky hillocks across wilderness only.
-    const hasContinents = continentsPx.length > 0;
+    const hasContinents = polyBboxes.length > 0;
     const safeClearX = w * (isContinentOrLarger ? 0.08 : 0.21);
     const safeClearY = h * (isContinentOrLarger ? 0.08 : 0.21);
     const motifCount = isContinentOrLarger ? 68 : 38;
@@ -579,7 +608,18 @@ function drawWorldCartographicLayer(
       if (Math.abs(mx - cx) < safeClearX && Math.abs(my - cy) < safeClearY) {
         continue;
       }
-      const onLand = !hasContinents || isPointInAnyPolygon(mx, my, continentsPx);
+      let onLand = !hasContinents;
+      if (hasContinents) {
+        for (const pb of polyBboxes) {
+          if (mx < pb.minX || mx > pb.maxX || my < pb.minY || my > pb.maxY) {
+            continue;
+          }
+          if (isPointInAnyPolygon(mx, my, [pb.pts])) {
+            onLand = true;
+            break;
+          }
+        }
+      }
       if (!onLand) {
         // Open sea outside continents -> ONLY delicate hand-inked ocean wave chevrons (`~ ~`)
         const waveW = unit * (2.6 + rng() * 1.6);
@@ -645,8 +685,8 @@ function drawWorldCartographicLayer(
     ctx.restore();
   }
 
-  // 3) ONLY on the max map (wooden_table): single antique compass rose at bottom-right + Leagues scale bar at bottom-left!
-  if (isMaxMap) {
+  // 3) Fixed master-sheet antique compass rose at bottom-right + Leagues scale bar at bottom-left
+  if (showAtlasChrome) {
     const roseR = Math.min(w, h) * 0.052;
     drawAntiqueCompassRose(
       ctx,
@@ -665,9 +705,9 @@ function drawWorldCartographicLayer(
     );
   }
 
-  // 4) Non-repeating grand atlas folio fold creases ONLY on Folded Parchment / Wooden Table stages!
-  if (worldStage === "folded_parchment" || worldStage === "wooden_table") {
-    const foldStrength = worldStage === "folded_parchment" ? 1.0 : 0.72;
+  // 4) Consistent antique folio fold creases across the master parchment sheet (never shifting between upgrades!)
+  if (showAtlasChrome) {
+    const foldStrength = 0.72;
     drawSingleAtlasFoldCrease(ctx, true, bounds.left + w * 0.334, bounds.top, bounds.bottom, foldStrength);
     drawSingleAtlasFoldCrease(ctx, true, bounds.left + w * 0.668, bounds.top, bounds.bottom, foldStrength);
     drawSingleAtlasFoldCrease(ctx, false, bounds.top + h * 0.502, bounds.left, bounds.right, foldStrength);
@@ -962,41 +1002,6 @@ function drawDeckledParchmentRectPath(
   ctx.closePath();
 }
 
-function drawFoldedUnderFlaps(
-  ctx: CanvasRenderingContext2D,
-  sheetLeft: number,
-  sheetTop: number,
-  sheetRight: number,
-  sheetBottom: number,
-  foldBand: number,
-): void {
-  const w = sheetRight - sheetLeft;
-  const h = sheetBottom - sheetTop;
-  const underPad = foldBand * 0.46;
-  ctx.save();
-  ctx.fillStyle = "#c9b38a";
-  ctx.fillRect(
-    sheetLeft - underPad,
-    sheetTop - underPad * 0.85,
-    w + underPad * 2,
-    h + underPad * 1.85,
-  );
-  ctx.strokeStyle = "rgba(74, 48, 22, 0.55)";
-  ctx.lineWidth = Math.max(2, foldBand * 0.045);
-  ctx.strokeRect(
-    sheetLeft - underPad,
-    sheetTop - underPad * 0.85,
-    w + underPad * 2,
-    h + underPad * 1.85,
-  );
-
-  // Subtle folded paper stack lip shadow beneath each side
-  ctx.fillStyle = "rgba(24, 14, 6, 0.42)";
-  ctx.fillRect(sheetLeft - underPad * 0.72, sheetBottom + underPad * 0.98, w + underPad * 1.65, foldBand * 0.28);
-  ctx.fillRect(sheetRight + underPad * 0.98, sheetTop - underPad * 0.52, foldBand * 0.28, h + underPad * 1.65);
-  ctx.restore();
-}
-
 function drawFoldedInnerCreases(
   ctx: CanvasRenderingContext2D,
   sheetLeft: number,
@@ -1153,21 +1158,26 @@ export function renderParchment(
   const surfaceMode = options.surfaceMode ?? "normal";
   const worldStage = options.worldStage ?? "town_0";
   const sheetBounds = options.sheetBoundsPx;
+  const masterSheetBounds = options.fullSheetBoundsPx ?? sheetBounds;
   const continentsPx = options.continentsPx ?? [];
+  const useMasterSheetOnTable =
+    Boolean(masterSheetBounds) &&
+    (surfaceMode !== "normal" || worldStage === "continents");
 
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  if (surfaceMode !== "normal" && sheetBounds) {
-    const padX = Math.max(70, (sheetBounds.right - sheetBounds.left) * 0.028);
-    const padY = Math.max(70, (sheetBounds.bottom - sheetBounds.top) * 0.028);
-    const sheetLeft = sheetBounds.left - padX;
-    const sheetTop = sheetBounds.top - padY;
-    const sheetRight = sheetBounds.right + padX;
-    const sheetBottom = sheetBounds.bottom + padY;
+  if (useMasterSheetOnTable && masterSheetBounds) {
+    // Always render ONE consistent master parchment sheet resting on ONE consistent medieval oak table.
+    // Upgrading from continents -> folded_parchment -> wooden_table never morphs the sheet or table:
+    // it simply expands the player's playable control & camera reach across this exact same parchment!
+    const padX = Math.max(70, (masterSheetBounds.right - masterSheetBounds.left) * 0.028);
+    const padY = Math.max(70, (masterSheetBounds.bottom - masterSheetBounds.top) * 0.028);
+    const sheetLeft = masterSheetBounds.left - padX;
+    const sheetTop = masterSheetBounds.top - padY;
+    const sheetRight = masterSheetBounds.right + padX;
+    const sheetBottom = masterSheetBounds.bottom + padY;
 
-    // 1) Draw the SAME hand-hewn medieval oak wooden table for BOTH `folded` and `wooden_table`
-    // so unfolding the folded parchment into the final max map feels completely unified on one desk!
     const woodTile = getOrCreateWoodTableTile();
     let cachedWood = cachedWoodPatternByCtx.get(ctx);
     if (!cachedWood || cachedWood.tileCanvas !== woodTile) {
@@ -1191,9 +1201,6 @@ export function renderParchment(
       ctx.fillRect(0, 0, width, height);
     }
 
-    // 2) Draw the SAME deckled parchment sheet & cast drop shadow on the oak desk.
-    // In `folded` mode, folded parchment under-flaps & edge crease folds sit visibly around the edges;
-    // in `wooden_table` mode, those flaps are fully unfolded flat to max atlas size!
     ctx.save();
     ctx.translate(cam.tx, cam.ty);
     ctx.scale(zoom, zoom);
@@ -1229,12 +1236,7 @@ export function renderParchment(
     ctx.fill();
     ctx.restore();
 
-    if (surfaceMode === "folded") {
-      // Tucked folded parchment under-flaps resting directly on the oak desk before unfolding
-      drawFoldedUnderFlaps(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
-    }
-
-    // Clip to the deckled parchment sheet and render crisp seamless vellum + world cartography
+    // Clip to the fixed final deckled parchment sheet and render seamless vellum + fixed atlas cartography
     ctx.save();
     drawDeckledParchmentRectPath(
       ctx,
@@ -1260,9 +1262,24 @@ export function renderParchment(
       ctx.fillStyle = "#e8dac0";
       ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
     }
-    drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed, continentsPx);
-    if (surfaceMode === "folded") {
-      drawFoldedInnerCreases(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
+    drawWorldCartographicLayer(ctx, masterSheetBounds, worldStage, seed, continentsPx);
+
+    // Before final unlock (`wooden_table`), gently veil the still-locked outer rim of the same master parchment
+    // with soft fold creases so upgrading smoothly reveals & unlocks the rest of the sheet!
+    if (
+      surfaceMode === "folded" &&
+      sheetBounds &&
+      (sheetBounds.left > masterSheetBounds.left + 8 ||
+        sheetBounds.right < masterSheetBounds.right - 8)
+    ) {
+      drawFoldedInnerCreases(
+        ctx,
+        sheetBounds.left,
+        sheetBounds.top,
+        sheetBounds.right,
+        sheetBounds.bottom,
+        foldBand * 0.7,
+      );
     }
     ctx.restore();
 

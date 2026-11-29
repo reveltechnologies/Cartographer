@@ -269,8 +269,8 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "MEDIEVAL ERA THEME & FAIR GUARDRAILS (CRITICAL):",
   "- Cartographer is set in a medieval world. ALLOW authentic medieval architecture, towns, castles, crafts, nature, classic medieval fantasy (fairies, dragons, wizards, enchanted trees, rune portals, healing springs, golems), AND occasional eccentric medieval-adapted tinkerers/inventors (such as a medieval Tesla-like brass-coil lightning workshop or Da Vinci-style wooden workshop) framed in stone, timber, parchment, and brass.",
   "- REJECT (set themeAllowed: false) clearly anachronistic modern/sci-fi tech or blatantly absurd off-theme requests that break the medieval world (e.g. skyscrapers, parking garages, neon malls, cars/trucks/highways, nuclear plants, airplanes, fighter jets, tanks, assault rifles, smartphones, computers, server farms, spaceships, internet memes, or nonsensical gibberish).",
-  "- WILDERNESS ZONE RULE: When Placement Zone is 'wilderness' (outside town borders), ONLY natural medieval landscape features are suitable (trees, forests, ancient oaks, pine groves, mountains, hills, cliffs, rivers, lakes, ponds, waterfalls, caves, boulders, wild meadows, swamps, enchanted glades, natural springs, standing stones). If the player tries to place an urban town building (tavern, cottage, house, blacksmith, castle, market stall, guildhall, shop, etc.) in wilderness, set themeAllowed: false and write a clear themeWarning instructing them to place buildings inside a town or found a new town first.",
-  "- OPEN SEA ZONE RULE: When Placement Zone is 'sea' (open water outside charted continents), ONLY maritime/oceanic features OR land features explicitly resting on an island/islet/atoll are suitable (ships, galleons, sea serpents, krakens, whales, whirlpools, reefs, rocky lighthouses, small islands, 'tree on an island', 'island with castle', 'volcanic isle'). If the player tries to place a bare land-only object directly on open water without an island base (e.g. a plain 'tree', 'oak forest', 'tavern', 'cottage', 'hill' with no island/isle/atoll), set themeAllowed: false and write a clear themeWarning explaining that open sea requires a maritime feature or an island base (e.g. 'tree on a small island').",
+  "- WILDERNESS ZONE RULE: When Placement Zone is 'wilderness' (outside town borders), ONLY natural medieval landscape features are suitable (trees, forests, ancient oaks, pine groves, mountains, hills, cliffs, rivers, lakes, ponds, waterfalls, caves, boulders, wild meadows, swamps, enchanted glades, natural springs, standing stones). Because NPCs do not travel out to work wilderness features, ALWAYS set visitYield to { ink: 0, coins: 0, supplies: 0 }, housingSlots: 0, workRoles: [], supportsRest: false, and omit conversion. If the player tries to place an urban town building (tavern, cottage, house, blacksmith, castle, market stall, guildhall, shop, etc.) in wilderness, set themeAllowed: false and write a clear themeWarning instructing them to place buildings inside a town or found a new town first.",
+  "- OPEN SEA ZONE RULE: When Placement Zone is 'sea' (open water outside charted continents), ONLY maritime/oceanic features OR land features explicitly resting on an island/islet/atoll are suitable (ships, galleons, sea serpents, krakens, whales, whirlpools, reefs, rocky lighthouses, small islands, 'tree on an island', 'island with castle', 'volcanic isle'). Because NPCs do not work sea features, ALWAYS set visitYield to { ink: 0, coins: 0, supplies: 0 }, housingSlots: 0, workRoles: [], supportsRest: false, and omit conversion. If the player tries to place a bare land-only object directly on open water without an island base (e.g. a plain 'tree', 'oak forest', 'tavern', 'cottage', 'hill' with no island/isle/atoll), set themeAllowed: false and write a clear themeWarning explaining that open sea requires a maritime feature or an island base (e.g. 'tree on a small island').",
   "- When themeAllowed is false, write a clear, polite 1-sentence themeWarning (max 135 chars) explaining why it is outside the medieval realm and suggesting a fitting medieval alternative. When themeAllowed is true, leave themeWarning empty.",
   "STRICT 2D FRONT PERSPECTIVE (CRITICAL):",
   "- Every drawingPrompt MUST depict a STRICTLY FLAT 2D ORTHOGRAPHIC FRONT-FACING ELEVATION VIEW (straight-on front facade, level ground line, front doorway facing directly forward). NEVER describe 3D angles, diagonal/three-quarter tilts, isometric projections, vanishing points, or far/distant foreshortening!",
@@ -981,6 +981,7 @@ function validateStructureEvaluation(
   subject: string,
   existingCategories: ReadonlyArray<string> = [],
   isMainBuilding = false,
+  placementZone: "town" | "wilderness" | "sea" = "town",
 ): StructureEconomySpec {
   if (!isRecord(raw)) {
     throw new ApiServiceError({
@@ -1068,8 +1069,21 @@ function validateStructureEvaluation(
   let finalSupportsRest = supportsRest;
   let finalConcealsInside = concealsInside;
   let finalWorkRoles = rawWorkRoles;
+  let finalConversion = conversion;
 
-  if (isMainBuilding) {
+  const isOutsideTown =
+    !isMainBuilding &&
+    (placementZone === "wilderness" || placementZone === "sea");
+
+  if (isOutsideTown) {
+    // NPCs never travel outside towns, so wilderness & sea features never generate resources, housing, or conversions.
+    finalVisitYield = { ink: 0, coins: 0, supplies: 0 };
+    finalHousingSlots = 0;
+    finalSupportsRest = false;
+    finalConcealsInside = false;
+    finalWorkRoles = [];
+    finalConversion = undefined;
+  } else if (isMainBuilding) {
     finalVisitYield = {
       ink: Math.max(1, finalVisitYield.ink || 2),
       coins: Math.max(1, finalVisitYield.coins || 3),
@@ -1115,13 +1129,14 @@ function validateStructureEvaluation(
   );
   const anchors = normalizeStructureAnchors(raw["anchors"], finalConcealsInside);
 
-  const summary =
-    typeof raw["summary"] === "string" && raw["summary"].trim()
+  const summary = isOutsideTown
+    ? `${sizeCategory} ${effectiveSubject} (${placementZone === "sea" ? "open-sea feature" : "wilderness landmark"})`
+    : typeof raw["summary"] === "string" && raw["summary"].trim()
       ? raw["summary"].trim().slice(0, 140)
       : isMainBuilding
         ? `Main Building (+${finalHousingSlots} housing · +${finalVisitYield.ink} Ink +${finalVisitYield.coins}c +${finalVisitYield.supplies} Food)`
-        : conversion
-          ? `${effectiveSubject} (${conversion.description})`
+        : finalConversion
+          ? `${effectiveSubject} (${finalConversion.description})`
           : finalHousingSlots > 0
             ? `${sizeCategory} ${effectiveSubject} (+${finalHousingSlots} housing)`
             : `${sizeCategory} ${effectiveSubject}`;
@@ -1145,8 +1160,8 @@ function validateStructureEvaluation(
   if (isMainBuilding) {
     spec.isMainBuilding = true;
   }
-  if (conversion !== undefined) {
-    spec.conversion = conversion;
+  if (finalConversion !== undefined) {
+    spec.conversion = finalConversion;
   }
   if (category !== undefined) {
     spec.category = category;
@@ -1690,11 +1705,11 @@ export class GeminiNpcCompiler {
         : []),
       ...(request.placementZone === "wilderness"
         ? [
-            "Placement Zone: WILDERNESS (outside any town border). Enforce wilderness suitability: allow natural features (forests, trees, mountains, lakes, rivers, waterfalls, cliffs, caves, meadows, enchanted groves, standing stones) with category='nature' and concealsInside=false; REJECT urban buildings/houses/shops/taverns/castles with themeAllowed=false and a polite themeWarning.",
+            "Placement Zone: WILDERNESS (outside any town border). Enforce wilderness suitability: allow natural features (forests, trees, mountains, lakes, rivers, waterfalls, cliffs, caves, meadows, enchanted groves, standing stones) with category='nature', concealsInside=false, visitYield={ink:0,coins:0,supplies:0}, housingSlots=0, workRoles=[], and no NPC conversion; REJECT urban buildings/houses/shops/taverns/castles with themeAllowed=false and a polite themeWarning.",
           ]
         : request.placementZone === "sea"
           ? [
-              "Placement Zone: OPEN SEA (outside all charted continents). Enforce sea suitability: allow ships, sea creatures/monsters, whirlpools, reefs, rocky lighthouses, islands, OR any land feature explicitly resting on an island/islet/atoll (e.g. 'tree on a small island'). REJECT bare land-only objects on open water (like a plain tree, forest, or town building with no island base) by setting themeAllowed=false with a helpful themeWarning.",
+              "Placement Zone: OPEN SEA (outside all charted continents). Enforce sea suitability: allow ships, sea creatures/monsters, whirlpools, reefs, rocky lighthouses, islands, OR any land feature explicitly resting on an island/islet/atoll (e.g. 'tree on a small island'), with visitYield={ink:0,coins:0,supplies:0}, housingSlots=0, workRoles=[], and no NPC conversion. REJECT bare land-only objects on open water (like a plain tree, forest, or town building with no island base) by setting themeAllowed=false with a helpful themeWarning.",
             ]
           : []),
       ...(validatedImage
@@ -1726,6 +1741,7 @@ export class GeminiNpcCompiler {
       subject,
       existingCategories,
       Boolean(request.isMainBuilding),
+      request.placementZone ?? "town",
     );
     return {
       evaluation,

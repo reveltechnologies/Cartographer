@@ -25,6 +25,7 @@ import type {
   RegionCreationCategory,
   StructureAnchors,
   StructureConversionSpec,
+  StructureEconomySpec,
   StructureSizeCategory,
 } from "./apiTypes";
 import {
@@ -168,6 +169,7 @@ import { renderHandInkedFrame } from "./handInkedFrame";
 import {
   applyCapitalOrWorldUpgrade,
   applyTownSizeUpgrade,
+  areContinentsUnlocked,
   buildContinentCoastlineSvgPaths,
   buildTownBorderSvgPaths,
   CHART_CONTINENT_COST,
@@ -514,6 +516,7 @@ interface PendingPreviewState {
   loopInstruction: string | undefined;
   element: HTMLDivElement;
   imgElement: HTMLImageElement;
+  ownerTown?: TownRecord;
   rasterWidth: number;
   rasterHeight: number;
   rasterToken: number;
@@ -1394,6 +1397,9 @@ export function createParchmentLayer({
     subBtn.dataset["penMode"] = spec.mode;
     subBtn.setAttribute("role", "radio");
     subBtn.setAttribute("aria-checked", spec.mode === "structure" ? "true" : "false");
+    if (spec.mode === "town" || spec.mode === "continent") {
+      subBtn.hidden = true;
+    }
     penModeButtons.set(spec.mode, subBtn);
     penSubmenu.appendChild(subBtn);
   }
@@ -1994,6 +2000,15 @@ export function createParchmentLayer({
   buildingInspectBtn.dataset["action"] = "building-inspect";
   buildingInspectBtn.hidden = true;
 
+  const itemRenameBtn = createInkIconCircleButton(
+    "action-rename",
+    "Rename",
+    "Rename this structure or NPC",
+    "default",
+    22,
+  );
+  itemRenameBtn.dataset["action"] = "rename";
+
   const removeBtn = createActionCircleButton(
     ACTION_GLYPHS.erase,
     "Erase object",
@@ -2008,9 +2023,118 @@ export function createParchmentLayer({
     buildingInspectBtn,
     npcPlayPauseBtn,
     npcLoopPopoverBtn,
+    itemRenameBtn,
     redrawBtn,
     adjustBtn,
     removeBtn,
+  );
+
+  const createInlineRenameForm = (
+    placeholder: string,
+    ariaLabel: string,
+    options?: { secondaryPlaceholder?: string; secondaryAriaLabel?: string },
+  ): {
+    form: HTMLFormElement;
+    input: HTMLInputElement;
+    primaryLabel: HTMLSpanElement;
+    secondaryRow: HTMLDivElement | null;
+    secondaryInput: HTMLInputElement | null;
+    cancelBtn: HTMLButtonElement;
+  } => {
+    const form = document.createElement("form");
+    form.className = "parchment-inline-rename-form";
+    form.hidden = true;
+    form.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    form.addEventListener("click", (ev) => ev.stopPropagation());
+
+    const fields = document.createElement("div");
+    fields.className = "parchment-inline-rename-fields";
+
+    const primaryRow = document.createElement("div");
+    primaryRow.className = "parchment-inline-rename-row";
+    const primaryLabel = document.createElement("span");
+    primaryLabel.className = "parchment-inline-rename-label";
+    primaryLabel.hidden = true;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "parchment-inline-rename-input";
+    input.placeholder = placeholder;
+    input.maxLength = 34;
+    input.setAttribute("aria-label", ariaLabel);
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        form.hidden = true;
+      }
+    });
+    primaryRow.append(primaryLabel, input);
+    fields.appendChild(primaryRow);
+
+    let secondaryRow: HTMLDivElement | null = null;
+    let secondaryInput: HTMLInputElement | null = null;
+    if (options?.secondaryPlaceholder) {
+      secondaryRow = document.createElement("div");
+      secondaryRow.className = "parchment-inline-rename-row";
+      secondaryRow.hidden = true;
+
+      const secLabel = document.createElement("span");
+      secLabel.className = "parchment-inline-rename-label";
+      secLabel.textContent = "Town";
+
+      secondaryInput = document.createElement("input");
+      secondaryInput.type = "text";
+      secondaryInput.className = "parchment-inline-rename-input";
+      secondaryInput.placeholder = options.secondaryPlaceholder;
+      secondaryInput.maxLength = 32;
+      secondaryInput.setAttribute(
+        "aria-label",
+        options.secondaryAriaLabel ?? "Rename town",
+      );
+      secondaryInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          form.hidden = true;
+        }
+      });
+      secondaryRow.append(secLabel, secondaryInput);
+      fields.appendChild(secondaryRow);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "parchment-inline-rename-actions";
+
+    const saveBtn = createActionCircleButton(
+      ACTION_GLYPHS.confirm,
+      "Save name",
+      "Save new name (Enter)",
+      "confirm",
+    );
+    saveBtn.type = "submit";
+    saveBtn.classList.add("parchment-circle-btn--sm");
+
+    const cancelBtn = createActionCircleButton(
+      ACTION_GLYPHS.cancel,
+      "Cancel rename",
+      "Cancel",
+      "danger",
+    );
+    cancelBtn.classList.add("parchment-circle-btn--sm");
+
+    actions.append(saveBtn, cancelBtn);
+    form.append(fields, actions);
+    return { form, input, primaryLabel, secondaryRow, secondaryInput, cancelBtn };
+  };
+
+  const itemRenameUi = createInlineRenameForm(
+    "Enter new name…",
+    "Rename selected object",
+    {
+      secondaryPlaceholder: "Town name…",
+      secondaryAriaLabel: "Rename town",
+    },
   );
 
   // --- Compact Head/Portrait Indicators for NPCs Inside a Selected Building ---
@@ -2135,7 +2259,7 @@ export function createParchmentLayer({
     npcRedraftDetails,
   );
 
-  actionDock.append(actionCaption, actionRing, occupantsRow);
+  actionDock.append(actionCaption, actionRing, itemRenameUi.form, occupantsRow);
   selectionBox.appendChild(actionDock);
 
   const handles: Record<HandleCorner, HTMLButtonElement> = {
@@ -2201,6 +2325,15 @@ export function createParchmentLayer({
   );
   townDockZoomBtn.dataset["realmAction"] = "town-zoom-in";
 
+  const townDockRenameBtn = createInkIconCircleButton(
+    "action-rename",
+    "Rename Town",
+    "Rename this town",
+    "default",
+    20,
+  );
+  townDockRenameBtn.dataset["realmAction"] = "town-rename";
+
   const townDockCloseBtn = createActionCircleButton(
     ACTION_GLYPHS.cancel,
     "Close town selection",
@@ -2210,8 +2343,10 @@ export function createParchmentLayer({
   townDockCloseBtn.classList.add("parchment-circle-btn--sm");
   townDockCloseBtn.dataset["realmAction"] = "town-close";
 
-  townDockRing.append(townDockUpgradeBtn, townDockZoomBtn, townDockCloseBtn);
-  townActionDock.append(townDockTitle, townDockMeta, townDockRing);
+  const townRenameUi = createInlineRenameForm("Rename town…", "Rename selected town");
+
+  townDockRing.append(townDockUpgradeBtn, townDockRenameBtn, townDockZoomBtn, townDockCloseBtn);
+  townActionDock.append(townDockTitle, townDockMeta, townDockRing, townRenameUi.form);
 
   // --- Clickable Continent Selection Dock (active main continent for continent/world upgrades) ---
   const continentActionDock = document.createElement("div");
@@ -2236,6 +2371,15 @@ export function createParchmentLayer({
   );
   continentDockUpgradeBtn.dataset["realmAction"] = "continent-upgrade";
 
+  const continentDockRenameBtn = createInkIconCircleButton(
+    "action-rename",
+    "Rename Continent",
+    "Rename this continent",
+    "default",
+    20,
+  );
+  continentDockRenameBtn.dataset["realmAction"] = "continent-rename";
+
   const continentDockZoomBtn = createInkIconCircleButton(
     "action-locate",
     "Focus Continent",
@@ -2254,8 +2398,20 @@ export function createParchmentLayer({
   continentDockCloseBtn.classList.add("parchment-circle-btn--sm");
   continentDockCloseBtn.dataset["realmAction"] = "continent-close";
 
-  continentDockRing.append(continentDockUpgradeBtn, continentDockZoomBtn, continentDockCloseBtn);
-  continentActionDock.append(continentDockTitle, continentDockMeta, continentDockRing);
+  const continentRenameUi = createInlineRenameForm("Rename continent…", "Rename selected continent");
+
+  continentDockRing.append(
+    continentDockUpgradeBtn,
+    continentDockRenameBtn,
+    continentDockZoomBtn,
+    continentDockCloseBtn,
+  );
+  continentActionDock.append(
+    continentDockTitle,
+    continentDockMeta,
+    continentDockRing,
+    continentRenameUi.form,
+  );
 
   // --- Inline Confirm Card for Founding a New Level-1 Town in Wilderness ---
   const townFoundCard = document.createElement("form");
@@ -2353,14 +2509,19 @@ export function createParchmentLayer({
     regionControlsBar,
     roadControlsBar,
     roadSelectionDock,
+    previewConfirmCard,
+    selectionBox,
+  );
+  // Mount whole-town, continent, and founding confirm overlays in screen space (`selectionLayer`)
+  // so they always stay crisp, 1:1 readable, and effortless to click even at full World-Map zoom-out!
+  selectionLayer.append(
+    worldOverlayPlane,
     townActionDock,
     continentActionDock,
     townFoundCard,
     continentConfirmCard,
-    previewConfirmCard,
-    selectionBox,
+    resourceFlyLayer,
   );
-  selectionLayer.append(worldOverlayPlane, resourceFlyLayer);
 
   // --- Stationary Compact Settlement Folk Roster Sheet (opened via Main Castle's circular Folk button) ---
   const castleSheet = document.createElement("aside");
@@ -2624,7 +2785,7 @@ export function createParchmentLayer({
   );
   appendQuestRewardChips(questZoomRow.body, QUEST_ZOOM_REWARD);
 
-  // Chapter II: Founding Quests (Main Castle + Ruler with rewards)
+  // Chapter II: Founding Quests (Main Castle -> Name Your Town -> Ruler with rewards)
   const questCastleRow = makeQuestItemRow(
     "build-castle",
     "Build the Main Castle",
@@ -2632,6 +2793,26 @@ export function createParchmentLayer({
     "badge-star",
   );
   appendQuestRewardChips(questCastleRow.body, QUEST_CASTLE_REWARD);
+
+  const QUEST_TOWN_NAME_REWARD: Readonly<ResourceBundle> = {
+    ink: 4,
+    coins: 8,
+    supplies: 4,
+  };
+  const questTownNameRow = makeQuestItemRow(
+    "name-town",
+    "Name Your Town",
+    "Select your Main Castle and click the Rename quill",
+    "action-rename",
+  );
+  appendQuestRewardChips(questTownNameRow.body, QUEST_TOWN_NAME_REWARD);
+  const questTownNameActionBtn = document.createElement("button");
+  questTownNameActionBtn.type = "button";
+  questTownNameActionBtn.className = "parchment-quest-action-btn";
+  questTownNameActionBtn.dataset["questAction"] = "name-town";
+  questTownNameActionBtn.textContent = "Name Town";
+  questTownNameActionBtn.hidden = true;
+  questTownNameRow.body.append(questTownNameActionBtn);
 
   const questRulerRow = makeQuestItemRow(
     "create-ruler",
@@ -2734,6 +2915,7 @@ export function createParchmentLayer({
     questPanRow.item,
     questZoomRow.item,
     questCastleRow.item,
+    questTownNameRow.item,
     questRulerRow.item,
     questInspectRow.item,
     questPenModesRow.item,
@@ -2850,7 +3032,10 @@ export function createParchmentLayer({
   let questZoomDone = false;
   let questZoomRewardClaimed = false;
   let questCastleRewardClaimed = false;
+  let questTownNameDone = false;
+  let questTownNameRewardClaimed = false;
   let quest2RewardClaimed = false;
+  let activeRedrawItemId: string | undefined;
   let questInspectDone = false;
   let questPenModesDone = false;
   let questCraftDone = false;
@@ -3875,6 +4060,12 @@ export function createParchmentLayer({
     grantQuestRewardBundle(QUEST_CASTLE_REWARD, "Castle Founded", 6);
   };
 
+  const claimQuestTownNameReward = (): void => {
+    if (questTownNameRewardClaimed || progression.sandboxMode) return;
+    questTownNameRewardClaimed = true;
+    grantQuestRewardBundle(QUEST_TOWN_NAME_REWARD, "Town Named", 4);
+  };
+
   const claimQuest2RulerReward = (): void => {
     if (quest2RewardClaimed || progression.sandboxMode) {
       return;
@@ -3989,6 +4180,12 @@ export function createParchmentLayer({
     if (getMainBuildingItem() !== undefined && !questCastleRewardClaimed) {
       claimQuestCastleReward();
     }
+    if (stageState === "founded" && !questTownNameDone) {
+      questTownNameDone = true;
+    }
+    if (questTownNameDone && !questTownNameRewardClaimed) {
+      claimQuestTownNameReward();
+    }
 
     // Grant Quest 4 resource reward & trigger smooth UI fade-in once the Ruler is created.
     if (prevStage === "need_ruler" && stageState === "founded") {
@@ -4027,6 +4224,7 @@ export function createParchmentLayer({
       questPanRow.item.hidden = true;
       questZoomRow.item.hidden = true;
       questCastleRow.item.hidden = true;
+      questTownNameRow.item.hidden = true;
       questRulerRow.item.hidden = true;
       questInspectRow.item.hidden = true;
       questPenModesRow.item.hidden = true;
@@ -4063,6 +4261,7 @@ export function createParchmentLayer({
       if (chapter === "founding") {
         setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
         const hasCastle = getMainBuildingItem() !== undefined;
+        const hasNamedTown = questTownNameDone || stageState === "founded";
         const hasRuler = stageState === "founded";
 
         questCastleRow.item.hidden = false;
@@ -4070,15 +4269,25 @@ export function createParchmentLayer({
         questCastleRow.check.textContent = hasCastle ? "✓" : "1";
         questCastleRow.hintEl.hidden = false;
 
-        questRulerRow.item.hidden = false;
-        questRulerRow.item.dataset["state"] = hasRuler
+        questTownNameRow.item.hidden = false;
+        questTownNameRow.item.dataset["state"] = hasNamedTown
           ? "done"
           : hasCastle
             ? "active"
             : "locked";
-        questRulerRow.check.textContent = hasRuler ? "✓" : "2";
-        questRulerRow.hintEl.hidden = !hasCastle;
-        quest2ActionBtn.hidden = !hasCastle || hasRuler;
+        questTownNameRow.check.textContent = hasNamedTown ? "✓" : "2";
+        questTownNameRow.hintEl.hidden = !hasCastle;
+        questTownNameActionBtn.hidden = !hasCastle || hasNamedTown;
+
+        questRulerRow.item.hidden = false;
+        questRulerRow.item.dataset["state"] = hasRuler
+          ? "done"
+          : hasCastle && hasNamedTown
+            ? "active"
+            : "locked";
+        questRulerRow.check.textContent = hasRuler ? "✓" : "3";
+        questRulerRow.hintEl.hidden = !(hasCastle && hasNamedTown);
+        quest2ActionBtn.hidden = !(hasCastle && hasNamedTown) || hasRuler;
 
         if (!hasCastle) {
           drawToolBtn.dataset["foundingHighlight"] = "true";
@@ -4341,6 +4550,15 @@ export function createParchmentLayer({
     const landmarks: ParchmentLandmark[] = [];
     for (const item of items.values()) {
       if (item.role === "structure" || item.role === "map") {
+        // NPCs stay inside towns and never travel out to wilderness/open-sea features.
+        if (
+          item.role === "structure" &&
+          !item.isMainBuilding &&
+          realmState.towns.length > 0 &&
+          findTownContainingPoint(item.centerX, item.centerY, realmState.towns) === undefined
+        ) {
+          continue;
+        }
         const box = computeItemBox(
           {
             role: item.role,
@@ -5956,6 +6174,15 @@ export function createParchmentLayer({
       regionBounds = entry.regionBounds ? { ...entry.regionBounds } : undefined;
     }
 
+    const isCatalogFoundingMain =
+      entry.kind === "structure" && getActiveFoundingStage() === "need_main_building";
+    const isCatalogOutsideTown =
+      entry.kind === "structure" &&
+      !isCatalogFoundingMain &&
+      !entry.isMainBuilding &&
+      realmState.towns.length > 0 &&
+      findTownContainingPoint(centerX, centerY, realmState.towns) === undefined;
+
     openPreview({
       kind: entry.kind,
       subject: entry.subject,
@@ -5973,11 +6200,15 @@ export function createParchmentLayer({
       regionBounds,
       regionAreaRatio,
       cost: { ...entry.cost },
-      housingSlots: entry.housingSlots,
+      housingSlots: isCatalogOutsideTown ? 0 : entry.housingSlots,
       housingCost: entry.housingCost,
       foodUpkeep: entry.foodUpkeep ?? (entry.kind === "npc" ? (entry.canWork ? 2 : 1) : 0),
-      visitYield: entry.visitYield ? { ...entry.visitYield } : undefined,
-      ...(entry.conversion !== undefined
+      visitYield: isCatalogOutsideTown
+        ? { ink: 0, coins: 0, supplies: 0 }
+        : entry.visitYield
+          ? { ...entry.visitYield }
+          : undefined,
+      ...(!isCatalogOutsideTown && entry.conversion !== undefined
         ? {
             conversion: {
               input: { ...entry.conversion.input },
@@ -5987,16 +6218,22 @@ export function createParchmentLayer({
             },
           }
         : {}),
-      ...(entry.workRoles !== undefined ? { workRoles: [...entry.workRoles] } : {}),
-      ...(entry.supportsRest !== undefined
-        ? { supportsRest: entry.supportsRest }
-        : {}),
+      ...(!isCatalogOutsideTown && entry.workRoles !== undefined
+        ? { workRoles: [...entry.workRoles] }
+        : isCatalogOutsideTown
+          ? { workRoles: [] }
+          : {}),
+      ...(isCatalogOutsideTown
+        ? { supportsRest: false }
+        : entry.supportsRest !== undefined
+          ? { supportsRest: entry.supportsRest }
+          : {}),
       sizeCategory: entry.sizeCategory,
       ...(entry.recommendedScale !== undefined
         ? { recommendedScale: entry.recommendedScale }
         : {}),
       ...(entry.anchors !== undefined ? { anchors: entry.anchors } : {}),
-      ...(entry.kind === "structure" && getActiveFoundingStage() === "need_main_building"
+      ...(isCatalogFoundingMain
         ? {
             isMainBuilding: true,
             housingSlots: Math.max(2, entry.housingSlots),
@@ -6029,7 +6266,7 @@ export function createParchmentLayer({
         : {}),
       ...(savedDraft !== undefined ? { regionDraft: savedDraft } : {}),
       sourceBlueprintId: entry.id,
-      concealsInside: entry.concealsInside,
+      concealsInside: isCatalogOutsideTown ? false : entry.concealsInside,
       canWork: entry.canWork,
       grantsWorkYield: entry.grantsWorkYield,
       summary: entry.summary,
@@ -6110,20 +6347,108 @@ export function createParchmentLayer({
     }
   };
 
-  const renderContinentsLayer = (): void => {
-    const SVG_NS = "http://www.w3.org/2000/svg";
+  const SVG_NS_CONTINENTS = "http://www.w3.org/2000/svg";
+  const continentsCommittedGroup = document.createElementNS(SVG_NS_CONTINENTS, "g");
+  continentsCommittedGroup.setAttribute("class", "parchment-continents-committed");
+  const continentTraceGroup = document.createElementNS(SVG_NS_CONTINENTS, "g");
+  continentTraceGroup.setAttribute("class", "parchment-continent-trace-layer");
+  const continentTracePathEl = document.createElementNS(SVG_NS_CONTINENTS, "path");
+  continentTracePathEl.setAttribute("class", "parchment-continent-trace");
+  continentTracePathEl.setAttribute("fill", "none");
+  continentTracePathEl.setAttribute("vector-effect", "non-scaling-stroke");
+  continentTracePathEl.style.display = "none";
+  const continentStartBeaconEl = document.createElementNS(SVG_NS_CONTINENTS, "circle");
+  continentStartBeaconEl.setAttribute("class", "parchment-continent-start-ring");
+  continentStartBeaconEl.setAttribute("vector-effect", "non-scaling-stroke");
+  continentStartBeaconEl.style.display = "none";
+  continentTraceGroup.append(continentTracePathEl, continentStartBeaconEl);
+  continentsSvgLayer.append(continentsCommittedGroup, continentTraceGroup);
+
+  let continentTraceRafId: number | undefined;
+
+  const renderContinentTraceOnly = (): void => {
     const { width: stageW, height: stageH } = getStageSize();
     const safeW = Math.max(1, Math.round(stageW));
     const safeH = Math.max(1, Math.round(stageH));
     continentsSvgLayer.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
-    continentsSvgLayer.replaceChildren();
 
-    const hasLiveTrace =
-      (continentTraceState && continentTraceState.points.length >= 2) ||
-      (pendingContinent && pendingContinent.points.length >= 3);
-    if (realmState.continents.length === 0 && !hasLiveTrace) {
+    const previewPts = pendingContinent?.points ?? continentTraceState?.points;
+    if (previewPts && previewPts.length >= 2) {
+      const closed = Boolean(pendingContinent || continentTraceState?.nearClose);
+      // Fast lightweight polyline path during active freehand drag (avoids expensive curve rebuilding 60x/sec);
+      // smooth quadratic curve is used once the loop is closed in `pendingContinent`.
+      let d = "";
+      if (pendingContinent) {
+        d = buildSmoothRoadPathD(previewPts, safeW, safeH, true);
+      } else {
+        const parts: string[] = [];
+        for (let i = 0; i < previewPts.length; i += 1) {
+          const p = previewPts[i]!;
+          parts.push(
+            `${i === 0 ? "M" : "L"}${(p.x * safeW).toFixed(1)} ${(p.y * safeH).toFixed(1)}`,
+          );
+        }
+        if (closed) {
+          parts.push("Z");
+        }
+        d = parts.join(" ");
+      }
+      if (d) {
+        continentTracePathEl.setAttribute(
+          "class",
+          closed
+            ? "parchment-continent-trace parchment-continent-trace--closed"
+            : "parchment-continent-trace",
+        );
+        continentTracePathEl.setAttribute("d", d);
+        continentTracePathEl.setAttribute("fill", closed ? "rgba(110, 74, 34, 0.08)" : "none");
+        continentTracePathEl.style.display = "";
+      } else {
+        continentTracePathEl.style.display = "none";
+      }
+      if (continentTraceState && previewPts.length >= 1) {
+        const startPt = previewPts[0]!;
+        const invZoom = clamp(1 / Math.max(0.05, camera.zoom), 1, 20);
+        continentStartBeaconEl.setAttribute(
+          "class",
+          continentTraceState.nearClose
+            ? "parchment-continent-start-ring parchment-continent-start-ring--ready"
+            : "parchment-continent-start-ring",
+        );
+        continentStartBeaconEl.setAttribute("cx", (startPt.x * safeW).toFixed(1));
+        continentStartBeaconEl.setAttribute("cy", (startPt.y * safeH).toFixed(1));
+        continentStartBeaconEl.setAttribute(
+          "r",
+          ((continentTraceState.nearClose ? 13 : 9) * invZoom).toFixed(1),
+        );
+        continentStartBeaconEl.style.display = "";
+      } else {
+        continentStartBeaconEl.style.display = "none";
+      }
+    } else {
+      continentTracePathEl.style.display = "none";
+      continentStartBeaconEl.style.display = "none";
+    }
+  };
+
+  const scheduleContinentTraceRender = (): void => {
+    if (continentTraceRafId !== undefined) {
       return;
     }
+    continentTraceRafId = window.requestAnimationFrame(() => {
+      continentTraceRafId = undefined;
+      renderContinentTraceOnly();
+    });
+  };
+
+  const renderContinentsLayer = (): void => {
+    const SVG_NS = SVG_NS_CONTINENTS;
+    const { width: stageW, height: stageH } = getStageSize();
+    const safeW = Math.max(1, Math.round(stageW));
+    const safeH = Math.max(1, Math.round(stageH));
+    continentsSvgLayer.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
+    continentsCommittedGroup.replaceChildren();
+    stage.dataset["hasContinents"] = realmState.continents.length > 0 ? "true" : "false";
 
     for (const continent of realmState.continents) {
       const { outlineD, innerHatchD, rippleD, rippleOuterD } =
@@ -6209,53 +6534,20 @@ export function createParchmentLayer({
         if (ev.button !== 0 || activeTool !== "select") {
           return;
         }
-        // Only handle direct continent click when not clicking inside a town (town click takes priority).
-        const stageRect = stage.getBoundingClientRect();
-        const sx = clamp(ev.clientX - stageRect.left, 0, stageRect.width);
-        const sy = clamp(ev.clientY - stageRect.top, 0, stageRect.height);
-        const w = screenToWorldNorm(sx, sy, camera, stageRect.width, stageRect.height);
-        if (findTownContainingPoint(w.x, w.y, realmState.towns)) {
+        // Only select continents when actually zoomed out to World-Map / Continent zoom!
+        // When continents are clickable at World zoom, clicking anywhere inside the continent
+        // (including over a town inside it) opens the Continent UI.
+        if (getMapZoomTier(camera.zoom, realmState.worldStage) !== "world") {
           return;
         }
         ev.stopPropagation();
         selectContinent(continent.id);
       });
 
-      continentsSvgLayer.appendChild(group);
+      continentsCommittedGroup.appendChild(group);
     }
 
-    // Render active continent coastline trace or pending closed continent preview
-    const previewPts = pendingContinent?.points ?? continentTraceState?.points;
-    if (previewPts && previewPts.length >= 2) {
-      const closed = Boolean(pendingContinent || continentTraceState?.nearClose);
-      const d = buildSmoothRoadPathD(previewPts, safeW, safeH, closed);
-      if (d) {
-        const previewPath = document.createElementNS(SVG_NS, "path");
-        previewPath.setAttribute(
-          "class",
-          closed
-            ? "parchment-continent-trace parchment-continent-trace--closed"
-            : "parchment-continent-trace",
-        );
-        previewPath.setAttribute("d", d);
-        previewPath.setAttribute("fill", closed ? "rgba(110, 74, 34, 0.08)" : "none");
-        continentsSvgLayer.appendChild(previewPath);
-      }
-      if (continentTraceState && previewPts.length >= 1) {
-        const startPt = previewPts[0]!;
-        const beacon = document.createElementNS(SVG_NS, "circle");
-        beacon.setAttribute(
-          "class",
-          continentTraceState.nearClose
-            ? "parchment-continent-start-ring parchment-continent-start-ring--ready"
-            : "parchment-continent-start-ring",
-        );
-        beacon.setAttribute("cx", (startPt.x * safeW).toFixed(1));
-        beacon.setAttribute("cy", (startPt.y * safeH).toFixed(1));
-        beacon.setAttribute("r", continentTraceState.nearClose ? "26" : "18");
-        continentsSvgLayer.appendChild(beacon);
-      }
-    }
+    renderContinentTraceOnly();
   };
 
   const renderTownsLayer = (): void => {
@@ -6524,11 +6816,10 @@ export function createParchmentLayer({
         }
 
         townActionDock.hidden = false;
-        const dockX = town.centerX * safeW;
-        const dockY = bounds.minY * safeH - 36;
-        // Scale the world-anchored dock inversely when zoomed far out so buttons stay effortlessly clickable.
-        const invScale = clamp(1 / Math.max(0.18, camera.zoom), 1, 4.4);
-        townActionDock.style.transform = `translate3d(${dockX.toFixed(1)}px, ${dockY.toFixed(1)}px, 0) translate(-50%, -100%) scale(${invScale.toFixed(3)})`;
+        const sc = worldNormToScreen(town.centerX, bounds.minY, camera, safeW, safeH);
+        const dockX = clamp(sc.x, 128, Math.max(128, safeW - 128));
+        const dockY = clamp(sc.y - 16, 132, Math.max(132, safeH - 110));
+        townActionDock.style.transform = `translate3d(${dockX.toFixed(1)}px, ${dockY.toFixed(1)}px, 0) translate(-50%, -100%)`;
       }
     } else {
       townActionDock.hidden = true;
@@ -6575,33 +6866,45 @@ export function createParchmentLayer({
         }
 
         continentActionDock.hidden = false;
-        const dockX = continent.centroid.x * safeW;
-        const dockY = continent.centroid.y * safeH - 24;
-        const invScale = clamp(1 / Math.max(0.16, camera.zoom), 1, 5.2);
-        continentActionDock.style.transform = `translate3d(${dockX.toFixed(1)}px, ${dockY.toFixed(1)}px, 0) translate(-50%, -100%) scale(${invScale.toFixed(3)})`;
+        const sc = worldNormToScreen(continent.centroid.x, continent.centroid.y, camera, safeW, safeH);
+        const dockX = clamp(sc.x, 140, Math.max(140, safeW - 140));
+        const dockY = clamp(sc.y - 14, 140, Math.max(140, safeH - 110));
+        continentActionDock.style.transform = `translate3d(${dockX.toFixed(1)}px, ${dockY.toFixed(1)}px, 0) translate(-50%, -100%)`;
       }
     } else {
       continentActionDock.hidden = true;
     }
 
-    // 3) Pending Town Found Card position
+    // 3) Pending Town Found Card position (screen-space crisp 1:1)
     if (pendingTownFound) {
       townFoundCard.hidden = false;
-      const cx = pendingTownFound.centerX * safeW;
-      const cy = pendingTownFound.check.candidateBaseBounds.minY * safeH - 22;
-      const invScale = clamp(1 / Math.max(0.18, camera.zoom), 1, 4.4);
-      townFoundCard.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -100%) scale(${invScale.toFixed(3)})`;
+      const sc = worldNormToScreen(
+        pendingTownFound.centerX,
+        pendingTownFound.check.candidateBaseBounds.minY,
+        camera,
+        safeW,
+        safeH,
+      );
+      const cx = clamp(sc.x, 144, Math.max(144, safeW - 144));
+      const cy = clamp(sc.y - 14, 148, Math.max(148, safeH - 110));
+      townFoundCard.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -100%)`;
     } else {
       townFoundCard.hidden = true;
     }
 
-    // 4) Pending Continent Confirm Card position
+    // 4) Pending Continent Confirm Card position (screen-space crisp 1:1)
     if (pendingContinent) {
       continentConfirmCard.hidden = false;
-      const cx = pendingContinent.centroid.x * safeW;
-      const cy = pendingContinent.centroid.y * safeH;
-      const invScale = clamp(1 / Math.max(0.16, camera.zoom), 1, 5.2);
-      continentConfirmCard.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -50%) scale(${invScale.toFixed(3)})`;
+      const sc = worldNormToScreen(
+        pendingContinent.centroid.x,
+        pendingContinent.centroid.y,
+        camera,
+        safeW,
+        safeH,
+      );
+      const cx = clamp(sc.x, 144, Math.max(144, safeW - 144));
+      const cy = clamp(sc.y, 120, Math.max(120, safeH - 120));
+      continentConfirmCard.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -50%)`;
     } else {
       continentConfirmCard.hidden = true;
     }
@@ -6612,6 +6915,9 @@ export function createParchmentLayer({
     if (next) {
       selectedContinentId = null;
       onRealmDeselectItems();
+    }
+    if (next !== selectedTownId) {
+      townRenameUi.form.hidden = true;
     }
     selectedTownId = next;
     renderTownsLayer();
@@ -6636,6 +6942,9 @@ export function createParchmentLayer({
           2600,
         );
       }
+    }
+    if (next !== selectedContinentId) {
+      continentRenameUi.form.hidden = true;
     }
     selectedContinentId = next;
     renderContinentsLayer();
@@ -6726,6 +7035,7 @@ export function createParchmentLayer({
       const res = applyTownSizeUpgrade(realmState, town.id);
       if (!res.ok) {
         refundResources(progression, action.cost);
+        showStatusMessage(res.reason || "Upgrade unavailable.", "warning", 4200);
         return false;
       }
     } else {
@@ -6808,6 +7118,39 @@ export function createParchmentLayer({
     selectTown(null);
     focusCameraOnWorldPoint(town.centerX, town.centerY, 1.15);
   });
+  townDockRenameBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const town = realmState.towns.find((t) => t.id === selectedTownId);
+    if (!town) return;
+    const opening = townRenameUi.form.hidden;
+    townRenameUi.form.hidden = !opening;
+    if (opening) {
+      townRenameUi.input.value = town.name;
+      townRenameUi.input.focus();
+      townRenameUi.input.select();
+    }
+  });
+  townRenameUi.cancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    townRenameUi.form.hidden = true;
+  });
+  townRenameUi.form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const town = realmState.towns.find((t) => t.id === selectedTownId);
+    if (!town) return;
+    const nextName = townRenameUi.input.value.trim().slice(0, 32);
+    if (!nextName) return;
+    town.name = nextName;
+    townRenameUi.form.hidden = true;
+    if (town.isCapital && !questTownNameDone && getMainBuildingItem() !== undefined) {
+      questTownNameDone = true;
+      syncFoundingBanner();
+    }
+    renderTownsLayer();
+    updateRealmSelectionOverlays();
+    showStatusMessage(`Renamed town to "${nextName}".`, "info", 2400);
+  });
   townDockCloseBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     selectTown(null);
@@ -6816,6 +7159,35 @@ export function createParchmentLayer({
   continentDockUpgradeBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     executeTownOrWorldUpgrade(getCapitalTown(realmState).id);
+  });
+  continentDockRenameBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const continent = realmState.continents.find((c) => c.id === selectedContinentId);
+    if (!continent) return;
+    const opening = continentRenameUi.form.hidden;
+    continentRenameUi.form.hidden = !opening;
+    if (opening) {
+      continentRenameUi.input.value = continent.name;
+      continentRenameUi.input.focus();
+      continentRenameUi.input.select();
+    }
+  });
+  continentRenameUi.cancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    continentRenameUi.form.hidden = true;
+  });
+  continentRenameUi.form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const continent = realmState.continents.find((c) => c.id === selectedContinentId);
+    if (!continent) return;
+    const nextName = continentRenameUi.input.value.trim().slice(0, 34);
+    if (!nextName) return;
+    continent.name = nextName;
+    continentRenameUi.form.hidden = true;
+    renderContinentsLayer();
+    updateRealmSelectionOverlays();
+    showStatusMessage(`Renamed continent to "${nextName}".`, "info", 2400);
   });
   continentDockZoomBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -6980,6 +7352,9 @@ export function createParchmentLayer({
 
   const setPenSubmenuOpen = (open: boolean): void => {
     const next = open && !isPenBusy();
+    if (next) {
+      syncPenModeUi();
+    }
     penSubmenuOpen = next;
     penSubmenu.hidden = !next;
     drawToolBtn.setAttribute("aria-expanded", String(next));
@@ -6994,7 +7369,6 @@ export function createParchmentLayer({
     const visibleModes = getVisiblePenModesForZoomTier(
       zoomTier,
       realmState.worldStage,
-      progression.sandboxMode,
     );
     const visibleSet = new Set<InkPenMode>(visibleModes);
 
@@ -7074,12 +7448,21 @@ export function createParchmentLayer({
       );
       return;
     }
+    if (nextMode === "town" && !isWildernessUnlocked(realmState.worldStage)) {
+      syncPenModeUi();
+      return;
+    }
+    if (nextMode === "continent" && !areContinentsUnlocked(realmState.worldStage)) {
+      syncPenModeUi();
+      return;
+    }
     const changed = activePenMode !== nextMode;
     activePenMode = nextMode;
     if (activeTool !== "draw") {
       activeTool = "draw";
     }
     selectItem(null);
+    townHoverPreview = undefined;
     dismissPendingTownFound();
     dismissPendingContinent();
     if (nextMode === "road") {
@@ -7145,6 +7528,14 @@ export function createParchmentLayer({
     }
 
     activeTool = nextTool;
+    // Always clear town-founding / continent-tracing ghost visuals when switching bottom tools!
+    townHoverPreview = undefined;
+    if (nextTool !== "draw") {
+      dismissPendingTownFound();
+      dismissPendingContinent();
+      renderTownsLayer();
+      renderContinentsLayer();
+    }
     syncToolUi();
     if (nextTool === "draw") {
       // Draw mode focuses purely on region/road creation without editing placed objects.
@@ -8657,6 +9048,7 @@ export function createParchmentLayer({
     zoom: number,
   ) => {
     const surfaceMode = getParchmentSurfaceMode(realmState.worldStage);
+    const fullSheetBounds = getWorldStageBoundary("wooden_table");
     const continentsPx =
       realmState.continents.length > 0
         ? realmState.continents.map((c) =>
@@ -8672,6 +9064,12 @@ export function createParchmentLayer({
         top: renderedBoundary.minY * stageH,
         right: renderedBoundary.maxX * stageW,
         bottom: renderedBoundary.maxY * stageH,
+      },
+      fullSheetBoundsPx: {
+        left: fullSheetBounds.minX * stageW,
+        top: fullSheetBounds.minY * stageH,
+        right: fullSheetBounds.maxX * stageW,
+        bottom: fullSheetBounds.maxY * stageH,
       },
       ...(continentsPx ? { continentsPx } : {}),
     };
@@ -8706,18 +9104,41 @@ export function createParchmentLayer({
     },
     stageW: number,
     stageH: number,
+    ownerTown?: Readonly<TownRecord>,
   ): { x: number; y: number } => {
     const safeW = Math.max(1, stageW);
     const safeH = Math.max(1, stageH);
     const box = computeItemBox(itemSpec, safeW, safeH);
+    const activeBounds = ownerTown
+      ? {
+          scale: activeScale,
+          ...getTownBounds(ownerTown),
+        }
+      : targetBoundary;
     return clampBoxCenterToLevelBoundary(
       itemSpec.centerX,
       itemSpec.centerY,
       box.width / safeW,
       box.height / safeH,
-      targetBoundary,
+      activeBounds,
       0.008,
     );
+  };
+
+  const getOwningTownForItem = (
+    item: Pick<ParchmentItemState, "role" | "centerX" | "centerY" | "scaleTier">,
+    originX = item.centerX,
+    originY = item.centerY,
+  ): TownRecord | undefined => {
+    const containing = findTownContainingPoint(originX, originY, realmState.towns);
+    if (containing) {
+      return containing;
+    }
+    // NPCs always belong to a town and cannot be dragged out into open wilderness/sea.
+    if (item.role === "npc") {
+      return getCapitalTown(realmState);
+    }
+    return undefined;
   };
 
   const applyCameraAndOverlays = (
@@ -8747,11 +9168,33 @@ export function createParchmentLayer({
       stage.dataset["zoomLod"] = nextLod;
     }
 
-    // 3-tier Cartographic Map LOD ("detail" -> "overview" -> "world") + live inverse-zoom scale for crisp map pins, labels & zoomed-out painting controls.
-    const invZoomClamped = clamp(1 / Math.max(0.07, zoom), 0.72, 12.5);
-    const uiInvZoom = clamp(1 / Math.max(0.08, zoom), 1, 10.5);
+    // 3-tier Cartographic Map LOD ("detail" -> "overview" -> "world") + exact inverse-zoom scale so UI docks/controls stay 1:1 readable even at full zoom-out.
+    const invZoomClamped = clamp(1 / Math.max(0.04, zoom), 0.72, 24);
+    const uiInvZoom = clamp(1 / Math.max(0.04, zoom), 1, 25);
     stage.style.setProperty("--map-inv-zoom", invZoomClamped.toFixed(4));
     stage.style.setProperty("--ui-inv-zoom", uiInvZoom.toFixed(4));
+
+    // Only fade warm parchment background bubbles behind Main Player UI icons when the dark oak wooden table
+    // around the master parchment sheet is actually visible in the viewport (never early on plain light parchment!).
+    const surfaceNow = getParchmentSurfaceMode(realmState.worldStage);
+    const masterBounds = getWorldStageBoundary("wooden_table");
+    const halfViewW = 0.5 / Math.max(0.04, zoom);
+    const halfViewH = 0.5 / Math.max(0.04, zoom);
+    const viewMinX = camera.centerX - halfViewW;
+    const viewMaxX = camera.centerX + halfViewW;
+    const viewMinY = camera.centerY - halfViewH;
+    const viewMaxY = camera.centerY + halfViewH;
+    const sheetPadNorm = 0.28;
+    const tableEdgeVisible =
+      (surfaceNow !== "normal" || realmState.worldStage === "continents") &&
+      (viewMinX < masterBounds.minX - sheetPadNorm ||
+        viewMaxX > masterBounds.maxX + sheetPadNorm ||
+        viewMinY < masterBounds.minY - sheetPadNorm ||
+        viewMaxY > masterBounds.maxY + sheetPadNorm);
+    const nextUiBubbles = tableEdgeVisible ? "true" : "false";
+    if (stage.dataset["uiBubbles"] !== nextUiBubbles) {
+      stage.dataset["uiBubbles"] = nextUiBubbles;
+    }
 
     const nextMapLod: MapZoomTier = getMapZoomTier(zoom, realmState.worldStage);
     const isOverview = nextMapLod !== "detail";
@@ -8769,6 +9212,24 @@ export function createParchmentLayer({
       // Dynamically update available Ink Pen categories for the active zoom tier!
       syncPenModeUi();
       syncPenBusyUi();
+      // Keep selection cleanly aligned to the active zoom tier.
+      if (nextMapLod !== "world" && selectedContinentId) {
+        selectContinent(null);
+      }
+      if (nextMapLod === "detail" && selectedTownId) {
+        selectTown(null);
+      }
+      if (selectedId) {
+        const curSel = items.get(selectedId);
+        if (curSel && curSel.scaleTier !== nextMapLod) {
+          selectedId = null;
+          itemRenameUi.form.hidden = true;
+          npcInspectorOpenItemId = null;
+          castleHubOpenItemId = null;
+          buildingInspectOpenItemId = null;
+          updateSelectionOverlay();
+        }
+      }
       // Refresh creation overlays & marquee when crossing a zoom scale tier.
       if (pendingRegion && !pendingRegion.generating) {
         positionRegionControls(pendingRegion.rect);
@@ -8858,10 +9319,31 @@ export function createParchmentLayer({
       }
     }
 
-    // Active ink pen lives in screen space (flies from bottom dock), so project its target rect.
+    // Active ink pen lives in screen space (flies from bottom dock), so continuously project its
+    // world-anchored target rect for structures, roads, AND item redraws as the player pans or zooms!
     if (activeGeneration) {
       const screenRect = worldRectToScreenRect(activeGeneration.rect, camera, safeW, safeH);
       activeInkPen.updateTargetRect(screenRect);
+    } else if (pendingRoad?.generating) {
+      const screenRect = getRoadBoundsRect(pendingRoad.points);
+      activeInkPen.updateTargetRect(screenRect);
+    } else if (activeRedrawItemId) {
+      const redrawItemRef = items.get(activeRedrawItemId);
+      if (redrawItemRef) {
+        const worldBox = computeItemBox(
+          {
+            role: redrawItemRef.role,
+            centerX: redrawItemRef.centerX,
+            centerY: redrawItemRef.centerY,
+            scale: redrawItemRef.scale,
+            aspectRatio: redrawItemRef.sanitized.aspectRatio,
+            regionBounds: redrawItemRef.regionBounds,
+          },
+          safeW,
+          safeH,
+        );
+        activeInkPen.updateTargetRect(worldRectToScreenRect(worldBox, camera, safeW, safeH));
+      }
     }
   };
 
@@ -9356,6 +9838,16 @@ export function createParchmentLayer({
     worldPlane.appendChild(element);
 
     const { width: stageW, height: stageH } = getStageSize();
+    const previewOwnerTown = getOwningTownForItem(
+      {
+        role: spec.role,
+        centerX: spec.centerX,
+        centerY: spec.centerY,
+        scaleTier: spec.scaleTier ?? "detail",
+      },
+      spec.centerX,
+      spec.centerY,
+    );
     const initialClamped = clampItemCenterToActiveBoundary(
       {
         role: spec.role,
@@ -9367,6 +9859,7 @@ export function createParchmentLayer({
       },
       stageW,
       stageH,
+      previewOwnerTown,
     );
     const state: PendingPreviewState = {
       ...spec,
@@ -9374,6 +9867,7 @@ export function createParchmentLayer({
       centerY: initialClamped.y,
       element,
       imgElement: img,
+      ...(previewOwnerTown ? { ownerTown: previewOwnerTown } : {}),
       rasterWidth: 0,
       rasterHeight: 0,
       rasterToken: 0,
@@ -9426,6 +9920,7 @@ export function createParchmentLayer({
         },
         stageW,
         stageH,
+        state.ownerTown,
       );
       state.centerX = clamped.x;
       state.centerY = clamped.y;
@@ -9861,13 +10356,13 @@ export function createParchmentLayer({
     const nextFoundingStage = getActiveFoundingStage();
     if (prevFoundingStage === "need_main_building" && nextFoundingStage === "need_ruler") {
       showStatusMessage(
-        `Quest 1 complete! "${placed.label}" now generates passive Ink, Coins & Food. Next: Create a Ruler (King / Queen).`,
+        `Quest 1 complete! "${placed.label}" now generates passive Ink, Coins & Food. Next: Name your Town using the Rename quill on your Main Castle.`,
         "info",
-        4800,
+        5000,
       );
     } else if (prevFoundingStage === "need_ruler" && nextFoundingStage === "founded") {
       showStatusMessage(
-        `Quest 2 complete! Ruler "${placed.label}" crowned (+${formatRewardShort(QUEST_RULER_REWARD)}) — all cartographer tools unlocked!`,
+        `Quest 3 complete! Ruler "${placed.label}" crowned (+${formatRewardShort(QUEST_RULER_REWARD)}) — all cartographer tools unlocked!`,
         "info",
         5200,
       );
@@ -10899,6 +11394,19 @@ export function createParchmentLayer({
       "top",
     );
 
+    itemRenameBtn.hidden = false;
+    itemRenameBtn.disabled = isBusy;
+    itemRenameBtn.dataset["active"] = itemRenameUi.form.hidden ? "false" : "true";
+    setInkTooltip(
+      itemRenameBtn,
+      isNpc
+        ? "Rename this NPC"
+        : selected.isMainBuilding
+          ? "Rename Main Building & Town"
+          : "Rename this structure",
+      "top",
+    );
+
     if (selected.busyAction) {
       busyBadge.hidden = false;
       busyBadge.textContent =
@@ -11076,6 +11584,24 @@ export function createParchmentLayer({
     if (item.element.dataset["scaleTier"] !== item.scaleTier) {
       item.element.dataset["scaleTier"] = item.scaleTier;
     }
+    const nextMainBld = item.isMainBuilding ? "true" : "false";
+    if (item.element.dataset["mainBuilding"] !== nextMainBld) {
+      item.element.dataset["mainBuilding"] = nextMainBld;
+    }
+    const normW = box.width / Math.max(1, stageW);
+    const normH = box.height / Math.max(1, stageH);
+    const isMajorLandmark =
+      item.isMainBuilding ||
+      item.sizeCategory === "grand" ||
+      item.sizeCategory === "large" ||
+      (item.recommendedScale ?? 1) >= 1.2 ||
+      item.scale >= 1.2 ||
+      (item.scaleTier === "detail" && Math.max(normW, normH) >= 0.13) ||
+      (item.scaleTier === "overview" && Math.max(normW, normH) >= 0.28);
+    const nextLandmarkSize = isMajorLandmark ? "major" : "normal";
+    if (item.element.dataset["landmarkSize"] !== nextLandmarkSize) {
+      item.element.dataset["landmarkSize"] = nextLandmarkSize;
+    }
     const nextBusy = item.busyAction ? "true" : "false";
     if (item.element.dataset["busy"] !== nextBusy) {
       item.element.dataset["busy"] = nextBusy;
@@ -11167,6 +11693,7 @@ export function createParchmentLayer({
     }
     // Never dismiss an active generation or pending creation area when selecting/inspecting items.
     if (next !== selectedId) {
+      itemRenameUi.form.hidden = true;
       const nextItem = next ? items.get(next) : undefined;
       // Auto-open the stationary behavior sheet for NPCs; keep building/castle inspection minimal
       // so clicking the Main Castle or any building reveals circular ink buttons first.
@@ -11219,6 +11746,7 @@ export function createParchmentLayer({
     }
     const { width: stageW, height: stageH } = getStageSize();
     item.scale = clamp(nextScale, MIN_SCALE, MAX_SCALE);
+    const ownerTown = getOwningTownForItem(item);
     const clamped = clampItemCenterToActiveBoundary(
       {
         role: item.role,
@@ -11230,6 +11758,7 @@ export function createParchmentLayer({
       },
       stageW,
       stageH,
+      ownerTown,
     );
     item.centerX = clamped.x;
     item.centerY = clamped.y;
@@ -11347,7 +11876,10 @@ export function createParchmentLayer({
     questZoomDone = false;
     questZoomRewardClaimed = false;
     questCastleRewardClaimed = false;
+    questTownNameDone = false;
+    questTownNameRewardClaimed = false;
     quest2RewardClaimed = false;
+    activeRedrawItemId = undefined;
     questInspectDone = false;
     questPenModesDone = false;
     questCraftDone = false;
@@ -11370,6 +11902,8 @@ export function createParchmentLayer({
     stage.dataset["surfaceMode"] = "normal";
     stage.dataset["worldMaxed"] = "false";
     stage.dataset["townOverview"] = "false";
+    stage.dataset["uiBubbles"] = "false";
+    stage.dataset["hasContinents"] = "false";
     syncBoundaryToTarget(getWorldStageBoundary("town_0"), false, false);
     camera = createInitialCameraState("town");
     targetCamera = { ...camera };
@@ -11879,6 +12413,7 @@ export function createParchmentLayer({
     emitProgressionChange();
 
     item.busyAction = "redraw";
+    activeRedrawItemId = id;
     const { width: stageW, height: stageH } = getStageSize();
     const npcWorldBox = computeItemBox(
       {
@@ -11948,6 +12483,9 @@ export function createParchmentLayer({
       const msg = error instanceof Error ? error.message : "Failed to redraw SVG.";
       showStatusMessage(msg, "warning", 5200);
     } finally {
+      if (activeRedrawItemId === id) {
+        activeRedrawItemId = undefined;
+      }
       const current = items.get(id);
       if (current) {
         current.busyAction = undefined;
@@ -11967,6 +12505,7 @@ export function createParchmentLayer({
         startClientY: number;
         originCenterX: number;
         originCenterY: number;
+        ownerTown?: TownRecord;
       }
     | undefined;
 
@@ -12227,8 +12766,45 @@ export function createParchmentLayer({
     openRegionPrompt(rect, "npc");
   };
 
+  questTownNameActionBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const castle = getMainBuildingItem();
+    if (!castle) {
+      return;
+    }
+    if (activeTool !== "select") {
+      setTool("select");
+    }
+    selectItem(castle.id);
+    const ownerTown =
+      findTownContainingPoint(castle.centerX, castle.centerY, realmState.towns) ??
+      getCapitalTown(realmState);
+    itemRenameUi.form.hidden = false;
+    itemRenameUi.input.value = castle.label;
+    if (itemRenameUi.secondaryRow && itemRenameUi.secondaryInput) {
+      itemRenameUi.primaryLabel.textContent = "Keep";
+      itemRenameUi.primaryLabel.hidden = false;
+      itemRenameUi.secondaryRow.hidden = false;
+      itemRenameUi.secondaryInput.value = ownerTown.name;
+      itemRenameUi.secondaryInput.focus();
+      itemRenameUi.secondaryInput.select();
+    } else {
+      itemRenameUi.input.focus();
+      itemRenameUi.input.select();
+    }
+    updateSelectionOverlay();
+  });
+
   quest2ActionBtn.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (!questTownNameDone && !progression.sandboxMode && getMainBuildingItem() !== undefined) {
+      showStatusMessage(
+        "Quest 2: Name your Town first (click Name Town or the Rename quill on your Main Castle).",
+        "info",
+        3800,
+      );
+      return;
+    }
     openNpcCreationRegion();
   });
 
@@ -12487,9 +13063,29 @@ export function createParchmentLayer({
           restoreDraftAfterGenerationError(gen, "Off-theme", warnMsg);
           return;
         }
-        const finalEval = targetItem.isMainBuilding
+        const isRedrawOutsideTown =
+          !targetItem.isMainBuilding &&
+          realmState.towns.length > 0 &&
+          findTownContainingPoint(
+            targetItem.centerX,
+            targetItem.centerY,
+            realmState.towns,
+          ) === undefined;
+        const baseFinalEval = targetItem.isMainBuilding
           ? enforceMainBuildingSpec(evaluation, evaluation.inferredSubject || targetItem.subject)
           : evaluation;
+        let finalEval: StructureEconomySpec = baseFinalEval;
+        if (isRedrawOutsideTown) {
+          const { conversion: _droppedConversion, ...restEval } = baseFinalEval;
+          finalEval = {
+            ...restEval,
+            housingSlots: 0,
+            visitYield: { ink: 0, coins: 0, supplies: 0 },
+            workRoles: [],
+            supportsRest: false,
+            concealsInside: false,
+          };
+        }
         // Double-clamp deltaCost >= 0 on the client as well so erasures never grant free refunds.
         const deltaCost = clampNonNegativeBundle(evaluated.deltaCost);
         const resolvedSubject =
@@ -12969,12 +13565,28 @@ export function createParchmentLayer({
         }
       }
 
-      const evaluation = isFoundingMainBuilding
+      const baseEvaluation = isFoundingMainBuilding
         ? enforceMainBuildingSpec(
             rawEvaluation,
             rawText || rawEvaluation.inferredSubject || "Royal Keep",
           )
         : rawEvaluation;
+      // Structures/features generated outside towns never grant NPC resources, housing, rest, or conversions.
+      let evaluation: StructureEconomySpec = baseEvaluation;
+      if (!isFoundingMainBuilding && placementZone !== "town") {
+        const { conversion: _droppedConversion, ...restEval } = baseEvaluation;
+        evaluation = {
+          ...restEval,
+          housingSlots: 0,
+          visitYield: { ink: 0, coins: 0, supplies: 0 },
+          workRoles: [],
+          supportsRest: false,
+          concealsInside: false,
+          summary: `${baseEvaluation.sizeCategory} ${
+            rawText || baseEvaluation.inferredSubject?.trim() || fallbackSubject
+          } (${placementZone === "sea" ? "open-sea feature" : "wilderness landmark"})`,
+        };
+      }
 
       const resolvedSubject =
         rawText || evaluation.inferredSubject?.trim() || fallbackSubject;
@@ -13216,6 +13828,23 @@ export function createParchmentLayer({
         return;
       }
 
+      // Only allow editing/selecting items belonging to the active zoom tier!
+      // Larger structures from smaller zooms remain non-editable look-only visuals.
+      const currentLod = getMapZoomTier(camera.zoom, realmState.worldStage);
+      if (item.scaleTier !== currentLod) {
+        if (currentLod === "overview") {
+          const ownerTown = findTownContainingPoint(
+            item.centerX,
+            item.centerY,
+            realmState.towns,
+          );
+          if (ownerTown) {
+            selectTown(ownerTown.id);
+          }
+        }
+        return;
+      }
+
       // Zoom-out town overview LOD: clicking inside a town selects the whole town instead of an individual building.
       if (isTownOverviewLod(camera.zoom, realmState.worldStage)) {
         const ownerTown = findTownContainingPoint(
@@ -13231,6 +13860,7 @@ export function createParchmentLayer({
 
       selectItem(itemId);
 
+      const ownerTown = getOwningTownForItem(item, item.centerX, item.centerY);
       dragState = {
         itemId,
         pointerId: event.pointerId,
@@ -13238,6 +13868,7 @@ export function createParchmentLayer({
         startClientY: event.clientY,
         originCenterX: item.centerX,
         originCenterY: item.centerY,
+        ...(ownerTown ? { ownerTown } : {}),
       };
       element.dataset["dragging"] = "true";
       element.setPointerCapture(event.pointerId);
@@ -13267,6 +13898,7 @@ export function createParchmentLayer({
         },
         stageW,
         stageH,
+        dragState.ownerTown,
       );
       item.centerX = clamped.x;
       item.centerY = clamped.y;
@@ -13413,6 +14045,7 @@ export function createParchmentLayer({
           },
           stageW,
           stageH,
+          pendingPreview.ownerTown,
         );
         pendingPreview.centerX = clamped.x;
         pendingPreview.centerY = clamped.y;
@@ -13436,6 +14069,7 @@ export function createParchmentLayer({
         },
         stageW,
         stageH,
+        getOwningTownForItem(item),
       );
       item.centerX = clamped.x;
       item.centerY = clamped.y;
@@ -13494,6 +14128,101 @@ export function createParchmentLayer({
       const label = target?.label ?? "object";
       removeItem(selectedId);
       showStatusMessage(`Erased "${label}".`, "info", 2200);
+    }
+  });
+
+  itemRenameBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    const target = items.get(selectedId);
+    if (!target) {
+      return;
+    }
+    const opening = itemRenameUi.form.hidden;
+    itemRenameUi.form.hidden = !opening;
+    if (opening) {
+      itemRenameUi.input.value = target.label;
+      const ownerTown = target.isMainBuilding
+        ? (findTownContainingPoint(target.centerX, target.centerY, realmState.towns) ??
+            getCapitalTown(realmState))
+        : undefined;
+      if (target.isMainBuilding && ownerTown && itemRenameUi.secondaryRow && itemRenameUi.secondaryInput) {
+        itemRenameUi.primaryLabel.textContent = "Keep";
+        itemRenameUi.primaryLabel.hidden = false;
+        itemRenameUi.secondaryRow.hidden = false;
+        itemRenameUi.secondaryInput.value = ownerTown.name;
+      } else {
+        itemRenameUi.primaryLabel.hidden = true;
+        if (itemRenameUi.secondaryRow) {
+          itemRenameUi.secondaryRow.hidden = true;
+        }
+      }
+      itemRenameUi.input.focus();
+      itemRenameUi.input.select();
+    }
+    updateSelectionOverlay();
+  });
+
+  itemRenameUi.cancelBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    itemRenameUi.form.hidden = true;
+    updateSelectionOverlay();
+  });
+
+  itemRenameUi.form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    const target = items.get(selectedId);
+    if (!target) {
+      return;
+    }
+    const nextLabel = itemRenameUi.input.value.trim().slice(0, 34);
+    const ownerTown = target.isMainBuilding
+      ? (findTownContainingPoint(target.centerX, target.centerY, realmState.towns) ??
+          getCapitalTown(realmState))
+      : undefined;
+    const nextTownName =
+      target.isMainBuilding && ownerTown && itemRenameUi.secondaryInput
+        ? itemRenameUi.secondaryInput.value.trim().slice(0, 32)
+        : "";
+    if (!nextLabel && !nextTownName) {
+      return;
+    }
+
+    const messages: string[] = [];
+    if (nextLabel && nextLabel !== target.label) {
+      target.label = nextLabel;
+      target.imgElement.alt = nextLabel;
+      if (target.role === "structure" || target.role === "map") {
+        invalidateLandmarksCache();
+      } else if (target.role === "npc") {
+        lastLadderRenderKey = "";
+      }
+      messages.push(`Renamed to "${nextLabel}"`);
+    }
+    if (ownerTown && nextTownName) {
+      if (nextTownName !== ownerTown.name) {
+        ownerTown.name = nextTownName;
+        renderTownsLayer();
+        updateRealmSelectionOverlays();
+        messages.push(`Town renamed to "${nextTownName}"`);
+      }
+      if (ownerTown.isCapital && !questTownNameDone) {
+        questTownNameDone = true;
+        syncFoundingBanner();
+        messages.push("Next: Crown your Ruler!");
+      }
+    }
+    itemRenameUi.form.hidden = true;
+    updateSelectionOverlay();
+    emitChange();
+    if (messages.length > 0) {
+      showStatusMessage(`${messages.join(" · ")}.`, "info", 2800);
     }
   });
 
@@ -13640,6 +14369,14 @@ export function createParchmentLayer({
       return;
     }
     if (getActiveFoundingStage() === "need_ruler") {
+      if (!questTownNameDone && !progression.sandboxMode) {
+        showStatusMessage(
+          "Quest 2: Name your Town first using the Rename quill on your Main Castle before crowning a Ruler.",
+          "info",
+          3800,
+        );
+        return;
+      }
       openNpcCreationRegion();
       return;
     }
@@ -13802,11 +14539,32 @@ export function createParchmentLayer({
     const startWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
 
     if (activeTool !== "draw" || isCameraTutorialActive()) {
-      // At zoom-out overview/world LOD, clicking inside any town (or its world-map emblem/label) selects the whole town.
+      const clickZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+      // At World-Map ("world") zoom where continents are clickable:
+      // Clicking ANYWHERE inside a charted continent (even over a town inside it!) opens the Continent UI!
       if (
         activeTool === "select" &&
         !isCameraTutorialActive() &&
-        isTownOverviewLod(camera.zoom, realmState.worldStage)
+        clickZoomTier === "world" &&
+        realmState.continents.length > 0
+      ) {
+        const hitContinent = findContinentAtPoint(
+          startWorld.x,
+          startWorld.y,
+          realmState.continents,
+        );
+        if (hitContinent) {
+          selectContinent(hitContinent.id);
+          return;
+        }
+      }
+      // At Regional ("overview") zoom (or World zoom before any continent covers a town),
+      // clicking inside a town selects the whole town.
+      // At Town ("detail") zoom, clicking empty space inside or outside a town acts purely as empty space.
+      if (
+        activeTool === "select" &&
+        !isCameraTutorialActive() &&
+        (clickZoomTier === "overview" || clickZoomTier === "world")
       ) {
         const directTownId =
           tgt instanceof SVGElement
@@ -13819,18 +14577,6 @@ export function createParchmentLayer({
           findTownContainingPoint(startWorld.x, startWorld.y, realmState.towns);
         if (hitTown) {
           selectTown(hitTown.id);
-          return;
-        }
-      }
-      // Clicking a charted continent outside towns selects & activates it as the main continent.
-      if (activeTool === "select" && !isCameraTutorialActive() && realmState.continents.length > 0) {
-        const hitContinent = findContinentAtPoint(
-          startWorld.x,
-          startWorld.y,
-          realmState.continents,
-        );
-        if (hitContinent) {
-          selectContinent(hitContinent.id);
           return;
         }
       }
@@ -13922,7 +14668,7 @@ export function createParchmentLayer({
         points: [clampedStart],
         nearClose: false,
       };
-      renderContinentsLayer();
+      renderContinentTraceOnly();
       artLayer.setPointerCapture(event.pointerId);
       return;
     }
@@ -14014,7 +14760,7 @@ export function createParchmentLayer({
       return;
     }
 
-    // Live closed-loop continent coastline tracing (reuses smooth road path tracing ergonomics).
+    // Live closed-loop continent coastline tracing (rAF-throttled trace-only SVG update for 60fps smoothness).
     if (continentTraceState && continentTraceState.pointerId === event.pointerId) {
       const trace = continentTraceState;
       const stageRect = stage.getBoundingClientRect();
@@ -14024,18 +14770,18 @@ export function createParchmentLayer({
       const clamped = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.02);
       const last = trace.points[trace.points.length - 1]!;
       const minStep =
-        10 / Math.max(Math.min(stageRect.width, stageRect.height) * camera.zoom, 1);
+        14 / Math.max(Math.min(stageRect.width, stageRect.height) * camera.zoom, 1);
       if (Math.hypot(clamped.x - last.x, clamped.y - last.y) >= minStep) {
         trace.points.push(clamped);
+        const first = trace.points[0]!;
+        const totalLen = computePolylineLength(trace.points, false);
+        const closeTol = Math.min(0.45, Math.max(0.11, totalLen * 0.14));
+        trace.nearClose =
+          trace.points.length >= 8 &&
+          totalLen >= 0.45 &&
+          Math.hypot(clamped.x - first.x, clamped.y - first.y) <= closeTol;
+        scheduleContinentTraceRender();
       }
-      const first = trace.points[0]!;
-      const totalLen = computePolylineLength(trace.points, false);
-      const closeTol = Math.min(0.45, Math.max(0.11, totalLen * 0.14));
-      trace.nearClose =
-        trace.points.length >= 8 &&
-        totalLen >= 0.45 &&
-        Math.hypot(clamped.x - first.x, clamped.y - first.y) <= closeTol;
-      renderContinentsLayer();
       return;
     }
 
@@ -14185,9 +14931,11 @@ export function createParchmentLayer({
       const validation = validateClosedContinentLoop(
         finishedContinent.points,
         targetBoundary,
+        realmState.continents,
+        realmState.towns,
       );
       if (!validation.valid) {
-        renderContinentsLayer();
+        renderContinentTraceOnly();
         showStatusMessage(
           validation.reason ||
             "Continents must form a closed shape from start to end — bring your ink pen back to the starting ring.",
@@ -14461,16 +15209,39 @@ export function createParchmentLayer({
   stage.addEventListener("contextmenu", onStageContextMenu);
   stage.addEventListener("wheel", onStageWheelZoom, { passive: false });
 
+  const onArtLayerPointerLeave = (): void => {
+    if (townHoverPreview && !pendingTownFound) {
+      townHoverPreview = undefined;
+      renderTownsLayer();
+    }
+  };
   artLayer.addEventListener("pointerdown", onArtLayerPointerDown);
   artLayer.addEventListener("pointermove", onArtLayerPointerMove);
   artLayer.addEventListener("pointerup", endRegionDrag);
   artLayer.addEventListener("pointercancel", endRegionDrag);
+  artLayer.addEventListener("pointerleave", onArtLayerPointerLeave);
 
   // Keyboard shortcuts for tools, preview confirm/cancel, selection & dismiss (strictly preserving F fullscreen & inputs).
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       const devPanel = document.getElementById("dev-api-panel");
       if (devPanel && devPanel.hidden !== true) {
+        return;
+      }
+      if (!itemRenameUi.form.hidden) {
+        event.preventDefault();
+        itemRenameUi.form.hidden = true;
+        updateSelectionOverlay();
+        return;
+      }
+      if (!townRenameUi.form.hidden) {
+        event.preventDefault();
+        townRenameUi.form.hidden = true;
+        return;
+      }
+      if (!continentRenameUi.form.hidden) {
+        event.preventDefault();
+        continentRenameUi.form.hidden = true;
         return;
       }
       if (penSubmenuOpen) {
@@ -14666,6 +15437,7 @@ export function createParchmentLayer({
 
     const nudgeStep = event.shiftKey ? 0.03 : 0.01;
     const { width: nudgeW, height: nudgeH } = getStageSize();
+    const nudgeOwnerTown = getOwningTownForItem(item);
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       const clamped = clampItemCenterToActiveBoundary(
@@ -14679,6 +15451,7 @@ export function createParchmentLayer({
         },
         nudgeW,
         nudgeH,
+        nudgeOwnerTown,
       );
       item.centerX = clamped.x;
       layout();
@@ -14696,6 +15469,7 @@ export function createParchmentLayer({
         },
         nudgeW,
         nudgeH,
+        nudgeOwnerTown,
       );
       item.centerX = clamped.x;
       layout();
@@ -14713,6 +15487,7 @@ export function createParchmentLayer({
         },
         nudgeW,
         nudgeH,
+        nudgeOwnerTown,
       );
       item.centerY = clamped.y;
       layout();
@@ -14730,6 +15505,7 @@ export function createParchmentLayer({
         },
         nudgeW,
         nudgeH,
+        nudgeOwnerTown,
       );
       item.centerY = clamped.y;
       layout();
@@ -14793,6 +15569,16 @@ export function createParchmentLayer({
     }
 
     const resolvedScale = clamp(input.scale ?? 1, MIN_SCALE, MAX_SCALE);
+    const placedOwnerTown = getOwningTownForItem(
+      {
+        role: input.role,
+        centerX,
+        centerY,
+        scaleTier,
+      },
+      centerX,
+      centerY,
+    );
     const clampedPlacedCenter = clampItemCenterToActiveBoundary(
       {
         role: input.role,
@@ -14804,12 +15590,22 @@ export function createParchmentLayer({
       },
       stageW,
       stageH,
+      placedOwnerTown,
     );
     centerX = clampedPlacedCenter.x;
     centerY = clampedPlacedCenter.y;
 
+    const isMainBuilding =
+      input.role === "structure" && Boolean(input.isMainBuilding);
+    const isPlacedOutsideTown =
+      input.role === "structure" &&
+      !isMainBuilding &&
+      realmState.towns.length > 0 &&
+      findTownContainingPoint(centerX, centerY, realmState.towns) === undefined;
+
     const fallbackEcon =
       input.role === "structure" &&
+      !isPlacedOutsideTown &&
       (input.housingSlots === undefined || input.visitYield === undefined)
         ? computeFallbackStructureEconomy({
             subject,
@@ -14821,25 +15617,27 @@ export function createParchmentLayer({
         : undefined;
 
     const housingSlots =
-      input.role === "structure"
+      input.role === "structure" && !isPlacedOutsideTown
         ? (input.housingSlots ?? fallbackEcon?.housingSlots ?? 0)
         : 0;
     const housingCost =
       input.role === "npc" ? (input.housingCost ?? 1) : 0;
     const visitYield =
       input.role === "structure"
-        ? (input.visitYield ?? fallbackEcon?.visitYield)
+        ? isPlacedOutsideTown
+          ? { ink: 0, coins: 0, supplies: 0 }
+          : (input.visitYield ?? fallbackEcon?.visitYield)
         : undefined;
     const conversion =
-      input.role === "structure"
+      input.role === "structure" && !isPlacedOutsideTown
         ? (input.conversion ?? fallbackEcon?.conversion)
         : undefined;
     const workRoles =
-      input.role === "structure"
+      input.role === "structure" && !isPlacedOutsideTown
         ? (input.workRoles ?? fallbackEcon?.workRoles ?? [])
         : [];
     const supportsRest =
-      input.role === "structure"
+      input.role === "structure" && !isPlacedOutsideTown
         ? (input.supportsRest ?? fallbackEcon?.supportsRest ?? housingSlots > 0)
         : false;
     const itemCost: ResourceBundle = input.cost
@@ -14859,7 +15657,7 @@ export function createParchmentLayer({
           ? inferRecommendedScale(subject, "structure", scaleLevel)
           : undefined);
     const concealsInside =
-      input.role === "structure"
+      input.role === "structure" && !isPlacedOutsideTown
         ? (input.concealsInside ??
           fallbackEcon?.concealsInside ??
           doesStructureConcealInside(subject, "structure"))
@@ -14872,8 +15670,6 @@ export function createParchmentLayer({
           fallbackEcon?.anchors ??
           defaultStructureAnchors(subject, concealsInside, creationCategory))
         : undefined;
-    const isMainBuilding =
-      input.role === "structure" && Boolean(input.isMainBuilding);
     const isRuler = input.role === "npc" && Boolean(input.isRuler);
     const nonWorkingRole =
       input.role === "npc" &&
@@ -15051,6 +15847,10 @@ export function createParchmentLayer({
       window.cancelAnimationFrame(panSyncRafId);
       panSyncRafId = undefined;
     }
+    if (continentTraceRafId !== undefined) {
+      window.cancelAnimationFrame(continentTraceRafId);
+      continentTraceRafId = undefined;
+    }
     if (castlePassiveTimerId !== undefined) {
       window.clearInterval(castlePassiveTimerId);
       castlePassiveTimerId = undefined;
@@ -15076,6 +15876,7 @@ export function createParchmentLayer({
     progressionListeners.clear();
     artLayer.removeEventListener("pointerdown", onArtLayerPointerDown);
     artLayer.removeEventListener("pointermove", onArtLayerPointerMove);
+    artLayer.removeEventListener("pointerleave", onArtLayerPointerLeave);
     artLayer.removeEventListener("pointerup", endRegionDrag);
     artLayer.removeEventListener("pointercancel", endRegionDrag);
     stage.removeEventListener("pointerdown", onStagePointerDownCamera);
