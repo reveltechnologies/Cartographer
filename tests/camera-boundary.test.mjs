@@ -22,27 +22,30 @@ import {
   zoomCameraAtScreenPoint,
 } from "../src/mapCamera.ts";
 
-test("buildLevelBoundaryCornerStrokes draws custom hand-inked - - - quadratic strokes at all four corners", () => {
+test("buildLevelBoundaryCornerStrokes draws custom hand-inked - - - quadratic strokes across all four sides at full opacity", () => {
   const town = getLevelBoundary("town");
   const spec = buildLevelBoundaryCornerStrokes(town, 1280, 800, { zoom: 1, seed: 4099 });
 
   assert.equal(spec.color, "#24160b");
   assert.ok(spec.width > 0 && spec.height > 0);
 
-  // Every corner must have 3 horizontal dashes, 3 vertical dashes, and 1 accent tick.
-  for (const corner of ["nw", "ne", "sw", "se"]) {
-    const hDashes = spec.strokes.filter((s) => s.corner === corner && s.axis === "h");
-    const vDashes = spec.strokes.filter((s) => s.corner === corner && s.axis === "v");
-    const accents = spec.strokes.filter((s) => s.corner === corner && s.axis === "accent");
-    assert.equal(hDashes.length, 3, `Expected 3 horizontal - - - dashes at ${corner}`);
-    assert.equal(vDashes.length, 3, `Expected 3 vertical - - - dashes at ${corner}`);
-    assert.equal(accents.length, 1, `Expected 1 corner registration tick at ${corner}`);
-    for (const s of [...hDashes, ...vDashes, ...accents]) {
+  // All four sides must have continuous hand-inked dashes at full opacity (no side fade-out).
+  for (const edge of ["top", "right", "bottom", "left"]) {
+    const edgeStrokes = spec.strokes.filter((s) => s.edge === edge);
+    assert.ok(edgeStrokes.length >= 10, `Expected full-side hand-inked dashes along ${edge}`);
+    for (const s of edgeStrokes) {
+      assert.equal(s.opacity, 1, `Expected full visibility (opacity 1) on ${edge}`);
       assert.ok(s.d.startsWith("M "), "Stroke must be custom SVG path");
       assert.ok(s.d.includes(" Q "), "Stroke must use organic hand-inked quadratic curve");
-      assert.ok(s.strokeWidth >= 1.1);
-      assert.ok(s.opacity > 0.4 && s.opacity <= 1);
+      assert.ok(s.strokeWidth >= 1.5);
     }
+  }
+
+  // Every corner also has its full-visibility registration tick.
+  for (const corner of ["nw", "ne", "sw", "se"]) {
+    const accents = spec.strokes.filter((s) => s.corner === corner && s.axis === "accent");
+    assert.equal(accents.length, 1, `Expected 1 corner registration tick at ${corner}`);
+    assert.equal(accents[0].opacity, 1);
   }
 
   // Smooth boundary interpolation from Town -> City expands monotonically

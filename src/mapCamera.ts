@@ -36,6 +36,7 @@ export interface HandInkedCornerStroke {
   strokeWidth: number;
   opacity: number;
   corner: "nw" | "ne" | "sw" | "se";
+  edge: "top" | "right" | "bottom" | "left" | "corner";
   axis: "h" | "v" | "accent";
   dashIndex: number;
 }
@@ -50,6 +51,20 @@ export interface LevelBoundaryStrokesSpec {
   color: string;
   strokes: HandInkedCornerStroke[];
 }
+
+/**
+ * Generous world-space footprint of the weathered parchment sheet (centered at 0.5, 0.5).
+ * Covers all map scales from Town through Continent plus future expansion headroom so the
+ * paper sheet moves and zooms in lockstep with placed ink objects without ever showing edges.
+ */
+export const PARCHMENT_SHEET_WORLD_BOUNDS = {
+  minX: -1.65,
+  maxX: 2.65,
+  minY: -1.55,
+  maxY: 2.55,
+  width: 4.3,
+  height: 4.1,
+} as const;
 
 /**
  * Small outer parchment margin (in normalized stage units) allowed outside the
@@ -217,6 +232,34 @@ export function computeWorldPlaneTransform(
   };
 }
 
+/**
+ * Computes the exact CSS transform (`translate3d(tx, ty, 0) scale(zoom)`) and
+ * base CSS pixel size for `#parchment-canvas` so the weathered parchment sheet
+ * moves and scales in 1:1 lockstep with `#parchment-world-plane`.
+ */
+export function computeParchmentSheetTransform(
+  camera: Readonly<MapCameraState>,
+  stageWidth: number,
+  stageHeight: number,
+): {
+  tx: number;
+  ty: number;
+  zoom: number;
+  widthPx: number;
+  heightPx: number;
+} {
+  const safeW = Math.max(1, stageWidth);
+  const safeH = Math.max(1, stageHeight);
+  const world = computeWorldPlaneTransform(camera, safeW, safeH);
+  return {
+    tx: world.tx + PARCHMENT_SHEET_WORLD_BOUNDS.minX * safeW * world.zoom,
+    ty: world.ty + PARCHMENT_SHEET_WORLD_BOUNDS.minY * safeH * world.zoom,
+    zoom: world.zoom,
+    widthPx: Math.max(1, Math.round(PARCHMENT_SHEET_WORLD_BOUNDS.width * safeW)),
+    heightPx: Math.max(1, Math.round(PARCHMENT_SHEET_WORLD_BOUNDS.height * safeH)),
+  };
+}
+
 export function worldNormToScreen(
   worldNormX: number,
   worldNormY: number,
@@ -352,7 +395,72 @@ export function clampPointToLevelBoundary(
   };
 }
 
-// --- Custom Hand-Inked Four-Corner `- - -` Boundary Indicator ---
+export function isPointInsideLevelBoundary(
+  x: number,
+  y: number,
+  boundary: Readonly<LevelBoundary>,
+  inset = 0,
+): boolean {
+  const safeInsetX = Math.min(inset, boundary.width * 0.25);
+  const safeInsetY = Math.min(inset, boundary.height * 0.25);
+  return (
+    x >= boundary.minX + safeInsetX &&
+    x <= boundary.maxX - safeInsetX &&
+    y >= boundary.minY + safeInsetY &&
+    y <= boundary.maxY - safeInsetY
+  );
+}
+
+/**
+ * Clamps a placed item's center coordinate so its FULL bounding box
+ * (`widthRatio` x `heightRatio` in normalized world units) stays strictly
+ * inside the active level boundary.
+ */
+export function clampBoxCenterToLevelBoundary(
+  centerX: number,
+  centerY: number,
+  widthRatio: number,
+  heightRatio: number,
+  boundary: Readonly<LevelBoundary>,
+  inset = 0.008,
+): { x: number; y: number } {
+  const safeW = Math.max(0, Number.isFinite(widthRatio) ? widthRatio : 0);
+  const safeH = Math.max(0, Number.isFinite(heightRatio) ? heightRatio : 0);
+  const padX = Math.min(safeW * 0.5 + inset, boundary.width * 0.49);
+  const padY = Math.min(safeH * 0.5 + inset, boundary.height * 0.49);
+  const minX = boundary.minX + padX;
+  const maxX = boundary.maxX - padX;
+  const minY = boundary.minY + padY;
+  const maxY = boundary.maxY - padY;
+  const midX = (boundary.minX + boundary.maxX) * 0.5;
+  const midY = (boundary.minY + boundary.maxY) * 0.5;
+  return {
+    x: minX <= maxX ? Math.min(maxX, Math.max(minX, centerX)) : midX,
+    y: minY <= maxY ? Math.min(maxY, Math.max(minY, centerY)) : midY,
+  };
+}
+
+/**
+ * Clamps a screen-pixel point into the screen-projected active level boundary
+ * so interactive region drags and path traces cannot extend out of bounds.
+ */
+export function clampScreenPointToLevelBoundary(
+  screenX: number,
+  screenY: number,
+  camera: Readonly<MapCameraState>,
+  stageWidth: number,
+  stageHeight: number,
+  boundary: Readonly<LevelBoundary>,
+  inset = 0.006,
+): { x: number; y: number } {
+  const safeW = Math.max(1, stageWidth);
+  const safeH = Math.max(1, stageHeight);
+  const world = screenToWorldNorm(screenX, screenY, camera, safeW, safeH);
+  const clamped = clampPointToLevelBoundary(world.x, world.y, boundary, inset);
+  return worldNormToScreen(clamped.x, clamped.y, camera, safeW, safeH);
+}
+
+// --- Custom Hand-Inked Full Four-Sided `- - -` Boundary Indicator ---
 
 function createSeededRng(seed: number): () => number {
   let state = (seed >>> 0) || 1;
@@ -367,10 +475,10 @@ function fmt(n: number): string {
 }
 
 /**
- * Builds custom hand-inked `- - -` dash/tick SVG strokes at all four corners of
- * the active level boundary. Every dash is an individual organic quadratic Bézier
- * dip-pen path with slight nib curvature, varied dash lengths, tapered stroke
- * weight, and warm dark-sepia ink color — never CSS borders or `stroke-dasharray`.
+ * Builds custom hand-inked `- - -` dash/tick SVG strokes continuously across
+ * ALL FOUR SIDES (top, right, bottom, left) and all four corners of the active
+ * level boundary at full visibility/opacity at all times — zero side fade-out,
+ * zero corner-only fading, zero CSS borders or `stroke-dasharray`.
  */
 export function buildLevelBoundaryCornerStrokes(
   boundary: Readonly<LevelBoundary>,
@@ -390,16 +498,135 @@ export function buildLevelBoundaryCornerStrokes(
   const width = Math.max(16, right - left);
   const height = Math.max(16, bottom - top);
 
-  // Keep corner dashes legible and proportionate across scales & zoom levels.
-  const scaleComp = 1 / Math.sqrt(Math.max(0.35, zoom));
-  const minSpan = Math.min(width, height);
-  const baseDashLen = Math.min(
-    minSpan * 0.055,
-    Math.max(14, Math.min(26, minSpan * 0.026)) * scaleComp,
-  );
-  const baseGap = baseDashLen * 0.56;
-  const baseWeight = Math.max(1.5, Math.min(3.4, 2.25 * scaleComp));
+  // Scale-compensated hand-inked dash dimensions so the full perimeter stays bold and readable at any zoom.
+  const scaleComp = 1 / Math.sqrt(Math.max(0.32, zoom));
+  const baseDashLen = Math.max(16, Math.min(34, 21 * scaleComp));
+  const baseGap = Math.max(9, Math.min(20, 11.5 * scaleComp));
+  const baseWeight = Math.max(1.8, Math.min(3.8, 2.55 * scaleComp));
 
+  interface EdgeDef {
+    edge: "top" | "right" | "bottom" | "left";
+    axis: "h" | "v";
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    nx: number;
+    ny: number;
+    startCorner: "nw" | "ne" | "sw" | "se";
+    endCorner: "nw" | "ne" | "sw" | "se";
+  }
+
+  const edges: ReadonlyArray<EdgeDef> = [
+    {
+      edge: "top",
+      axis: "h",
+      x0: left,
+      y0: top,
+      x1: right,
+      y1: top,
+      nx: 0,
+      ny: -1,
+      startCorner: "nw",
+      endCorner: "ne",
+    },
+    {
+      edge: "right",
+      axis: "v",
+      x0: right,
+      y0: top,
+      x1: right,
+      y1: bottom,
+      nx: 1,
+      ny: 0,
+      startCorner: "ne",
+      endCorner: "se",
+    },
+    {
+      edge: "bottom",
+      axis: "h",
+      x0: right,
+      y0: bottom,
+      x1: left,
+      y1: bottom,
+      nx: 0,
+      ny: 1,
+      startCorner: "se",
+      endCorner: "sw",
+    },
+    {
+      edge: "left",
+      axis: "v",
+      x0: left,
+      y0: bottom,
+      x1: left,
+      y1: top,
+      nx: -1,
+      ny: 0,
+      startCorner: "sw",
+      endCorner: "nw",
+    },
+  ];
+
+  const strokes: HandInkedCornerStroke[] = [];
+
+  for (const edgeDef of edges) {
+    const dx = edgeDef.x1 - edgeDef.x0;
+    const dy = edgeDef.y1 - edgeDef.y0;
+    const edgeLen = Math.hypot(dx, dy);
+    if (edgeLen < 1) {
+      continue;
+    }
+    const ux = dx / edgeLen;
+    const uy = dy / edgeLen;
+
+    // Slight calligraphic overshoot past both vertices so corners cross crisply like dip-pen ink.
+    const overshootStart = (2.6 + rand() * 2.0) * scaleComp;
+    const overshootEnd = (2.6 + rand() * 2.0) * scaleComp;
+    const startT = -overshootStart;
+    const endT = edgeLen + overshootEnd;
+
+    let cursor = startT;
+    let dashIdx = 0;
+    while (cursor < endT) {
+      const remaining = endT - cursor;
+      const rawLen = baseDashLen * (0.88 + rand() * 0.24);
+      const dashLen = remaining < baseDashLen + baseGap * 0.75 ? remaining : Math.min(remaining, rawLen);
+      const segEnd = cursor + dashLen;
+      const midT = cursor + dashLen * (0.44 + rand() * 0.14);
+
+      const driftStart = (rand() - 0.5) * 1.45 * scaleComp;
+      const driftEnd = (rand() - 0.5) * 1.45 * scaleComp;
+      const bow = (rand() - 0.5) * 2.3 * scaleComp;
+
+      const sx = edgeDef.x0 + ux * cursor + edgeDef.nx * driftStart;
+      const sy = edgeDef.y0 + uy * cursor + edgeDef.ny * driftStart;
+      const cx = edgeDef.x0 + ux * midT + edgeDef.nx * bow;
+      const cy = edgeDef.y0 + uy * midT + edgeDef.ny * bow;
+      const ex = edgeDef.x0 + ux * segEnd + edgeDef.nx * driftEnd;
+      const ey = edgeDef.y0 + uy * segEnd + edgeDef.ny * driftEnd;
+
+      const isNearStart = cursor + dashLen * 0.5 <= edgeLen * 0.5;
+      const weight = Number(
+        (baseWeight * (0.94 + rand() * 0.16)).toFixed(2),
+      );
+
+      strokes.push({
+        d: `M ${fmt(sx)} ${fmt(sy)} Q ${fmt(cx)} ${fmt(cy)} ${fmt(ex)} ${fmt(ey)}`,
+        strokeWidth: Math.max(1.5, weight),
+        opacity: 1,
+        corner: isNearStart ? edgeDef.startCorner : edgeDef.endCorner,
+        edge: edgeDef.edge,
+        axis: edgeDef.axis,
+        dashIndex: dashIdx,
+      });
+
+      cursor = segEnd + baseGap * (0.88 + rand() * 0.24);
+      dashIdx += 1;
+    }
+  }
+
+  // Crisp hand-inked corner registration ticks at all four vertices (full visibility).
   const corners: ReadonlyArray<{
     id: "nw" | "ne" | "sw" | "se";
     cx: number;
@@ -413,59 +640,9 @@ export function buildLevelBoundaryCornerStrokes(
     { id: "se", cx: right, cy: bottom, dx: -1, dy: -1 },
   ];
 
-  const strokes: HandInkedCornerStroke[] = [];
-
   for (const corner of corners) {
-    // Emit 3 distinct hand-inked `- - -` dashes radiating along each axis from the corner.
-    const axes: ReadonlyArray<{ axis: "h" | "v"; ux: number; uy: number; nx: number; ny: number }> = [
-      { axis: "h", ux: corner.dx, uy: 0, nx: 0, ny: corner.dy },
-      { axis: "v", ux: 0, uy: corner.dy, nx: corner.dx, ny: 0 },
-    ];
-
-    for (const { axis, ux, uy, nx, ny } of axes) {
-      // Slight calligraphic overshoot at the corner vertex on the first dash.
-      let cursor = -(2.4 + rand() * 2.2) * scaleComp;
-      for (let dashIdx = 0; dashIdx < 3; dashIdx += 1) {
-        const taper = dashIdx === 0 ? 1.08 : dashIdx === 1 ? 0.94 : 0.78;
-        const dashLen = baseDashLen * taper * (0.9 + rand() * 0.22);
-        const startT = cursor;
-        const endT = startT + dashLen;
-        const midT = startT + dashLen * (0.44 + rand() * 0.14);
-
-        const driftStart = (rand() - 0.5) * 1.4 * scaleComp;
-        const driftEnd = (rand() - 0.5) * 1.5 * scaleComp;
-        const bow = (rand() - 0.5) * 2.4 * scaleComp;
-
-        const sx = corner.cx + ux * startT + nx * driftStart;
-        const sy = corner.cy + uy * startT + ny * driftStart;
-        const cx = corner.cx + ux * midT + nx * bow;
-        const cy = corner.cy + uy * midT + ny * bow;
-        const ex = corner.cx + ux * endT + nx * driftEnd;
-        const ey = corner.cy + uy * endT + ny * driftEnd;
-
-        const weight = Number(
-          (baseWeight * (dashIdx === 0 ? 1.08 : dashIdx === 1 ? 0.94 : 0.8) + (rand() - 0.5) * 0.24).toFixed(2),
-        );
-        const opacity = Number(
-          (dashIdx === 0 ? 0.86 : dashIdx === 1 ? 0.74 : 0.6).toFixed(2),
-        );
-
-        strokes.push({
-          d: `M ${fmt(sx)} ${fmt(sy)} Q ${fmt(cx)} ${fmt(cy)} ${fmt(ex)} ${fmt(ey)}`,
-          strokeWidth: Math.max(1.2, weight),
-          opacity,
-          corner: corner.id,
-          axis,
-          dashIndex: dashIdx,
-        });
-
-        cursor = endT + baseGap * (0.88 + rand() * 0.26);
-      }
-    }
-
-    // Subtle hand-inked inner diagonal corner registration tick (cartographic hairline)
-    const tickStart = 4.2 * scaleComp;
-    const tickEnd = 9.4 * scaleComp;
+    const tickStart = 4.5 * scaleComp;
+    const tickEnd = 10.5 * scaleComp;
     const tx0 = corner.cx + corner.dx * tickStart;
     const ty0 = corner.cy + corner.dy * tickStart;
     const tx1 = corner.cx + corner.dx * tickEnd;
@@ -474,9 +651,10 @@ export function buildLevelBoundaryCornerStrokes(
     const tmy = (ty0 + ty1) * 0.5 + (rand() - 0.5) * 1.1 * scaleComp;
     strokes.push({
       d: `M ${fmt(tx0)} ${fmt(ty0)} Q ${fmt(tmx)} ${fmt(tmy)} ${fmt(tx1)} ${fmt(ty1)}`,
-      strokeWidth: Number(Math.max(1.1, baseWeight * 0.62).toFixed(2)),
-      opacity: 0.52,
+      strokeWidth: Number(Math.max(1.4, baseWeight * 0.72).toFixed(2)),
+      opacity: 1,
       corner: corner.id,
+      edge: "corner",
       axis: "accent",
       dashIndex: 0,
     });

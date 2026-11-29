@@ -120,12 +120,15 @@ import {
   type RectBox,
 } from "./regionFit";
 import {
+  clampBoxCenterToLevelBoundary,
   clampCameraToBoundary,
   clampPointToLevelBoundary,
+  clampScreenPointToLevelBoundary,
   computeWorldPlaneTransform,
   createInitialCameraState,
   getLevelBoundary,
   interpolateBoundary,
+  isPointInsideLevelBoundary,
   panCameraByScreenDelta,
   renderLevelBoundaryCorners,
   screenRectToWorldRect,
@@ -136,6 +139,7 @@ import {
   type LevelBoundary,
   type MapCameraState,
 } from "./mapCamera";
+import { renderParchment } from "./parchment";
 import {
   buildRoadInkDetails,
   buildSmoothRoadPathD,
@@ -5210,11 +5214,17 @@ export function createParchmentLayer({
           resolvePath: resolveNpcRoadPath,
         },
       );
+      const clampedPos = clampPointToLevelBoundary(
+        advanced.x,
+        advanced.y,
+        targetBoundary,
+        0.02,
+      );
       const moved =
-        Math.abs(advanced.x - item.centerX) > 1e-5 ||
-        Math.abs(advanced.y - item.centerY) > 1e-5;
-      item.centerX = advanced.x;
-      item.centerY = advanced.y;
+        Math.abs(clampedPos.x - item.centerX) > 1e-5 ||
+        Math.abs(clampedPos.y - item.centerY) > 1e-5;
+      item.centerX = clampedPos.x;
+      item.centerY = clampedPos.y;
       const interiorChanged = syncNpcInteriorState(item);
       if (interiorChanged) {
         anyInteriorChanged = true;
@@ -6142,11 +6152,46 @@ export function createParchmentLayer({
     }, 140);
   };
 
-  const applyCameraAndOverlays = (stageW: number, stageH: number): void => {
+  const syncWorldAndParchmentTransform = (stageW: number, stageH: number): void => {
     const safeW = Math.max(1, stageW);
     const safeH = Math.max(1, stageH);
     const { tx, ty, zoom } = computeWorldPlaneTransform(camera, safeW, safeH);
     worldPlane.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+
+    if (canvas instanceof HTMLCanvasElement) {
+      renderParchment(canvas, safeW, safeH, { camera: { tx, ty, zoom } });
+    }
+  };
+
+  const clampItemCenterToActiveBoundary = (
+    itemSpec: {
+      role: ParchmentLayerRole;
+      centerX: number;
+      centerY: number;
+      scale: number;
+      aspectRatio: number;
+      regionBounds?: { widthRatio: number; heightRatio: number } | undefined;
+    },
+    stageW: number,
+    stageH: number,
+  ): { x: number; y: number } => {
+    const safeW = Math.max(1, stageW);
+    const safeH = Math.max(1, stageH);
+    const box = computeItemBox(itemSpec, safeW, safeH);
+    return clampBoxCenterToLevelBoundary(
+      itemSpec.centerX,
+      itemSpec.centerY,
+      box.width / safeW,
+      box.height / safeH,
+      targetBoundary,
+      0.008,
+    );
+  };
+
+  const applyCameraAndOverlays = (stageW: number, stageH: number): void => {
+    const safeW = Math.max(1, stageW);
+    const safeH = Math.max(1, stageH);
+    syncWorldAndParchmentTransform(safeW, safeH);
 
     renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, safeW, safeH, {
       zoom: camera.zoom,
@@ -6612,8 +6657,23 @@ export function createParchmentLayer({
     element.appendChild(img);
     worldPlane.appendChild(element);
 
+    const { width: stageW, height: stageH } = getStageSize();
+    const initialClamped = clampItemCenterToActiveBoundary(
+      {
+        role: spec.role,
+        centerX: spec.centerX,
+        centerY: spec.centerY,
+        scale: spec.scale,
+        aspectRatio: spec.sanitized.aspectRatio,
+        regionBounds: spec.regionBounds,
+      },
+      stageW,
+      stageH,
+    );
     const state: PendingPreviewState = {
       ...spec,
+      centerX: initialClamped.x,
+      centerY: initialClamped.y,
       element,
       imgElement: img,
       rasterWidth: 0,
@@ -6657,10 +6717,17 @@ export function createParchmentLayer({
       const z = Math.max(0.1, camera.zoom);
       const dx = (event.clientX - previewDrag.startClientX) / Math.max(stageW * z, 1);
       const dy = (event.clientY - previewDrag.startClientY) / Math.max(stageH * z, 1);
-      const clamped = clampPointToLevelBoundary(
-        previewDrag.originCenterX + dx,
-        previewDrag.originCenterY + dy,
-        targetBoundary,
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: state.role,
+          centerX: previewDrag.originCenterX + dx,
+          centerY: previewDrag.originCenterY + dy,
+          scale: state.scale,
+          aspectRatio: state.sanitized.aspectRatio,
+          regionBounds: state.regionBounds,
+        },
+        stageW,
+        stageH,
       );
       state.centerX = clamped.x;
       state.centerY = clamped.y;
@@ -8288,8 +8355,7 @@ export function createParchmentLayer({
     const { width: stageW, height: stageH } = refreshStageSize();
     camera = clampCameraToBoundary(camera, targetBoundary);
     targetCamera = clampCameraToBoundary(targetCamera, targetBoundary);
-    const { tx, ty, zoom } = computeWorldPlaneTransform(camera, stageW, stageH);
-    worldPlane.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+    syncWorldAndParchmentTransform(stageW, stageH);
     renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, stageW, stageH, {
       zoom: camera.zoom,
     });
@@ -8374,8 +8440,22 @@ export function createParchmentLayer({
     if (!item) {
       return;
     }
-    item.scale = clamp(nextScale, MIN_SCALE, MAX_SCALE);
     const { width: stageW, height: stageH } = getStageSize();
+    item.scale = clamp(nextScale, MIN_SCALE, MAX_SCALE);
+    const clamped = clampItemCenterToActiveBoundary(
+      {
+        role: item.role,
+        centerX: item.centerX,
+        centerY: item.centerY,
+        scale: item.scale,
+        aspectRatio: item.sanitized.aspectRatio,
+        regionBounds: item.regionBounds,
+      },
+      stageW,
+      stageH,
+    );
+    item.centerX = clamped.x;
+    item.centerY = clamped.y;
     layoutItem(item, stageW, stageH);
     updateSelectionOverlay();
     emitChange();
@@ -9165,12 +9245,34 @@ export function createParchmentLayer({
     const minDim = Math.min(stageW, stageH);
     const rectW = Math.round(clamp(minDim * 0.23, 148, 196));
     const rectH = Math.round(clamp(minDim * 0.27, 168, 224));
-    const leftMin = 18;
-    const rightLimit = catalogWillOpen
-      ? Math.max(leftMin + rectW, stageW - 356)
-      : Math.max(leftMin + rectW, stageW - 18);
-    const topMin = 84;
-    const bottomLimit = Math.max(topMin + rectH, stageH - 156);
+
+    const boundaryTopLeft = worldNormToScreen(
+      targetBoundary.minX,
+      targetBoundary.minY,
+      camera,
+      stageW,
+      stageH,
+    );
+    const boundaryBotRight = worldNormToScreen(
+      targetBoundary.maxX,
+      targetBoundary.maxY,
+      camera,
+      stageW,
+      stageH,
+    );
+
+    const pad = 10;
+    const leftMin = Math.max(18, Math.round(boundaryTopLeft.x + pad));
+    const rightCap = catalogWillOpen ? stageW - 356 : stageW - 18;
+    const rightLimit = Math.max(
+      leftMin + rectW,
+      Math.min(rightCap, Math.round(boundaryBotRight.x - pad)),
+    );
+    const topMin = Math.max(84, Math.round(boundaryTopLeft.y + pad));
+    const bottomLimit = Math.max(
+      topMin + rectH,
+      Math.min(stageH - 156, Math.round(boundaryBotRight.y - pad)),
+    );
     const bandW = Math.max(rectW, rightLimit - leftMin);
     const bandH = Math.max(rectH, bottomLimit - topMin);
 
@@ -10240,10 +10342,17 @@ export function createParchmentLayer({
       const dx = (event.clientX - dragState.startClientX) / Math.max(stageW * z, 1);
       const dy = (event.clientY - dragState.startClientY) / Math.max(stageH * z, 1);
 
-      const clamped = clampPointToLevelBoundary(
-        dragState.originCenterX + dx,
-        dragState.originCenterY + dy,
-        targetBoundary,
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: item.role,
+          centerX: dragState.originCenterX + dx,
+          centerY: dragState.originCenterY + dy,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        stageW,
+        stageH,
       );
       item.centerX = clamped.x;
       item.centerY = clamped.y;
@@ -10376,8 +10485,23 @@ export function createParchmentLayer({
       );
       const ratio = dist / resizeState.startDist;
 
+      const { width: stageW, height: stageH } = getStageSize();
       if (resizeState.target === "preview" && pendingPreview) {
         pendingPreview.scale = clamp(resizeState.originScale * ratio, MIN_SCALE, MAX_SCALE);
+        const clamped = clampItemCenterToActiveBoundary(
+          {
+            role: pendingPreview.role,
+            centerX: pendingPreview.centerX,
+            centerY: pendingPreview.centerY,
+            scale: pendingPreview.scale,
+            aspectRatio: pendingPreview.sanitized.aspectRatio,
+            regionBounds: pendingPreview.regionBounds,
+          },
+          stageW,
+          stageH,
+        );
+        pendingPreview.centerX = clamped.x;
+        pendingPreview.centerY = clamped.y;
         layoutPendingPreview();
         return;
       }
@@ -10387,7 +10511,20 @@ export function createParchmentLayer({
         return;
       }
       item.scale = clamp(resizeState.originScale * ratio, MIN_SCALE, MAX_SCALE);
-      const { width: stageW, height: stageH } = getStageSize();
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        stageW,
+        stageH,
+      );
+      item.centerX = clamped.x;
+      item.centerY = clamped.y;
       layoutItem(item, stageW, stageH);
       updateSelectionOverlay();
     });
@@ -10713,7 +10850,7 @@ export function createParchmentLayer({
     const maxX = (worldRect.left + worldRect.width) / safeW;
     const minY = worldRect.top / safeH;
     const maxY = (worldRect.top + worldRect.height) / safeH;
-    const tol = 0.02;
+    const tol = 0.004;
     return (
       minX >= targetBoundary.minX - tol &&
       maxX <= targetBoundary.maxX + tol &&
@@ -10766,6 +10903,17 @@ export function createParchmentLayer({
     const stageRect = stage.getBoundingClientRect();
     const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
     const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const startWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
+
+    // Prevent starting any road trace or region drawing outside the active level boundary.
+    if (!isPointInsideLevelBoundary(startWorld.x, startWorld.y, targetBoundary, 0.004)) {
+      showStatusMessage(
+        `Stay inside your ${SCALE_RULES[activeScale].label} boundary — upgrade scale at your Main Castle to expand.`,
+        "warning",
+        3400,
+      );
+      return;
+    }
 
     // Road Pen Mode: trace a smooth curved path directly across the parchment (no box selection).
     if (activePenMode === "road") {
@@ -10788,8 +10936,7 @@ export function createParchmentLayer({
       }
       selectItem(null);
       dismissPendingRoad();
-      const rawWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
-      const normPt = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.015);
+      const normPt = clampPointToLevelBoundary(startWorld.x, startWorld.y, targetBoundary, 0.012);
       roadTraceState = {
         pointerId: event.pointerId,
         points: [normPt],
@@ -10798,12 +10945,21 @@ export function createParchmentLayer({
       return;
     }
 
+    const clampedStartScreen = clampScreenPointToLevelBoundary(
+      x,
+      y,
+      camera,
+      stageRect.width,
+      stageRect.height,
+      targetBoundary,
+      0.006,
+    );
     regionDragState = {
       pointerId: event.pointerId,
-      startX: x,
-      startY: y,
-      currentX: x,
-      currentY: y,
+      startX: clampedStartScreen.x,
+      startY: clampedStartScreen.y,
+      currentX: clampedStartScreen.x,
+      currentY: clampedStartScreen.y,
       moved: false,
     };
     artLayer.setPointerCapture(event.pointerId);
@@ -10815,7 +10971,7 @@ export function createParchmentLayer({
       const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
       const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
       const rawWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
-      const clamped = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.015);
+      const clamped = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.012);
       const last = roadTraceState.points[roadTraceState.points.length - 1]!;
       const minStep =
         6 / Math.max(Math.min(stageRect.width, stageRect.height) * camera.zoom, 1);
@@ -10830,8 +10986,19 @@ export function createParchmentLayer({
       return;
     }
     const stageRect = stage.getBoundingClientRect();
-    regionDragState.currentX = clamp(event.clientX - stageRect.left, 0, stageRect.width);
-    regionDragState.currentY = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const rawScreenX = clamp(event.clientX - stageRect.left, 0, stageRect.width);
+    const rawScreenY = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const clampedScreen = clampScreenPointToLevelBoundary(
+      rawScreenX,
+      rawScreenY,
+      camera,
+      stageRect.width,
+      stageRect.height,
+      targetBoundary,
+      0.006,
+    );
+    regionDragState.currentX = clampedScreen.x;
+    regionDragState.currentY = clampedScreen.y;
 
     const dist = Math.hypot(
       regionDragState.currentX - regionDragState.startX,
@@ -10884,11 +11051,12 @@ export function createParchmentLayer({
       if (artLayer.hasPointerCapture(event.pointerId)) {
         artLayer.releasePointerCapture(event.pointerId);
       }
-      const resampled = simplifyAndResampleRoadPath(
-        finishedRoad.points,
-        0.024,
-        targetBoundary,
-      );
+      const resampled = simplifyAndResampleRoadPath(finishedRoad.points, 0.024, {
+        minX: targetBoundary.minX + 0.012,
+        maxX: targetBoundary.maxX - 0.012,
+        minY: targetBoundary.minY + 0.012,
+        maxY: targetBoundary.maxY - 0.012,
+      });
       if (computePolylineLength(resampled) < 0.045) {
         dismissPendingRoad();
         selectItem(null);
@@ -11221,42 +11389,71 @@ export function createParchmentLayer({
     }
 
     const nudgeStep = event.shiftKey ? 0.03 : 0.01;
+    const { width: nudgeW, height: nudgeH } = getStageSize();
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      const clamped = clampPointToLevelBoundary(
-        item.centerX - nudgeStep,
-        item.centerY,
-        targetBoundary,
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: item.role,
+          centerX: item.centerX - nudgeStep,
+          centerY: item.centerY,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        nudgeW,
+        nudgeH,
       );
       item.centerX = clamped.x;
       layout();
       emitChange();
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      const clamped = clampPointToLevelBoundary(
-        item.centerX + nudgeStep,
-        item.centerY,
-        targetBoundary,
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: item.role,
+          centerX: item.centerX + nudgeStep,
+          centerY: item.centerY,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        nudgeW,
+        nudgeH,
       );
       item.centerX = clamped.x;
       layout();
       emitChange();
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      const clamped = clampPointToLevelBoundary(
-        item.centerX,
-        item.centerY - nudgeStep,
-        targetBoundary,
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY - nudgeStep,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        nudgeW,
+        nudgeH,
       );
       item.centerY = clamped.y;
       layout();
       emitChange();
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      const clamped = clampPointToLevelBoundary(
-        item.centerX,
-        item.centerY + nudgeStep,
-        targetBoundary,
+      const clamped = clampItemCenterToActiveBoundary(
+        {
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY + nudgeStep,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        nudgeW,
+        nudgeH,
       );
       item.centerY = clamped.y;
       layout();
@@ -11313,6 +11510,22 @@ export function createParchmentLayer({
       centerX = defaults.centerX;
       centerY = defaults.centerY;
     }
+
+    const resolvedScale = clamp(input.scale ?? 1, MIN_SCALE, MAX_SCALE);
+    const clampedPlacedCenter = clampItemCenterToActiveBoundary(
+      {
+        role: input.role,
+        centerX,
+        centerY,
+        scale: resolvedScale,
+        aspectRatio: sanitized.aspectRatio,
+        regionBounds,
+      },
+      stageW,
+      stageH,
+    );
+    centerX = clampedPlacedCenter.x;
+    centerY = clampedPlacedCenter.y;
 
     const fallbackEcon =
       input.role === "structure" &&
