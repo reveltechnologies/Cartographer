@@ -489,7 +489,6 @@ export function buildLevelBoundaryCornerStrokes(
 ): LevelBoundaryStrokesSpec {
   const safeW = Math.max(1, stageWidth);
   const safeH = Math.max(1, stageHeight);
-  const zoom = Math.max(0.25, options.zoom ?? 1);
   const rand = createSeededRng(options.seed ?? 4099);
 
   const left = boundary.minX * safeW;
@@ -499,11 +498,11 @@ export function buildLevelBoundaryCornerStrokes(
   const width = Math.max(16, right - left);
   const height = Math.max(16, bottom - top);
 
-  // Scale-compensated hand-inked dash dimensions so the full perimeter stays bold and readable at any zoom.
-  const scaleComp = 1 / Math.sqrt(Math.max(0.32, zoom));
-  const baseDashLen = Math.max(16, Math.min(34, 21 * scaleComp));
-  const baseGap = Math.max(9, Math.min(20, 11.5 * scaleComp));
-  const baseWeight = Math.max(1.8, Math.min(3.8, 2.55 * scaleComp));
+  // Constant world-space ink dash metrics per level (never changes with camera zoom).
+  const baseDashLen = 22;
+  const baseGap = 12;
+  const baseWeight = 2.6;
+  const scaleComp = 1;
 
   interface EdgeDef {
     edge: "top" | "right" | "bottom" | "left";
@@ -692,10 +691,10 @@ export function renderLevelBoundaryCorners(
   }
   const safeW = Math.max(1, Math.round(stageWidth));
   const safeH = Math.max(1, Math.round(stageHeight));
-  // Coarse zoom bucketing prevents tearing down & rebuilding SVG paths on every wheel step.
-  const zoomBucket = Math.round((options.zoom ?? 1) * 2);
   const seed = options.seed ?? 4099;
-  const key = `${boundary.minX.toFixed(3)}:${boundary.maxX.toFixed(3)}:${boundary.minY.toFixed(3)}:${boundary.maxY.toFixed(3)}:${safeW}x${safeH}:z${zoomBucket}:${seed}`;
+  // Memoize strictly by boundary geometry + stage size (never by zoom) so the - - - ink art
+  // is drawn once per level and stays unchanged until a new level/scale is unlocked.
+  const key = `${boundary.minX.toFixed(3)}:${boundary.maxX.toFixed(3)}:${boundary.minY.toFixed(3)}:${boundary.maxY.toFixed(3)}:${safeW}x${safeH}:${seed}`;
 
   if (renderedBoundaryKeys.get(svgEl) === key && svgEl.childElementCount > 0) {
     return;

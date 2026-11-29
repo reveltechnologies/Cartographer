@@ -7157,7 +7157,7 @@ export function createParchmentLayer({
   const applyCameraAndOverlays = (
     stageW: number,
     stageH: number,
-    options: { isInteractiveMotion?: boolean } = {},
+    _options: { isInteractiveMotion?: boolean } = {},
   ): void => {
     const safeW = Math.max(1, stageW);
     const safeH = Math.max(1, stageH);
@@ -7175,11 +7175,6 @@ export function createParchmentLayer({
     if (stage.dataset["zoomLod"] !== nextLod) {
       stage.dataset["zoomLod"] = nextLod;
     }
-
-    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, safeW, safeH, {
-      zoom,
-      skipRebuildIfPopulated: Boolean(options.isInteractiveMotion && !boundaryAnim),
-    });
 
     // Compute visible world-pixel AABB with generous 180px screen-space margin for zero-pop culling.
     const invZoom = 1 / Math.max(0.05, zoom);
@@ -7269,12 +7264,14 @@ export function createParchmentLayer({
     lastCameraTs = now;
 
     let keepRunning = false;
+    let boundaryUpdated = false;
 
     // 1) Smoothly animate four-sided `- - -` level boundary expansion on scale upgrades.
     if (boundaryAnim) {
       const elapsed = now - boundaryAnim.startTs;
       const t = Math.min(1, Math.max(0, elapsed / boundaryAnim.durationMs));
       renderedBoundary = interpolateBoundary(boundaryAnim.from, boundaryAnim.to, t);
+      boundaryUpdated = true;
       if (t >= 1) {
         renderedBoundary = { ...boundaryAnim.to };
         boundaryAnim = undefined;
@@ -7306,6 +7303,9 @@ export function createParchmentLayer({
     }
 
     const { width: stageW, height: stageH } = getStageSize();
+    if (boundaryUpdated) {
+      renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, stageW, stageH);
+    }
     applyCameraAndOverlays(stageW, stageH, { isInteractiveMotion: keepRunning });
 
     if (keepRunning) {
@@ -7335,6 +7335,7 @@ export function createParchmentLayer({
       renderedBoundary = { ...targetBoundary };
       camera = clampCameraToBoundary(camera, targetBoundary);
       const { width: stageW, height: stageH } = getStageSize();
+      renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, stageW, stageH);
       applyCameraAndOverlays(stageW, stageH);
       return;
     }
@@ -9396,9 +9397,7 @@ export function createParchmentLayer({
     camera = clampCameraToBoundary(camera, targetBoundary);
     targetCamera = clampCameraToBoundary(targetCamera, targetBoundary);
     syncWorldAndParchmentTransform(stageW, stageH);
-    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, stageW, stageH, {
-      zoom: camera.zoom,
-    });
+    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, stageW, stageH);
     renderRoadsLayer();
     for (const item of items.values()) {
       layoutItem(item, stageW, stageH);
