@@ -1,7 +1,17 @@
+export type ParchmentWorldStage =
+  | "town_0"
+  | "town_1"
+  | "town_2"
+  | "wilderness_5x"
+  | "continents"
+  | "folded_parchment"
+  | "wooden_table";
+
 export interface ParchmentOptions {
   seed?: number;
   surfaceMode?: "normal" | "folded" | "wooden_table";
-  /** World-pixel rectangle of the active playable boundary for folded edges & wooden table framing. */
+  worldStage?: ParchmentWorldStage;
+  /** World-pixel rectangle of the active playable boundary for ornamentation, folded edges & oak table framing. */
   sheetBoundsPx?: {
     left: number;
     top: number;
@@ -96,41 +106,29 @@ function fbmPeriodic(
 }
 
 function drawSeamlessVellumBase(ctx: CanvasRenderingContext2D, size: number): void {
-  // Warm antique vellum base kept seamless across tile edges, with gentle periodic tonal warmth.
-  ctx.fillStyle = "#e6d8b9";
+  // Warm antique laid-cotton vellum base kept completely uniform and seam-free across tiles.
+  ctx.fillStyle = "#e8dac0";
   ctx.fillRect(0, 0, size, size);
 
-  const warmSpots: ReadonlyArray<{ u: number; v: number; r: number; color: string }> = [
-    { u: 0.28, v: 0.32, r: 0.44, color: "rgba(249, 242, 224, 0.36)" },
-    { u: 0.76, v: 0.72, r: 0.42, color: "rgba(247, 239, 218, 0.30)" },
-    { u: 0.78, v: 0.24, r: 0.38, color: "rgba(181, 148, 100, 0.16)" },
-    { u: 0.22, v: 0.78, r: 0.36, color: "rgba(176, 142, 94, 0.14)" },
-  ];
-
-  for (const spot of warmSpots) {
-    const baseX = spot.u * size;
-    const baseY = spot.v * size;
-    const radius = spot.r * size;
-    for (const ox of [-size, 0, size]) {
-      for (const oy of [-size, 0, size]) {
-        const cx = baseX + ox;
-        const cy = baseY + oy;
-        if (
-          cx + radius < 0 ||
-          cx - radius > size ||
-          cy + radius < 0 ||
-          cy - radius > size
-        ) {
-          continue;
-        }
-        const grad = ctx.createRadialGradient(cx, cy, radius * 0.05, cx, cy, radius);
-        grad.addColorStop(0, spot.color);
-        grad.addColorStop(1, "rgba(230, 216, 185, 0)");
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, size, size);
-      }
-    }
+  // Ultra-delicate horizontal laid-paper watermark lines (handmade medieval rag paper texture).
+  ctx.save();
+  ctx.strokeStyle = "rgba(138, 102, 58, 0.028)";
+  ctx.lineWidth = 0.85;
+  for (let y = 0; y < size; y += 8) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(size, y + 0.5);
+    ctx.stroke();
   }
+  ctx.strokeStyle = "rgba(116, 82, 44, 0.022)";
+  ctx.lineWidth = 1;
+  for (let x = 0; x < size; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x + 0.5, 0);
+    ctx.lineTo(x + 0.5, size);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawSeamlessMottledAging(
@@ -154,23 +152,24 @@ function drawSeamlessMottledAging(
     const v = y / mapSize;
     for (let x = 0; x < mapSize; x++) {
       const u = x / mapSize;
-      const n = fbmPeriodic(u, v, 5, seed + 19);
-      const fine = fbmPeriodic(u, v, 14, seed + 211);
-      const combined = n * 0.72 + fine * 0.28;
+      // High-frequency subtle paper tooth so tiling never shows repeating macro clouds when zoomed out.
+      const n = fbmPeriodic(u, v, 10, seed + 19);
+      const fine = fbmPeriodic(u, v, 24, seed + 211);
+      const combined = n * 0.55 + fine * 0.45;
 
       const idx = (y * mapSize + x) * 4;
-      if (combined < 0.49) {
-        const darkness = (0.49 - combined) * 0.92;
+      if (combined < 0.5) {
+        const darkness = (0.5 - combined) * 0.65;
         data[idx] = 128;
         data[idx + 1] = 92;
         data[idx + 2] = 52;
-        data[idx + 3] = Math.min(54, Math.round(darkness * 145));
+        data[idx + 3] = Math.min(16, Math.round(darkness * 52));
       } else {
-        const lightness = (combined - 0.49) * 0.88;
+        const lightness = (combined - 0.5) * 0.6;
         data[idx] = 252;
         data[idx + 1] = 245;
         data[idx + 2] = 228;
-        data[idx + 3] = Math.min(34, Math.round(lightness * 90));
+        data[idx + 3] = Math.min(12, Math.round(lightness * 38));
       }
     }
   }
@@ -297,182 +296,347 @@ function drawOrganicBlotPath(
   ctx.closePath();
 }
 
-function drawSeamlessTeaStainsAndDirt(
+function drawAntiqueCompassRose(
   ctx: CanvasRenderingContext2D,
-  size: number,
-  rng: () => number,
+  cx: number,
+  cy: number,
+  radius: number,
+  points: 8 | 16,
+  alpha: number,
 ): void {
-  // Organic tea/water rings wrapped periodically across tile boundaries.
-  const stainAnchors: ReadonlyArray<{ x: number; y: number; r: number; alpha: number }> = [
-    { x: 0.14, y: 0.18, r: 0.105, alpha: 0.082 },
-    { x: 0.86, y: 0.81, r: 0.12, alpha: 0.088 },
-    { x: 0.82, y: 0.21, r: 0.085, alpha: 0.072 },
-    { x: 0.18, y: 0.83, r: 0.095, alpha: 0.076 },
-    { x: 0.52, y: 0.09, r: 0.075, alpha: 0.062 },
-    { x: 0.94, y: 0.51, r: 0.08, alpha: 0.064 },
-  ];
-
-  for (const anchor of stainAnchors) {
-    const baseCx = (anchor.x + (rng() - 0.5) * 0.05) * size;
-    const baseCy = (anchor.y + (rng() - 0.5) * 0.05) * size;
-    const rx = anchor.r * size * (0.88 + rng() * 0.26);
-    const ry = rx * (0.76 + rng() * 0.34);
-    const p1 = rng() * Math.PI * 2;
-    const p2 = rng() * Math.PI * 2;
-    const p3 = rng() * Math.PI * 2;
-    const maxR = Math.max(rx, ry) * 1.35;
-
-    for (const ox of [-size, 0, size]) {
-      for (const oy of [-size, 0, size]) {
-        const cx = baseCx + ox;
-        const cy = baseCy + oy;
-        if (cx + maxR < 0 || cx - maxR > size || cy + maxR < 0 || cy - maxR > size) {
-          continue;
-        }
-        ctx.save();
-        drawOrganicBlotPath(ctx, cx, cy, rx, ry, p1, p2, p3, 0.22);
-
-        const wash = ctx.createRadialGradient(
-          cx - rx * 0.12,
-          cy - ry * 0.12,
-          rx * 0.1,
-          cx,
-          cy,
-          Math.max(rx, ry) * 1.25,
-        );
-        wash.addColorStop(0, `rgba(148, 104, 52, ${(anchor.alpha * 0.45).toFixed(3)})`);
-        wash.addColorStop(0.74, `rgba(130, 88, 42, ${(anchor.alpha * 0.8).toFixed(3)})`);
-        wash.addColorStop(1, `rgba(104, 67, 30, ${(anchor.alpha * 1.15).toFixed(3)})`);
-        ctx.fillStyle = wash;
-        ctx.fill();
-
-        ctx.lineWidth = Math.max(1, size * 0.002);
-        ctx.strokeStyle = `rgba(102, 65, 29, ${(anchor.alpha * 1.15).toFixed(3)})`;
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-  }
-
-  // Soft dirt and handling smudges wrapped seamlessly across tile edges
-  for (let i = 0; i < 16; i++) {
-    const baseX = rng() * size;
-    const baseY = rng() * size;
-    const radius = size * (0.04 + rng() * 0.075);
-    const alpha = 0.026 + rng() * 0.04;
-
-    for (const ox of [-size, 0, size]) {
-      for (const oy of [-size, 0, size]) {
-        const x = baseX + ox;
-        const y = baseY + oy;
-        if (x + radius < 0 || x - radius > size || y + radius < 0 || y - radius > size) {
-          continue;
-        }
-        const dirt = ctx.createRadialGradient(x, y, radius * 0.05, x, y, radius);
-        dirt.addColorStop(0, `rgba(88, 60, 32, ${alpha.toFixed(3)})`);
-        dirt.addColorStop(0.55, `rgba(108, 76, 42, ${(alpha * 0.45).toFixed(3)})`);
-        dirt.addColorStop(1, "rgba(108, 76, 42, 0)");
-
-        ctx.fillStyle = dirt;
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  }
-}
-
-function drawPeriodicCreaseLine(
-  ctx: CanvasRenderingContext2D,
-  vertical: boolean,
-  coord: number,
-  size: number,
-  rng: () => number,
-  strength: number,
-): void {
-  const segments = 32;
-  const p1 = rng() * Math.PI * 2;
-  const p2 = rng() * Math.PI * 2;
-  const points: Array<{ x: number; y: number }> = [];
-
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
-    // Periodic wobble guarantees identical position & slope at t=0 and t=1 across tile borders.
-    const wobble =
-      Math.sin(t * Math.PI * 2 + p1) * 1.45 +
-      Math.cos(t * Math.PI * 4 + p2) * 0.7;
-    if (vertical) {
-      points.push({ x: coord + wobble, y: t * size });
-    } else {
-      points.push({ x: t * size, y: coord + wobble });
-    }
-  }
-
-  const nx = vertical ? 1 : 0;
-  const ny = vertical ? 0 : 1;
-
-  const traceOffset = (offset: number): void => {
-    const first = points[0];
-    if (!first) return;
-    ctx.beginPath();
-    ctx.moveTo(first.x + nx * offset, first.y + ny * offset);
-    for (let i = 1; i < points.length; i++) {
-      const pt = points[i];
-      if (pt) {
-        ctx.lineTo(pt.x + nx * offset, pt.y + ny * offset);
-      }
-    }
-  };
-
   ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = `rgba(36, 22, 11, ${alpha.toFixed(3)})`;
+  ctx.fillStyle = `rgba(36, 22, 11, ${(alpha * 0.85).toFixed(3)})`;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
-  traceOffset(0);
-  ctx.lineWidth = 8.5;
-  ctx.strokeStyle = `rgba(108, 76, 40, ${(0.03 * strength).toFixed(3)})`;
+  // Double engraved compass rings
+  ctx.lineWidth = Math.max(1.2, radius * 0.025);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.44, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(0.8, radius * 0.015);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.52, 0, Math.PI * 2);
   ctx.stroke();
 
-  traceOffset(-0.6);
-  ctx.lineWidth = 1.15;
-  ctx.strokeStyle = `rgba(68, 44, 20, ${(0.135 * strength).toFixed(3)})`;
-  ctx.stroke();
+  // Radiating rhumb star points (alternating filled/open halves like 16th-century engraving)
+  for (let i = 0; i < points; i += 1) {
+    const angle = (i / points) * Math.PI * 2 - Math.PI * 0.5;
+    const isCardinal = i % (points / 4) === 0;
+    const isIntercardinal = !isCardinal && i % (points / 8) === 0;
+    const len = isCardinal
+      ? radius * (i === 0 ? 1.18 : 1.0)
+      : isIntercardinal
+        ? radius * 0.72
+        : radius * 0.5;
+    const spread = isCardinal ? 0.17 : isIntercardinal ? 0.14 : 0.09;
+    const innerR = radius * 0.2;
 
-  traceOffset(1.0);
-  ctx.lineWidth = 1.05;
-  ctx.strokeStyle = `rgba(255, 249, 232, ${(0.22 * strength).toFixed(3)})`;
-  ctx.stroke();
+    const tipX = Math.cos(angle) * len;
+    const tipY = Math.sin(angle) * len;
+    const leftX = Math.cos(angle - spread) * innerR;
+    const leftY = Math.sin(angle - spread) * innerR;
+    const rightX = Math.cos(angle + spread) * innerR;
+    const rightY = Math.sin(angle + spread) * innerR;
+
+    // Shaded right half of each star ray
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(rightX, rightY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Open inked outline of both halves
+    ctx.lineWidth = Math.max(1.0, radius * 0.022);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(leftX, leftY);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(rightX, rightY);
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  // Tiny engraved north fleur-de-lis cap
+  ctx.beginPath();
+  ctx.arc(0, -radius * 1.24, Math.max(2, radius * 0.045), 0, Math.PI * 2);
+  ctx.fill();
 
   ctx.restore();
 }
 
-function drawSeamlessFoldCreases(
+function drawHandInkedScaleBar(
   ctx: CanvasRenderingContext2D,
-  size: number,
-  rng: () => number,
+  left: number,
+  top: number,
+  barWidth: number,
+  alpha: number,
 ): void {
-  const vFold1 = size * (0.333 + (rng() - 0.5) * 0.01);
-  const vFold2 = size * (0.667 + (rng() - 0.5) * 0.01);
-  const hFold = size * (0.504 + (rng() - 0.5) * 0.01);
+  const segs = 4;
+  const segW = barWidth / segs;
+  const barH = Math.max(6, barWidth * 0.042);
+  ctx.save();
+  ctx.strokeStyle = `rgba(36, 22, 11, ${alpha.toFixed(3)})`;
+  ctx.fillStyle = `rgba(36, 22, 11, ${(alpha * 0.85).toFixed(3)})`;
+  ctx.lineWidth = Math.max(1.2, barH * 0.22);
 
-  drawPeriodicCreaseLine(ctx, true, vFold1, size, rng, 0.88);
-  drawPeriodicCreaseLine(ctx, true, vFold2, size, rng, 0.8);
-  drawPeriodicCreaseLine(ctx, false, hFold, size, rng, 0.92);
-
-  for (const pt of [
-    { x: vFold1, y: hFold },
-    { x: vFold2, y: hFold },
-  ]) {
-    const r = size * 0.026;
-    const pinch = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, r);
-    pinch.addColorStop(0, "rgba(86, 56, 26, 0.105)");
-    pinch.addColorStop(0.55, "rgba(104, 72, 38, 0.042)");
-    pinch.addColorStop(1, "rgba(104, 72, 38, 0)");
-    ctx.fillStyle = pinch;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-    ctx.fill();
+  for (let i = 0; i < segs; i += 1) {
+    const x = left + i * segW;
+    if (i % 2 === 0) {
+      ctx.fillRect(x, top, segW, barH);
+    }
+    ctx.strokeRect(x, top, segW, barH);
   }
+  ctx.font = `italic 600 ${Math.round(Math.max(10, barH * 1.75))}px Georgia, "Times New Roman", serif`;
+  ctx.fillText("Leagues", left, top - barH * 0.6);
+  ctx.restore();
+}
+
+function drawSingleAtlasFoldCrease(
+  ctx: CanvasRenderingContext2D,
+  vertical: boolean,
+  coord: number,
+  start: number,
+  end: number,
+  strength: number,
+): void {
+  const span = end - start;
+  const segments = 24;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const trace = (offset: number): void => {
+    ctx.beginPath();
+    for (let i = 0; i <= segments; i += 1) {
+      const t = i / segments;
+      const wobble = Math.sin(t * Math.PI * 3 + coord * 0.01) * 2.2;
+      const x = vertical ? coord + wobble + offset : start + span * t;
+      const y = vertical ? start + span * t : coord + wobble + offset;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+  };
+  trace(0);
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = `rgba(92, 60, 28, ${(0.05 * strength).toFixed(3)})`;
+  ctx.stroke();
+
+  trace(-1.2);
+  ctx.lineWidth = 2.0;
+  ctx.strokeStyle = `rgba(56, 34, 14, ${(0.18 * strength).toFixed(3)})`;
+  ctx.stroke();
+
+  trace(1.6);
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = `rgba(255, 249, 232, ${(0.28 * strength).toFixed(3)})`;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Draws non-repeating world-space antique cartographic atmosphere, progressive scale ornamentation
+ * (intimate town glow & scale bar -> wilderness hillock/grass tufts & compass -> portolan rhumb lines
+ * & sea waves -> grand atlas folio folds), and unique organic tea washes so the parchment feels like
+ * a single authentic hand-inked medieval map rather than a repeating tiled sheet.
+ */
+function drawWorldCartographicLayer(
+  ctx: CanvasRenderingContext2D,
+  bounds: { left: number; top: number; right: number; bottom: number },
+  worldStage: ParchmentWorldStage,
+  seed: number,
+): void {
+  const w = Math.max(100, bounds.right - bounds.left);
+  const h = Math.max(100, bounds.bottom - bounds.top);
+  const cx = (bounds.left + bounds.right) * 0.5;
+  const cy = (bounds.top + bounds.bottom) * 0.5;
+  const rng = createRng(seed + 7717);
+
+  ctx.save();
+
+  // 1) Gentle non-repeating warm antique illumination in the center & organic tea aging along outer edges
+  const centerGlow = ctx.createRadialGradient(
+    cx,
+    cy,
+    Math.min(w, h) * 0.08,
+    cx,
+    cy,
+    Math.max(w, h) * 0.62,
+  );
+  centerGlow.addColorStop(0, "rgba(252, 245, 228, 0.24)");
+  centerGlow.addColorStop(0.58, "rgba(244, 232, 204, 0.05)");
+  centerGlow.addColorStop(1, "rgba(148, 106, 56, 0.14)");
+  ctx.fillStyle = centerGlow;
+  ctx.fillRect(bounds.left - w * 0.12, bounds.top - h * 0.12, w * 1.24, h * 1.24);
+
+  // Three unique, irregular, whisper-soft aged washes near far margins (never tiled!)
+  const uniqueWashes: ReadonlyArray<{ fx: number; fy: number; fr: number; a: number }> = [
+    { fx: 0.11, fy: 0.15, fr: 0.14, a: 0.048 },
+    { fx: 0.89, fy: 0.84, fr: 0.16, a: 0.052 },
+    { fx: 0.86, fy: 0.16, fr: 0.11, a: 0.042 },
+  ];
+  for (const wash of uniqueWashes) {
+    const wx = bounds.left + w * wash.fx;
+    const wy = bounds.top + h * wash.fy;
+    const rx = Math.min(w, h) * wash.fr;
+    const ry = rx * (0.76 + rng() * 0.34);
+    ctx.save();
+    drawOrganicBlotPath(ctx, wx, wy, rx, ry, rng() * 6, rng() * 6, rng() * 6, 0.26);
+    const g = ctx.createRadialGradient(wx, wy, rx * 0.12, wx, wy, Math.max(rx, ry) * 1.25);
+    g.addColorStop(0, `rgba(138, 96, 48, ${(wash.a * 0.45).toFixed(3)})`);
+    g.addColorStop(0.75, `rgba(122, 82, 38, ${wash.a.toFixed(3)})`);
+    g.addColorStop(1, "rgba(104, 68, 30, 0)");
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const isWildernessOrLarger =
+    worldStage === "wilderness_5x" ||
+    worldStage === "continents" ||
+    worldStage === "folded_parchment" ||
+    worldStage === "wooden_table";
+
+  const isContinentOrLarger =
+    worldStage === "continents" ||
+    worldStage === "folded_parchment" ||
+    worldStage === "wooden_table";
+
+  const isMaxMap = worldStage === "wooden_table";
+
+  // 2) Subtle non-repeating wilderness / sea ornamentation on larger maps
+  if (isWildernessOrLarger) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bounds.left, bounds.top, w, h);
+    ctx.clip();
+
+    // Faint antique portolan rhumb lines radiating ONLY from the single bottom-right compass on the max map
+    if (isMaxMap) {
+      const roseR = Math.min(w, h) * 0.052;
+      const roseX = bounds.right - w * 0.088;
+      const roseY = bounds.bottom - h * 0.105;
+      ctx.strokeStyle = "rgba(44, 27, 13, 0.075)";
+      ctx.lineWidth = Math.max(1.2, Math.min(w, h) * 0.0005);
+      const raySpan = Math.hypot(w, h);
+      for (let i = 0; i < 16; i += 1) {
+        const ang = (i / 16) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(roseX + Math.cos(ang) * roseR * 1.15, roseY + Math.sin(ang) * roseR * 1.15);
+        ctx.lineTo(roseX + Math.cos(ang) * raySpan, roseY + Math.sin(ang) * raySpan);
+        ctx.stroke();
+      }
+    }
+
+    // Subtle hand-inked cartographic ornamentation scattered organically in open wilderness / seas
+    const safeClearX = w * (isContinentOrLarger ? 0.12 : 0.21);
+    const safeClearY = h * (isContinentOrLarger ? 0.12 : 0.21);
+    const motifCount = isContinentOrLarger ? 52 : 38;
+    ctx.strokeStyle = "rgba(42, 26, 12, 0.15)";
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    const unit = Math.min(w, h) * 0.0055;
+    ctx.lineWidth = Math.max(1.2, unit * 0.14);
+
+    for (let i = 0; i < motifCount; i += 1) {
+      const mx = bounds.left + w * (0.06 + rng() * 0.88);
+      const my = bounds.top + h * (0.06 + rng() * 0.88);
+      if (Math.abs(mx - cx) < safeClearX && Math.abs(my - cy) < safeClearY) {
+        continue;
+      }
+      if (isContinentOrLarger && i % 2 === 0) {
+        const waveW = unit * (2.6 + rng() * 1.6);
+        const waveH = unit * 0.52;
+        ctx.beginPath();
+        ctx.moveTo(mx - waveW, my);
+        ctx.quadraticCurveTo(mx - waveW * 0.5, my - waveH, mx, my);
+        ctx.quadraticCurveTo(mx + waveW * 0.5, my + waveH, mx + waveW, my);
+        ctx.stroke();
+      } else if (i % 3 === 0) {
+        const hw = unit * (2.4 + rng() * 1.8);
+        const hh = unit * (0.9 + rng() * 0.6);
+        ctx.beginPath();
+        ctx.moveTo(mx - hw, my);
+        ctx.quadraticCurveTo(mx, my - hh * 2, mx + hw, my);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(mx + hw * 0.2, my - hh * 0.8);
+        ctx.lineTo(mx + hw * 0.42, my - hh * 0.25);
+        ctx.moveTo(mx + hw * 0.48, my - hh * 0.55);
+        ctx.lineTo(mx + hw * 0.68, my - hh * 0.15);
+        ctx.stroke();
+      } else {
+        const s = unit * (0.95 + rng() * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(mx - s * 0.8, my);
+        ctx.quadraticCurveTo(mx - s * 1.0, my - s * 0.9, mx - s * 1.3, my - s * 1.1);
+        ctx.moveTo(mx, my);
+        ctx.quadraticCurveTo(mx + s * 0.1, my - s * 1.1, mx + s * 0.25, my - s * 1.4);
+        ctx.moveTo(mx + s * 0.8, my);
+        ctx.quadraticCurveTo(mx + s * 1.0, my - s * 0.85, mx + s * 1.3, my - s * 1.0);
+        ctx.stroke();
+      }
+    }
+
+    // Cartographic degree/league ruler ticks along grand border for Continent & Atlas stages
+    if (isContinentOrLarger) {
+      const tickStep = w / 28;
+      const tickLen = Math.max(10, Math.min(w, h) * 0.008);
+      ctx.strokeStyle = "rgba(36, 22, 11, 0.22)";
+      ctx.lineWidth = Math.max(1.4, tickLen * 0.14);
+      for (let x = bounds.left + tickStep; x < bounds.right - tickStep * 0.5; x += tickStep) {
+        ctx.beginPath();
+        ctx.moveTo(x, bounds.top);
+        ctx.lineTo(x, bounds.top + tickLen);
+        ctx.moveTo(x, bounds.bottom);
+        ctx.lineTo(x, bounds.bottom - tickLen);
+        ctx.stroke();
+      }
+      const vStep = h / 24;
+      for (let y = bounds.top + vStep; y < bounds.bottom - vStep * 0.5; y += vStep) {
+        ctx.beginPath();
+        ctx.moveTo(bounds.left, y);
+        ctx.lineTo(bounds.left + tickLen, y);
+        ctx.moveTo(bounds.right, y);
+        ctx.lineTo(bounds.right - tickLen, y);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // 3) ONLY on the max map (wooden_table): single antique compass rose at bottom-right + Leagues scale bar at bottom-left!
+  if (isMaxMap) {
+    const roseR = Math.min(w, h) * 0.052;
+    drawAntiqueCompassRose(
+      ctx,
+      bounds.right - w * 0.088,
+      bounds.bottom - h * 0.105,
+      roseR,
+      16,
+      0.44,
+    );
+    drawHandInkedScaleBar(
+      ctx,
+      bounds.left + w * 0.042,
+      bounds.bottom - h * 0.056,
+      Math.min(w, h) * 0.125,
+      0.42,
+    );
+  }
+
+  // 4) Non-repeating grand atlas folio fold creases ONLY on Folded Parchment / Wooden Table stages!
+  if (worldStage === "folded_parchment" || worldStage === "wooden_table") {
+    const foldStrength = worldStage === "folded_parchment" ? 1.0 : 0.72;
+    drawSingleAtlasFoldCrease(ctx, true, bounds.left + w * 0.334, bounds.top, bounds.bottom, foldStrength);
+    drawSingleAtlasFoldCrease(ctx, true, bounds.left + w * 0.668, bounds.top, bounds.bottom, foldStrength);
+    drawSingleAtlasFoldCrease(ctx, false, bounds.top + h * 0.502, bounds.left, bounds.right, foldStrength);
+  }
+
+  ctx.restore();
 }
 
 function drawSeamlessInkSmudgesAndFoxing(
@@ -480,13 +644,13 @@ function drawSeamlessInkSmudgesAndFoxing(
   size: number,
   rng: () => number,
 ): void {
-  // Iron-oxide foxing flecks distributed organically and wrapped across tile borders
-  const fleckCount = 190;
+  // Subtle micro-foxing flecks distributed organically with no large repeating blotches or grid seams.
+  const fleckCount = 150;
   for (let i = 0; i < fleckCount; i++) {
     const baseX = rng() * size;
     const baseY = rng() * size;
-    const r = 0.6 + Math.pow(rng(), 2.3) * 2.8;
-    const alpha = 0.04 + rng() * 0.1;
+    const r = 0.5 + Math.pow(rng(), 2.8) * 1.9;
+    const alpha = 0.028 + rng() * 0.068;
     ctx.fillStyle = `rgba(98, 63, 30, ${alpha.toFixed(3)})`;
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
@@ -499,55 +663,6 @@ function drawSeamlessInkSmudgesAndFoxing(
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();
       }
-    }
-  }
-
-  // Sepia ink smudges & tiny accidental nib flecks (wrapped across tile borders)
-  const inkSpots: ReadonlyArray<{ x: number; y: number; scale: number }> = [
-    { x: 0.09, y: 0.76, scale: 1 },
-    { x: 0.91, y: 0.27, scale: 0.85 },
-    { x: 0.23, y: 0.09, scale: 0.72 },
-  ];
-
-  for (const spot of inkSpots) {
-    const baseCx = spot.x * size;
-    const baseCy = spot.y * size;
-    const baseR = size * 0.011 * spot.scale;
-    const p1 = rng() * Math.PI * 2;
-    const p2 = rng() * Math.PI * 2;
-    const p3 = rng() * Math.PI * 2;
-    const maxR = baseR * 2.6;
-
-    for (const ox of [-size, 0, size]) {
-      for (const oy of [-size, 0, size]) {
-        const cx = baseCx + ox;
-        const cy = baseCy + oy;
-        if (cx + maxR < 0 || cx - maxR > size || cy + maxR < 0 || cy - maxR > size) {
-          continue;
-        }
-        ctx.save();
-        drawOrganicBlotPath(ctx, cx, cy, baseR * 1.9, baseR * 1.15, p1, p2, p3, 0.34);
-        const smear = ctx.createRadialGradient(cx, cy, baseR * 0.1, cx, cy, baseR * 2.1);
-        smear.addColorStop(0, "rgba(44, 30, 18, 0.12)");
-        smear.addColorStop(0.55, "rgba(56, 38, 22, 0.055)");
-        smear.addColorStop(1, "rgba(56, 38, 22, 0)");
-        ctx.fillStyle = smear;
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-
-    const droplets = 4 + Math.floor(rng() * 5);
-    for (let d = 0; d < droplets; d++) {
-      const angle = rng() * Math.PI * 2;
-      const dist = baseR * (0.6 + rng() * 3.2);
-      const dr = 0.7 + rng() * 2.0 * spot.scale;
-      const dx = ((baseCx + Math.cos(angle) * dist) % size + size) % size;
-      const dy = ((baseCy + Math.sin(angle) * dist) % size + size) % size;
-      ctx.fillStyle = `rgba(42, 27, 15, ${(0.12 + rng() * 0.18).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(dx, dy, dr, 0, Math.PI * 2);
-      ctx.fill();
     }
   }
 }
@@ -652,84 +767,120 @@ function getOrCreateWoodTableTile(): HTMLCanvasElement {
   if (cachedWoodTile) {
     return cachedWoodTile;
   }
-  const size = 512;
+  const size = 1024;
   const tile = document.createElement("canvas");
   tile.width = size;
   tile.height = size;
   const wctx = tile.getContext("2d");
   if (wctx) {
     const rng = createRng(918273);
-    // Rich warm medieval dark oak base
-    wctx.fillStyle = "#3f2716";
+    wctx.fillStyle = "#362011";
     wctx.fillRect(0, 0, size, size);
 
-    const plankCount = 4;
-    const plankH = size / plankCount;
-    for (let p = 0; p < plankCount; p += 1) {
-      const y0 = p * plankH;
-      const toneShift = (p % 2 === 0 ? 1 : -1) * (5 + rng() * 6);
-      const r = Math.round(66 + toneShift);
-      const g = Math.round(41 + toneShift * 0.72);
-      const b = Math.round(23 + toneShift * 0.45);
+    // Non-uniform hand-hewn medieval oak plank widths summing to 1024px (avoids artificial uniform stripes).
+    const plankHeights = [176, 232, 184, 244, 188];
+    let y0 = 0;
+    for (let p = 0; p < plankHeights.length; p += 1) {
+      const plankH = plankHeights[p]!;
+      const toneShift = (p % 2 === 0 ? 1 : -1) * (4 + rng() * 9) + (rng() - 0.5) * 6;
+      const r = Math.round(62 + toneShift);
+      const g = Math.round(38 + toneShift * 0.72);
+      const b = Math.round(21 + toneShift * 0.45);
       const grad = wctx.createLinearGradient(0, y0, 0, y0 + plankH);
-      grad.addColorStop(0, `rgb(${r + 6}, ${g + 4}, ${b + 2})`);
-      grad.addColorStop(0.5, `rgb(${r}, ${g}, ${b})`);
-      grad.addColorStop(1, `rgb(${r - 9}, ${g - 6}, ${b - 4})`);
+      grad.addColorStop(0, `rgb(${r + 8}, ${g + 5}, ${b + 3})`);
+      grad.addColorStop(0.35, `rgb(${r + 2}, ${g + 1}, ${b})`);
+      grad.addColorStop(0.75, `rgb(${r - 3}, ${g - 2}, ${b - 1})`);
+      grad.addColorStop(1, `rgb(${r - 11}, ${g - 7}, ${b - 4})`);
       wctx.fillStyle = grad;
       wctx.fillRect(0, y0, size, plankH);
 
-      // Periodic wavy horizontal wood grain fibers
-      for (let gIdx = 0; gIdx < 34; gIdx += 1) {
-        const gy = y0 + 4 + rng() * (plankH - 8);
-        const amp = 0.8 + rng() * 2.2;
-        const phase = rng() * Math.PI * 2;
-        const dark = rng() < 0.72;
+      // Rich organic swirling cathedral oak grain fibers (periodic horizontally)
+      const grainLines = Math.round(plankH * 0.34);
+      for (let gIdx = 0; gIdx < grainLines; gIdx += 1) {
+        const gy = y0 + 5 + rng() * (plankH - 10);
+        const amp1 = 1.4 + rng() * 4.2;
+        const amp2 = 0.6 + rng() * 2.1;
+        const p1 = rng() * Math.PI * 2;
+        const p2 = rng() * Math.PI * 2;
+        const dark = rng() < 0.7;
         wctx.strokeStyle = dark
-          ? `rgba(26, 14, 6, ${(0.12 + rng() * 0.16).toFixed(3)})`
-          : `rgba(118, 80, 46, ${(0.08 + rng() * 0.11).toFixed(3)})`;
-        wctx.lineWidth = 0.7 + rng() * 1.4;
+          ? `rgba(22, 11, 5, ${(0.1 + rng() * 0.17).toFixed(3)})`
+          : `rgba(128, 86, 48, ${(0.06 + rng() * 0.1).toFixed(3)})`;
+        wctx.lineWidth = 0.75 + rng() * 1.8;
         wctx.beginPath();
         for (let sx = 0; sx <= size; sx += 16) {
           const t = sx / size;
-          const wy = gy + Math.sin(t * Math.PI * 2 + phase) * amp;
+          const wy =
+            gy +
+            Math.sin(t * Math.PI * 2 + p1) * amp1 +
+            Math.cos(t * Math.PI * 4 + p2) * amp2;
           if (sx === 0) wctx.moveTo(sx, wy);
           else wctx.lineTo(sx, wy);
         }
         wctx.stroke();
       }
 
-      // Subtle wood knot on alternating planks
-      if (p % 2 === 0) {
-        const kx = (0.25 + p * 0.28 + rng() * 0.12) * size;
-        const ky = y0 + plankH * (0.38 + rng() * 0.24);
-        const krx = 16 + rng() * 10;
-        const kry = 6 + rng() * 4;
-        for (let ring = 3; ring >= 1; ring -= 1) {
-          wctx.strokeStyle = `rgba(24, 13, 6, ${(0.18 + ring * 0.05).toFixed(2)})`;
-          wctx.lineWidth = 1.2;
-          wctx.beginPath();
-          wctx.ellipse(kx, ky, (krx * ring) / 3, (kry * ring) / 3, 0, 0, Math.PI * 2);
-          wctx.stroke();
-        }
+      // Organic weathered wood patina patches along each board
+      for (let wIdx = 0; wIdx < 3; wIdx += 1) {
+        const px = rng() * size;
+        const py = y0 + plankH * (0.25 + rng() * 0.5);
+        const pr = 48 + rng() * 76;
+        const patina = wctx.createRadialGradient(px, py, 6, px, py, pr);
+        patina.addColorStop(0, rng() < 0.5 ? "rgba(18, 9, 4, 0.14)" : "rgba(124, 82, 44, 0.08)");
+        patina.addColorStop(1, "rgba(18, 9, 4, 0)");
+        wctx.fillStyle = patina;
+        wctx.fillRect(px - pr, y0, pr * 2, plankH);
       }
 
-      // Plank bevel seam
-      wctx.fillStyle = "rgba(18, 9, 4, 0.56)";
-      wctx.fillRect(0, y0, size, 2.2);
-      wctx.fillStyle = "rgba(138, 96, 58, 0.16)";
-      wctx.fillRect(0, y0 + 2.2, size, 1.4);
-
-      // Vertical plank joint with subtle wrought-iron peg heads
-      const jointX = ((p * 193 + 96) % (size - 80)) + 40;
-      wctx.fillStyle = "rgba(18, 9, 4, 0.45)";
-      wctx.fillRect(jointX, y0 + 2, 1.8, plankH - 2);
-      for (const py of [y0 + 18, y0 + plankH - 18]) {
-        wctx.fillStyle = "rgba(22, 14, 9, 0.65)";
+      // Natural timber knots with concentric grain rings
+      const kx = ((p * 271 + 140 + Math.round(rng() * 140)) % (size - 120)) + 60;
+      const ky = y0 + plankH * (0.34 + rng() * 0.32);
+      const krx = 22 + rng() * 16;
+      const kry = 8 + rng() * 6;
+      for (let ring = 4; ring >= 1; ring -= 1) {
+        wctx.strokeStyle = `rgba(20, 10, 4, ${(0.16 + ring * 0.05).toFixed(2)})`;
+        wctx.lineWidth = 1.3;
         wctx.beginPath();
-        wctx.arc(jointX - 10, py, 3.0, 0, Math.PI * 2);
-        wctx.arc(jointX + 12, py, 3.0, 0, Math.PI * 2);
+        wctx.ellipse(kx, ky, (krx * ring) / 4, (kry * ring) / 4, (rng() - 0.5) * 0.15, 0, Math.PI * 2);
+        wctx.stroke();
+      }
+
+      // Hand-planed beveled plank seam (subtle organic wobble instead of sterile straight line)
+      wctx.strokeStyle = "rgba(14, 7, 3, 0.64)";
+      wctx.lineWidth = 2.8;
+      wctx.beginPath();
+      for (let sx = 0; sx <= size; sx += 32) {
+        const t = sx / size;
+        const sy = y0 + Math.sin(t * Math.PI * 2 + p) * 1.1;
+        if (sx === 0) wctx.moveTo(sx, sy);
+        else wctx.lineTo(sx, sy);
+      }
+      wctx.stroke();
+
+      wctx.strokeStyle = "rgba(142, 98, 58, 0.16)";
+      wctx.lineWidth = 1.4;
+      wctx.beginPath();
+      wctx.moveTo(0, y0 + 2.8);
+      wctx.lineTo(size, y0 + 2.8);
+      wctx.stroke();
+
+      // Staggered vertical plank joint with forged rosehead nail pins
+      const jointX = ((p * 317 + 160) % (size - 140)) + 70;
+      wctx.fillStyle = "rgba(14, 7, 3, 0.5)";
+      wctx.fillRect(jointX, y0 + 2, 2.2, plankH - 2);
+      for (const py of [y0 + 26, y0 + plankH - 26]) {
+        wctx.fillStyle = "rgba(18, 11, 7, 0.72)";
+        wctx.beginPath();
+        wctx.arc(jointX - 14, py, 3.6, 0, Math.PI * 2);
+        wctx.arc(jointX + 16, py, 3.6, 0, Math.PI * 2);
+        wctx.fill();
+        wctx.fillStyle = "rgba(130, 96, 66, 0.22)";
+        wctx.beginPath();
+        wctx.arc(jointX - 15, py - 1, 1.3, 0, Math.PI * 2);
+        wctx.arc(jointX + 15, py - 1, 1.3, 0, Math.PI * 2);
         wctx.fill();
       }
+      y0 += plankH;
     }
   }
   cachedWoodTile = tile;
@@ -908,8 +1059,6 @@ function getOrCreateSeamlessTile(
     drawSeamlessVellumBase(tctx, size);
     drawSeamlessMottledAging(tctx, size, seed);
     drawPaperGrain(tctx, size, size, seed);
-    drawSeamlessTeaStainsAndDirt(tctx, size, rng);
-    drawSeamlessFoldCreases(tctx, size, rng);
     drawSeamlessInkSmudgesAndFoxing(tctx, size, rng);
     tctx.restore();
   }
@@ -965,6 +1114,7 @@ export function renderParchment(
   const cam = options.camera ?? { tx: 0, ty: 0, zoom: 1 };
   const zoom = Math.max(0.05, cam.zoom);
   const surfaceMode = options.surfaceMode ?? "normal";
+  const worldStage = options.worldStage ?? "town_0";
   const sheetBounds = options.sheetBoundsPx;
 
   ctx.save();
@@ -978,7 +1128,7 @@ export function renderParchment(
     const sheetRight = sheetBounds.right + padX;
     const sheetBottom = sheetBounds.bottom + padY;
 
-    // 1) Draw backdrop outside the parchment sheet (dark oak wooden table OR deep folio shadow).
+    // 1) Draw backdrop outside the parchment sheet (hand-hewn oak wooden table OR deep folio shadow).
     if (surfaceMode === "wooden_table") {
       const woodTile = getOrCreateWoodTableTile();
       let cachedWood = cachedWoodPatternByCtx.get(ctx);
@@ -992,19 +1142,17 @@ export function renderParchment(
       if (cachedWood.pattern) {
         ctx.save();
         ctx.translate(cam.tx, cam.ty);
-        // Slightly enlarge wood planks in world space so oak grain looks natural at grand atlas zoom.
-        const woodScale = zoom * 2.2;
+        const woodScale = zoom * 2.1;
         ctx.scale(woodScale, woodScale);
         ctx.fillStyle = cachedWood.pattern;
         const invW = 1 / woodScale;
         ctx.fillRect(-cam.tx * invW - 8, -cam.ty * invW - 8, width * invW + 16, height * invW + 16);
         ctx.restore();
       } else {
-        ctx.fillStyle = "#3f2716";
+        ctx.fillStyle = "#362011";
         ctx.fillRect(0, 0, width, height);
       }
     } else {
-      // Folded parchment rests over a deep warm archival desk backdrop.
       ctx.fillStyle = "#2b1d12";
       ctx.fillRect(0, 0, width, height);
     }
@@ -1015,7 +1163,6 @@ export function renderParchment(
     ctx.scale(zoom, zoom);
 
     if (surfaceMode === "wooden_table") {
-      // Realistic multi-layered shadow cast by the heavy parchment onto the wooden table.
       const shadowOffset = Math.max(18, padX * 0.34);
       ctx.save();
       drawDeckledParchmentRectPath(
@@ -1043,7 +1190,6 @@ export function renderParchment(
       ctx.fill();
       ctx.restore();
 
-      // Clip to deckled parchment sheet and tile crisp vellum grain inside.
       ctx.save();
       drawDeckledParchmentRectPath(
         ctx,
@@ -1066,12 +1212,12 @@ export function renderParchment(
         );
         ctx.restore();
       } else {
-        ctx.fillStyle = "#e6d8b9";
+        ctx.fillStyle = "#e8dac0";
         ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
       }
+      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed);
       ctx.restore();
 
-      // Crisp hand-cut deckled paper rim & warm bevel highlight against the oak table.
       ctx.save();
       drawDeckledParchmentRectPath(
         ctx,
@@ -1089,7 +1235,6 @@ export function renderParchment(
       ctx.stroke();
       ctx.restore();
     } else {
-      // Folded parchment surface: draw folded under-flaps, then clipped crisp vellum sheet, then folded edge creases.
       const foldBand = Math.max(54, padX * 0.68);
       drawFoldedUnderFlaps(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
 
@@ -1109,10 +1254,10 @@ export function renderParchment(
         );
         ctx.restore();
       } else {
-        ctx.fillStyle = "#e6d8b9";
+        ctx.fillStyle = "#e8dac0";
         ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
       }
-      // Overlay fold crease gradients on top of the sheet edges
+      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed);
       drawFoldedInnerCreases(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
       ctx.restore();
     }
@@ -1130,8 +1275,16 @@ export function renderParchment(
     const spanH = height * invScale + 8;
     ctx.fillRect(left, top, spanW, spanH);
     ctx.restore();
+
+    if (sheetBounds) {
+      ctx.save();
+      ctx.translate(cam.tx, cam.ty);
+      ctx.scale(zoom, zoom);
+      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed);
+      ctx.restore();
+    }
   } else {
-    ctx.fillStyle = "#e6d8b9";
+    ctx.fillStyle = "#e8dac0";
     ctx.fillRect(0, 0, width, height);
   }
 

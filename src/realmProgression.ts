@@ -1089,61 +1089,91 @@ export function buildTownBorderSvgPaths(
     }
   }
 
-  // Crisp double-inked corner brackets
-  const arm = 18;
+  // Crisp double-inked calligraphic survey corner brackets + tiny survey diamond pips
+  const arm = 22;
+  const innerArm = 12;
   const cornerTicksD = [
-    `M ${(left - 3).toFixed(1)} ${(top + arm).toFixed(1)} L ${(left - 3).toFixed(1)} ${(top - 3).toFixed(1)} L ${(left + arm).toFixed(1)} ${(top - 3).toFixed(1)}`,
-    `M ${(right - arm).toFixed(1)} ${(top - 3).toFixed(1)} L ${(right + 3).toFixed(1)} ${(top - 3).toFixed(1)} L ${(right + 3).toFixed(1)} ${(top + arm).toFixed(1)}`,
-    `M ${(right + 3).toFixed(1)} ${(bottom - arm).toFixed(1)} L ${(right + 3).toFixed(1)} ${(bottom + 3).toFixed(1)} L ${(right - arm).toFixed(1)} ${(bottom + 3).toFixed(1)}`,
-    `M ${(left + arm).toFixed(1)} ${(bottom + 3).toFixed(1)} L ${(left - 3).toFixed(1)} ${(bottom + 3).toFixed(1)} L ${(left - 3).toFixed(1)} ${(bottom - arm).toFixed(1)}`,
+    `M ${(left - 3.5).toFixed(1)} ${(top + arm).toFixed(1)} L ${(left - 3.5).toFixed(1)} ${(top - 3.5).toFixed(1)} L ${(left + arm).toFixed(1)} ${(top - 3.5).toFixed(1)}`,
+    `M ${(left + 3.5).toFixed(1)} ${(top + innerArm).toFixed(1)} L ${(left + 3.5).toFixed(1)} ${(top + 3.5).toFixed(1)} L ${(left + innerArm).toFixed(1)} ${(top + 3.5).toFixed(1)}`,
+    `M ${(right - arm).toFixed(1)} ${(top - 3.5).toFixed(1)} L ${(right + 3.5).toFixed(1)} ${(top - 3.5).toFixed(1)} L ${(right + 3.5).toFixed(1)} ${(top + arm).toFixed(1)}`,
+    `M ${(right - innerArm).toFixed(1)} ${(top + 3.5).toFixed(1)} L ${(right - 3.5).toFixed(1)} ${(top + 3.5).toFixed(1)} L ${(right - 3.5).toFixed(1)} ${(top + innerArm).toFixed(1)}`,
+    `M ${(right + 3.5).toFixed(1)} ${(bottom - arm).toFixed(1)} L ${(right + 3.5).toFixed(1)} ${(bottom + 3.5).toFixed(1)} L ${(right - arm).toFixed(1)} ${(bottom + 3.5).toFixed(1)}`,
+    `M ${(right - 3.5).toFixed(1)} ${(bottom - innerArm).toFixed(1)} L ${(right - 3.5).toFixed(1)} ${(bottom - 3.5).toFixed(1)} L ${(right - innerArm).toFixed(1)} ${(bottom - 3.5).toFixed(1)}`,
+    `M ${(left + arm).toFixed(1)} ${(bottom + 3.5).toFixed(1)} L ${(left - 3.5).toFixed(1)} ${(bottom + 3.5).toFixed(1)} L ${(left - 3.5).toFixed(1)} ${(bottom - arm).toFixed(1)}`,
+    `M ${(left + innerArm).toFixed(1)} ${(bottom - 3.5).toFixed(1)} L ${(left + 3.5).toFixed(1)} ${(bottom - 3.5).toFixed(1)} L ${(left + 3.5).toFixed(1)} ${(bottom - innerArm).toFixed(1)}`,
   ].join(" ");
 
   return { perimeterD: dashParts.join(" "), cornerTicksD };
 }
 
 /**
- * Builds hand-inked medieval cartography coastline paths (main shoreline + coastal wave ripple hachures).
+ * Builds rich hand-inked medieval cartography coastline paths:
+ * - `outlineD`: organically crinkled dark-sepia dip-pen shoreline
+ * - `innerHatchD`: short interior coastal bluff/relief hachure strokes
+ * - `rippleD`: primary double coastal water-ripple hatching rings
+ * - `rippleOuterD`: delicate third outer sea-ripple whisper ring
  */
 export function buildContinentCoastlineSvgPaths(
   continent: Readonly<ContinentRecord>,
   stageW: number,
   stageH: number,
-): { outlineD: string; rippleD: string } {
+): { outlineD: string; innerHatchD: string; rippleD: string; rippleOuterD: string } {
   const pts = continent.points;
   if (pts.length < 4) {
-    return { outlineD: "", rippleD: "" };
+    return { outlineD: "", innerHatchD: "", rippleD: "", rippleOuterD: "" };
   }
   const n = pts.length - 1; // last === first
-  const px = (p: RoadPoint) => ({ x: p.x * stageW, y: p.y * stageH });
+  const rand = seededRand(hashTownSeed(continent.id));
+  const cx = continent.centroid.x * stageW;
+  const cy = continent.centroid.y * stageH;
 
-  const outlineParts: string[] = [];
-  const start = px(pts[0]!);
-  const last = px(pts[n - 1]!);
-  const startMidX = (last.x + start.x) * 0.5;
-  const startMidY = (last.y + start.y) * 0.5;
-  outlineParts.push(`M ${startMidX.toFixed(1)} ${startMidY.toFixed(1)}`);
+  // Subdivide coastline with subtle deterministic organic cove/headland crinkles so shapes look truly hand-drawn.
+  const pxPts: Array<{ x: number; y: number }> = [];
   for (let i = 0; i < n; i += 1) {
-    const curr = px(pts[i]!);
-    const next = px(pts[(i + 1) % n]!);
-    const mx = (curr.x + next.x) * 0.5;
-    const my = (curr.y + next.y) * 0.5;
-    outlineParts.push(`Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)}`);
+    const a = { x: pts[i]!.x * stageW, y: pts[i]!.y * stageH };
+    const b = { x: pts[(i + 1) % n]!.x * stageW, y: pts[(i + 1) % n]!.y * stageH };
+    pxPts.push(a);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen > 18) {
+      const nx = -dy / segLen;
+      const ny = dx / segLen;
+      const jitter = (rand() - 0.5) * Math.min(18, segLen * 0.16);
+      pxPts.push({
+        x: (a.x + b.x) * 0.5 + nx * jitter,
+        y: (a.y + b.y) * 0.5 + ny * jitter,
+      });
+    }
+  }
+
+  const m = pxPts.length;
+  const outlineParts: string[] = [];
+  const start = pxPts[0]!;
+  const last = pxPts[m - 1]!;
+  outlineParts.push(`M ${((last.x + start.x) * 0.5).toFixed(1)} ${((last.y + start.y) * 0.5).toFixed(1)}`);
+  for (let i = 0; i < m; i += 1) {
+    const curr = pxPts[i]!;
+    const next = pxPts[(i + 1) % m]!;
+    outlineParts.push(
+      `Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${((curr.x + next.x) * 0.5).toFixed(1)} ${((curr.y + next.y) * 0.5).toFixed(1)}`,
+    );
   }
   outlineParts.push("Z");
 
-  // Outward coastal sea-ripple hachures (classic antique map water lines)
-  const cx = continent.centroid.x * stageW;
-  const cy = continent.centroid.y * stageH;
+  // Compute outward unit normals for coastal water-ripple rings and inward relief hachures.
+  const innerHatchParts: string[] = [];
   const rippleParts: string[] = [];
-  const step = Math.max(1, Math.floor(n / 28));
-  for (let i = 0; i < n; i += step) {
-    const a = px(pts[i]!);
-    const b = px(pts[(i + 1) % n]!);
+  const rippleOuterParts: string[] = [];
+
+  const hatchStep = Math.max(1, Math.floor(m / 72));
+  for (let i = 0; i < m; i += hatchStep) {
+    const a = pxPts[i]!;
+    const b = pxPts[(i + 1) % m]!;
     const tx = b.x - a.x;
     const ty = b.y - a.y;
     const len = Math.hypot(tx, ty);
-    if (len < 4) continue;
-    // Outward normal away from centroid
+    if (len < 3) continue;
     let nx = -ty / len;
     let ny = tx / len;
     if ((a.x - cx) * nx + (a.y - cy) * ny < 0) {
@@ -1154,21 +1184,42 @@ export function buildContinentCoastlineSvgPaths(
     const my = (a.y + b.y) * 0.5;
     const ux = tx / len;
     const uy = ty / len;
-    for (const [offset, halfSpan] of [
-      [12, 16],
-      [23, 10],
+
+    // Fine interior shoreline dip-pen relief ticks
+    const tickDepth = 6 + rand() * 8;
+    const slant = (rand() - 0.5) * 3.5;
+    innerHatchParts.push(
+      `M ${(mx - nx * 2.2).toFixed(1)} ${(my - ny * 2.2).toFixed(1)} L ${(mx - nx * tickDepth + ux * slant).toFixed(1)} ${(my - ny * tickDepth + uy * slant).toFixed(1)}`,
+    );
+
+    // Three concentric medieval map coastal sea-ripple strokes hugging coves & headlands
+    const halfSpan = Math.min(26, Math.max(11, len * 0.52));
+    for (const [offset, spanMul, targetArr] of [
+      [11, 1.0, rippleParts],
+      [21, 0.78, rippleParts],
+      [32, 0.54, rippleOuterParts],
     ] as const) {
-      const x1 = mx + nx * offset - ux * halfSpan;
-      const y1 = my + ny * offset - uy * halfSpan;
-      const x2 = mx + nx * (offset + 2.2);
-      const y2 = my + ny * (offset + 2.2);
-      const x3 = mx + nx * offset + ux * halfSpan;
-      const y3 = my + ny * offset + uy * halfSpan;
-      rippleParts.push(
+      if (offset === 32 && i % (hatchStep * 2) !== 0) {
+        continue;
+      }
+      const sp = halfSpan * spanMul;
+      const bow = 2.0 + rand() * 1.4;
+      const x1 = mx + nx * offset - ux * sp;
+      const y1 = my + ny * offset - uy * sp;
+      const x2 = mx + nx * (offset + bow);
+      const y2 = my + ny * (offset + bow);
+      const x3 = mx + nx * offset + ux * sp;
+      const y3 = my + ny * offset + uy * sp;
+      targetArr.push(
         `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${x2.toFixed(1)} ${y2.toFixed(1)} ${x3.toFixed(1)} ${y3.toFixed(1)}`,
       );
     }
   }
 
-  return { outlineD: outlineParts.join(" "), rippleD: rippleParts.join(" ") };
+  return {
+    outlineD: outlineParts.join(" "),
+    innerHatchD: innerHatchParts.join(" "),
+    rippleD: rippleParts.join(" "),
+    rippleOuterD: rippleOuterParts.join(" "),
+  };
 }

@@ -1185,7 +1185,7 @@ export function createParchmentLayer({
     item.className = "parchment-res-counter";
     item.dataset["resource"] = iconId;
     item.tabIndex = 0;
-    const icon = createInkIconElement(iconId, { size: 38, className: "parchment-res-icon" });
+    const icon = createInkIconElement(iconId, { size: 42, className: "parchment-res-icon" });
     const valueEl = document.createElement("span");
     valueEl.className = "parchment-res-value";
     valueEl.textContent = iconId === "res-housing" ? "0/0" : "0";
@@ -1264,7 +1264,7 @@ export function createParchmentLayer({
     btn.setAttribute("aria-checked", "false");
     btn.setAttribute("aria-label", ariaLabel);
     setInkTooltip(btn, tooltipText, "top");
-    btn.appendChild(createInkIconElement(iconId, { size: 44, className: "parchment-dock-icon" }));
+    btn.appendChild(createInkIconElement(iconId, { size: 46, className: "parchment-dock-icon" }));
     return btn;
   };
 
@@ -1360,7 +1360,7 @@ export function createParchmentLayer({
       spec.label,
       spec.tooltip,
       "default",
-      24,
+      28,
     );
     subBtn.classList.add("parchment-pen-sub-btn");
     subBtn.dataset["penMode"] = spec.mode;
@@ -6090,11 +6090,8 @@ export function createParchmentLayer({
     }
 
     for (const continent of realmState.continents) {
-      const { outlineD, rippleD } = buildContinentCoastlineSvgPaths(
-        continent,
-        safeW,
-        safeH,
-      );
+      const { outlineD, innerHatchD, rippleD, rippleOuterD } =
+        buildContinentCoastlineSvgPaths(continent, safeW, safeH);
       if (!outlineD) continue;
 
       const isActive = continent.id === realmState.activeContinentId;
@@ -6105,19 +6102,38 @@ export function createParchmentLayer({
       group.dataset["active"] = isActive ? "true" : "false";
       group.dataset["selected"] = isSelected ? "true" : "false";
 
-      // Clickable landmass hit fill (very subtle parchment tint; multiply-friendly)
+      // Clickable landmass hit fill (subtle warm parchment tone; multiply-friendly)
       const hitFill = document.createElementNS(SVG_NS, "path");
       hitFill.setAttribute("class", "parchment-continent-fill");
       hitFill.setAttribute("d", outlineD);
       group.appendChild(hitFill);
 
-      // Coastal wave hachures
+      // Outer & primary coastal sea-ripple wave hatching rings (non-scaling-stroke stays razor-sharp at world zoom!)
+      if (rippleOuterD) {
+        const ripplesOuter = document.createElementNS(SVG_NS, "path");
+        ripplesOuter.setAttribute("class", "parchment-continent-ripples-outer");
+        ripplesOuter.setAttribute("d", rippleOuterD);
+        ripplesOuter.setAttribute("fill", "none");
+        ripplesOuter.setAttribute("vector-effect", "non-scaling-stroke");
+        group.appendChild(ripplesOuter);
+      }
       if (rippleD) {
         const ripples = document.createElementNS(SVG_NS, "path");
         ripples.setAttribute("class", "parchment-continent-ripples");
         ripples.setAttribute("d", rippleD);
         ripples.setAttribute("fill", "none");
+        ripples.setAttribute("vector-effect", "non-scaling-stroke");
         group.appendChild(ripples);
+      }
+
+      // Interior shoreline dip-pen bluff/cliff hachures
+      if (innerHatchD) {
+        const innerHatch = document.createElementNS(SVG_NS, "path");
+        innerHatch.setAttribute("class", "parchment-continent-inner-hatch");
+        innerHatch.setAttribute("d", innerHatchD);
+        innerHatch.setAttribute("fill", "none");
+        innerHatch.setAttribute("vector-effect", "non-scaling-stroke");
+        group.appendChild(innerHatch);
       }
 
       // Primary hand-inked shoreline
@@ -6125,16 +6141,33 @@ export function createParchmentLayer({
       outline.setAttribute("class", "parchment-continent-outline");
       outline.setAttribute("d", outlineD);
       outline.setAttribute("fill", "none");
+      outline.setAttribute("vector-effect", "non-scaling-stroke");
       group.appendChild(outline);
 
-      // Hand-inked cartographic continent name banner at centroid
+      // Scale-compensated hand-inked cartographic continent name near top-interior of continent
+      const labelY =
+        continent.bounds.minY * safeH +
+        Math.min(
+          (continent.bounds.maxY - continent.bounds.minY) * safeH * 0.2,
+          (continent.centroid.y - continent.bounds.minY) * safeH * 0.55,
+        );
+      const labelPin = document.createElementNS(SVG_NS, "g");
+      labelPin.setAttribute("class", "parchment-continent-label-pin");
+      labelPin.setAttribute(
+        "transform",
+        `translate(${(continent.centroid.x * safeW).toFixed(1)}, ${labelY.toFixed(1)})`,
+      );
+      const labelScale = document.createElementNS(SVG_NS, "g");
+      labelScale.setAttribute("class", "parchment-map-pin-scale");
       const label = document.createElementNS(SVG_NS, "text");
       label.setAttribute("class", "parchment-continent-label");
-      label.setAttribute("x", (continent.centroid.x * safeW).toFixed(1));
-      label.setAttribute("y", (continent.centroid.y * safeH).toFixed(1));
+      label.setAttribute("x", "0");
+      label.setAttribute("y", "0");
       label.setAttribute("text-anchor", "middle");
       label.textContent = isActive ? `✦ ${continent.name} ✦` : continent.name;
-      group.appendChild(label);
+      labelScale.appendChild(label);
+      labelPin.appendChild(labelScale);
+      group.appendChild(labelPin);
 
       group.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0 || activeTool !== "select") {
@@ -6231,27 +6264,89 @@ export function createParchmentLayer({
         perimeter.setAttribute("class", "parchment-town-border");
         perimeter.setAttribute("d", perimeterD);
         perimeter.setAttribute("fill", "none");
+        perimeter.setAttribute("vector-effect", "non-scaling-stroke");
         g.appendChild(perimeter);
 
         const ticks = document.createElementNS(SVG_NS, "path");
         ticks.setAttribute("class", "parchment-town-corners");
         ticks.setAttribute("d", cornerTicksD);
         ticks.setAttribute("fill", "none");
+        ticks.setAttribute("vector-effect", "non-scaling-stroke");
         g.appendChild(ticks);
 
-        // Overview banner title centered near top of the town border
+        // Scale-compensated overview banner above the town border (regional zoom)
+        const bannerPin = document.createElementNS(SVG_NS, "g");
+        bannerPin.setAttribute("class", "parchment-town-banner-pin");
+        bannerPin.setAttribute(
+          "transform",
+          `translate(${(town.centerX * safeW).toFixed(1)}, ${(bounds.minY * safeH).toFixed(1)})`,
+        );
+        const bannerScale = document.createElementNS(SVG_NS, "g");
+        bannerScale.setAttribute("class", "parchment-map-pin-scale");
         const title = document.createElementNS(SVG_NS, "text");
         title.setAttribute("class", "parchment-town-banner-label");
-        title.setAttribute("x", (town.centerX * safeW).toFixed(1));
-        title.setAttribute("y", (bounds.minY * safeH - 18).toFixed(1));
+        title.setAttribute("x", "0");
+        title.setAttribute("y", "-10");
         title.setAttribute("text-anchor", "middle");
         const tierBadge = town.isCapital
           ? town.capitalTier > 0
             ? `★ ${town.name} · Capital ${town.capitalTier}/3`
-            : `★ ${town.name} · ${TOWN_TIER_DIMENSIONS[town.sizeTier].label}`
-          : `${town.name} · ${TOWN_TIER_DIMENSIONS[town.sizeTier].label}`;
+            : `★ ${town.name}`
+          : town.name;
         title.textContent = tierBadge;
-        g.appendChild(title);
+        bannerScale.appendChild(title);
+        bannerPin.appendChild(bannerScale);
+        g.appendChild(bannerPin);
+
+        // Iconic hand-inked medieval World-Map Emblem + proud serif name (shown cleanly at world-map zoom!)
+        const worldPin = document.createElementNS(SVG_NS, "g");
+        worldPin.setAttribute("class", "parchment-town-world-pin");
+        worldPin.setAttribute(
+          "transform",
+          `translate(${(town.centerX * safeW).toFixed(1)}, ${(town.centerY * safeH).toFixed(1)})`,
+        );
+        const pinScale = document.createElementNS(SVG_NS, "g");
+        pinScale.setAttribute("class", "parchment-map-pin-scale");
+
+        const emblemPath = document.createElementNS(SVG_NS, "path");
+        emblemPath.setAttribute("class", "parchment-town-world-emblem");
+        emblemPath.setAttribute("fill", "none");
+        if (town.isCapital) {
+          // Hand-inked medieval Royal Keep with crenellated towers, arched gate & royal pennant
+          emblemPath.setAttribute(
+            "d",
+            "M -15 8 H 15 M -12 8 V -6 H -8 V -3 H -5 V -11 H 5 V -3 H 8 V -6 H 12 V 8 M -4 8 V 1 Q 0 -3 4 1 V 8 M 0 -11 V -19 L 8 -16 L 0 -13",
+          );
+        } else {
+          // Hand-inked medieval Walled Town marker (cartographer ring + twin spires)
+          emblemPath.setAttribute(
+            "d",
+            "M -11 7 H 11 M -8 7 V -2 L -4 -8 L 0 -2 V 7 M 1 7 V -4 L 5 -10 L 9 -4 V 7 M -13 11 Q 0 13 13 11",
+          );
+        }
+        pinScale.appendChild(emblemPath);
+
+        const worldLabel = document.createElementNS(SVG_NS, "text");
+        worldLabel.setAttribute(
+          "class",
+          town.isCapital
+            ? "parchment-town-world-label parchment-town-world-label--capital"
+            : "parchment-town-world-label",
+        );
+        worldLabel.setAttribute("x", "0");
+        worldLabel.setAttribute("y", town.isCapital ? "25" : "23");
+        worldLabel.setAttribute("text-anchor", "middle");
+        worldLabel.textContent = town.isCapital ? `★ ${town.name}` : town.name;
+        pinScale.appendChild(worldLabel);
+
+        const underline = document.createElementNS(SVG_NS, "path");
+        underline.setAttribute("class", "parchment-town-world-underline");
+        underline.setAttribute("fill", "none");
+        underline.setAttribute("d", "M -26 29 Q 0 26.5 26 29");
+        pinScale.appendChild(underline);
+
+        worldPin.appendChild(pinScale);
+        g.appendChild(worldPin);
 
         townsSvgLayer.appendChild(g);
       }
@@ -8426,16 +8521,13 @@ export function createParchmentLayer({
     return {
       camera: { tx, ty, zoom },
       surfaceMode,
-      ...(surfaceMode !== "normal"
-        ? {
-            sheetBoundsPx: {
-              left: renderedBoundary.minX * stageW,
-              top: renderedBoundary.minY * stageH,
-              right: renderedBoundary.maxX * stageW,
-              bottom: renderedBoundary.maxY * stageH,
-            },
-          }
-        : {}),
+      worldStage: realmState.worldStage,
+      sheetBoundsPx: {
+        left: renderedBoundary.minX * stageW,
+        top: renderedBoundary.minY * stageH,
+        right: renderedBoundary.maxX * stageW,
+        bottom: renderedBoundary.maxY * stageH,
+      },
     };
   };
 
@@ -8509,10 +8601,19 @@ export function createParchmentLayer({
       stage.dataset["zoomLod"] = nextLod;
     }
 
-    // Zoom-out town overview LOD: hide fine NPCs, display crisp borders around each town, and enable whole-town clicking.
-    const nextTownOverview = isTownOverviewLod(zoom, realmState.worldStage)
-      ? "true"
-      : "false";
+    // 3-tier Cartographic Map LOD ("detail" -> "overview" -> "world") + live inverse-zoom scale for crisp map pins & labels.
+    const invZoomClamped = clamp(1 / Math.max(0.07, zoom), 0.72, 12.5);
+    stage.style.setProperty("--map-inv-zoom", invZoomClamped.toFixed(4));
+
+    const isOverview = isTownOverviewLod(zoom, realmState.worldStage);
+    const nextMapLod: "detail" | "overview" | "world" =
+      isOverview && zoom < 0.28 ? "world" : isOverview ? "overview" : "detail";
+    if (stage.dataset["mapLod"] !== nextMapLod) {
+      stage.dataset["mapLod"] = nextMapLod;
+    }
+
+    // Zoom-out town overview LOD: hide fine NPCs, display crisp borders/emblems around each town, and enable whole-town clicking.
+    const nextTownOverview = isOverview ? "true" : "false";
     if (stage.dataset["townOverview"] !== nextTownOverview) {
       stage.dataset["townOverview"] = nextTownOverview;
       renderTownsLayer();
@@ -10797,6 +10898,14 @@ export function createParchmentLayer({
     }
     if (item.element.dataset["role"] !== item.role) {
       item.element.dataset["role"] = item.role;
+    }
+    const nextWildItem =
+      item.role === "structure" &&
+      isPointInWilderness(item.centerX, item.centerY, realmState)
+        ? "true"
+        : "false";
+    if (item.element.dataset["inWilderness"] !== nextWildItem) {
+      item.element.dataset["inWilderness"] = nextWildItem;
     }
     const nextBusy = item.busyAction ? "true" : "false";
     if (item.element.dataset["busy"] !== nextBusy) {
@@ -13470,17 +13579,21 @@ export function createParchmentLayer({
     const startWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
 
     if (activeTool !== "draw" || isCameraTutorialActive()) {
-      // At zoom-out overview LOD, clicking inside any town selects the whole town instead of individual structures.
+      // At zoom-out overview/world LOD, clicking inside any town (or its world-map emblem/label) selects the whole town.
       if (
         activeTool === "select" &&
         !isCameraTutorialActive() &&
         isTownOverviewLod(camera.zoom, realmState.worldStage)
       ) {
-        const hitTown = findTownContainingPoint(
-          startWorld.x,
-          startWorld.y,
-          realmState.towns,
-        );
+        const directTownId =
+          tgt instanceof SVGElement
+            ? tgt.closest<SVGGElement>(".parchment-town-group")?.dataset["townId"]
+            : undefined;
+        const hitTown =
+          (directTownId
+            ? realmState.towns.find((t) => t.id === directTownId)
+            : undefined) ??
+          findTownContainingPoint(startWorld.x, startWorld.y, realmState.towns);
         if (hitTown) {
           selectTown(hitTown.id);
           return;

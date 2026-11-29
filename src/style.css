@@ -35,7 +35,7 @@ body {
   pointer-events: none;
 }
 
-/* Minimal hand-drawn ink fullscreen icon (no button box or text bubble) */
+/* Clean background-free hand-drawn ink fullscreen icon */
 .hud-corner {
   position: fixed;
   top: 14px;
@@ -56,11 +56,13 @@ body {
   justify-content: center;
   padding: 2px;
   border: none;
+  outline: none;
   border-radius: 0;
   background: transparent;
-  color: #1c1007;
+  box-shadow: none;
+  color: #160c05;
   cursor: pointer;
-  opacity: 0.84;
+  opacity: 0.9;
   transition:
     opacity 150ms ease,
     transform 120ms ease;
@@ -69,7 +71,7 @@ body {
 .fullscreen-btn:hover,
 .fullscreen-btn:focus-visible {
   opacity: 1;
-  transform: scale(1.06);
+  transform: scale(1.08);
   outline: none;
 }
 
@@ -453,28 +455,40 @@ body {
   -webkit-user-drag: none;
 }
 
-/* Top-Left Icon-Based Resource Counters (floating ink icons + compact numbers, no box/bubble) */
+/* Top-Left Background-Free Hand-Inked Resource Counters (clean dark-sepia ink, no box/wallpaper) */
 .parchment-resource-hud {
   position: fixed;
-  top: 10px;
-  left: 16px;
+  top: 12px;
+  left: 18px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
-  gap: 20px;
+  gap: 22px;
   padding: 2px 0;
   border: none;
+  outline: none;
   background: transparent;
-  color: #1c1007;
+  box-shadow: none;
+  color: #160c05;
   font-family: inherit;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
 
+/* Keep background-free ink HUD readable even when resting over the dark oak wooden table edge */
+[data-surface-mode="wooden_table"] .parchment-resource-hud,
+[data-surface-mode="folded"] .parchment-resource-hud,
+[data-surface-mode="wooden_table"] .parchment-tool-dock,
+[data-surface-mode="folded"] .parchment-tool-dock,
+[data-surface-mode="wooden_table"] .fullscreen-btn,
+[data-surface-mode="folded"] .fullscreen-btn {
+  filter: drop-shadow(0 0 4px rgba(246, 237, 214, 0.88)) drop-shadow(0 0 1px rgba(246, 237, 214, 0.95));
+}
+
 .parchment-res-counter {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 2px 1px;
   cursor: help;
   transition: transform 160ms ease;
@@ -486,11 +500,11 @@ body {
 }
 
 .parchment-res-value {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.015em;
   line-height: 1;
-  color: #1a0e06;
+  color: #140a03;
   transition: color 180ms ease;
 }
 
@@ -610,31 +624,34 @@ body {
   display: none;
 }
 
-/* Bottom Centered Box-Free Floating Ink Tool Row & Popover Host */
+/* Bottom Centered Hand-Inked Cartographer Tool Dock & Status Toast */
 .parchment-dock-host {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: 16px;
   transform: translateX(-50%);
   z-index: 14;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   pointer-events: none;
 }
 
-/* Quiet Transient Status Toast (hidden when idle so parchment stays clear) */
+/* Clear Hand-Inked Transient Status Toast (hidden when idle so parchment stays clean) */
 .parchment-status-toast {
-  max-width: min(440px, calc(100vw - 120px));
-  padding: 3px 10px;
-  border-top: 1px solid rgba(36, 22, 11, 0.42);
-  border-bottom: 1px solid rgba(36, 22, 11, 0.42);
-  background: rgba(239, 227, 198, 0.9);
-  color: #211308;
+  max-width: min(520px, calc(100vw - 100px));
+  padding: 6px 16px;
+  border: 1.5px solid rgba(36, 22, 11, 0.72);
+  outline: 1px solid rgba(36, 22, 11, 0.18);
+  outline-offset: -3px;
+  background: rgba(247, 239, 218, 0.95);
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.2);
+  color: #1a0e05;
   font-family: inherit;
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.38;
   text-align: center;
   pointer-events: none;
 }
@@ -644,19 +661,18 @@ body {
 }
 
 .parchment-status-toast[data-tone="warning"] {
-  border-top-color: rgba(124, 34, 16, 0.65);
-  border-bottom-color: rgba(124, 34, 16, 0.65);
-  background: rgba(244, 226, 206, 0.94);
+  border-color: rgba(124, 34, 16, 0.78);
+  background: rgba(248, 231, 212, 0.97);
   color: #721d0c;
-  font-weight: 600;
+  font-weight: 700;
 }
 
-/* Box-Free Floating Hand-Inked Tool Row (sits directly on the weathered parchment) */
+/* Box-Free Floating Hand-Inked Tool Row (no background wallpaper — crisp ink directly on map) */
 .parchment-tool-dock {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 16px;
   padding: 2px 6px;
   border: none;
   outline: none;
@@ -668,7 +684,7 @@ body {
 .parchment-dock-group {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }
 
 .parchment-dock-loop-group[hidden] {
@@ -677,11 +693,11 @@ body {
 
 .parchment-dock-divider {
   display: inline-block;
-  width: 1px;
-  height: 28px;
+  width: 1.5px;
+  height: 30px;
   margin: 0 4px;
-  background: rgba(36, 22, 11, 0.34);
-  transform: rotate(4deg);
+  background: rgba(36, 22, 11, 0.42);
+  transform: rotate(3deg);
 }
 
 .parchment-dock-btn {
@@ -690,16 +706,17 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 46px;
-  height: 52px;
+  min-width: 52px;
+  height: 56px;
   padding: 2px 4px 8px;
   border: none;
   border-radius: 0;
   background: transparent;
-  color: #1c1007;
+  box-shadow: none;
+  color: #160c05;
   font-family: inherit;
   cursor: pointer;
-  opacity: 0.78;
+  opacity: 0.84;
   transition:
     opacity 130ms ease,
     transform 120ms ease;
@@ -716,7 +733,7 @@ body {
   background-repeat: no-repeat;
   background-position: center;
   background-size: 100% 100%;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 6'%3E%3Cpath d='M1 4.2 Q12 1.2 24 3.4 Q30 4.3 35 2.1' fill='none' stroke='%231c1007' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 6'%3E%3Cpath d='M1 4.2 Q12 1.2 24 3.4 Q30 4.3 35 2.1' fill='none' stroke='%231c1007' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E");
   opacity: 0;
   transform: scaleX(0.6);
   pointer-events: none;
@@ -728,13 +745,13 @@ body {
 .parchment-dock-btn:hover,
 .parchment-dock-btn:focus-visible {
   opacity: 1;
-  transform: translateY(-1.5px);
+  transform: translateY(-2px);
   outline: none;
 }
 
 .parchment-dock-btn:hover::before,
 .parchment-dock-btn:focus-visible::before {
-  opacity: 0.42;
+  opacity: 0.48;
   transform: scaleX(0.92);
 }
 
@@ -744,7 +761,7 @@ body {
 }
 
 .parchment-dock-btn[data-active="true"]::before {
-  opacity: 0.96;
+  opacity: 0.98;
   transform: scaleX(1.06);
 }
 
@@ -757,8 +774,9 @@ body {
 }
 
 .parchment-dock-glyph-btn {
-  min-width: 28px;
-  font-size: 16px;
+  min-width: 34px;
+  height: 46px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: 0;
 }
@@ -992,18 +1010,18 @@ body {
 
 .parchment-dock-pen-mode-pip {
   position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 20px;
-  height: 20px;
+  right: -2px;
+  bottom: -2px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  border: 1.2px solid rgba(36, 22, 11, 0.72);
-  background: rgba(244, 234, 206, 0.96);
+  border: 1.6px solid rgba(36, 22, 11, 0.85);
+  background: rgba(248, 240, 218, 0.98);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  box-shadow: 0 1px 0 rgba(36, 22, 11, 0.22);
+  box-shadow: 0 1.5px 0 rgba(36, 22, 11, 0.25);
 }
 
 .parchment-dock-pen-mode-pip[hidden] {
@@ -1029,10 +1047,12 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 5px 8px;
+  gap: 11px;
+  padding: 4px 6px;
   border: none;
+  outline: none;
   background: transparent;
+  box-shadow: none;
   pointer-events: auto;
   z-index: 24;
   animation: penSubmenuPop 160ms cubic-bezier(0.22, 0.85, 0.35, 1) forwards;
@@ -1043,13 +1063,14 @@ body {
 }
 
 .parchment-pen-sub-btn {
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
 }
 
 .parchment-pen-sub-btn[data-active="true"] {
   background: #e2cfa0;
-  border-width: 2px;
+  border-width: 2.2px;
+  border-color: #160c05;
   transform: translateY(-2px);
 }
 
@@ -2960,57 +2981,75 @@ body {
   pointer-events: none;
 }
 
+/* Scale-compensated SVG pin wrapper so emblems & medieval map names stay dead-center and crisp as you zoom out */
+.parchment-map-pin-scale {
+  transform: scale(var(--map-inv-zoom, 1));
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
 .parchment-continent-group {
   pointer-events: auto;
   cursor: pointer;
 }
 
+/* Keep continent interiors 100% clean transparent parchment (never darken insides!) */
 .parchment-continent-fill {
-  fill: rgba(152, 114, 62, 0.045);
-  transition: fill 180ms ease;
-}
-
-.parchment-continent-group[data-active="true"] .parchment-continent-fill,
-.parchment-continent-group[data-selected="true"] .parchment-continent-fill {
-  fill: rgba(132, 92, 42, 0.09);
+  fill: transparent;
 }
 
 .parchment-continent-outline {
-  stroke: #24160b;
-  stroke-width: 5.5px;
+  stroke: #1f1208;
+  stroke-width: 2.6px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.92;
+  opacity: 0.95;
   transition: stroke-width 180ms ease, stroke 180ms ease;
 }
 
 .parchment-continent-group[data-active="true"] .parchment-continent-outline,
 .parchment-continent-group[data-selected="true"] .parchment-continent-outline {
-  stroke: #170d06;
-  stroke-width: 7.5px;
+  stroke: #120903;
+  stroke-width: 3.4px;
 }
 
 .parchment-continent-ripples {
-  stroke: #3c2512;
-  stroke-width: 2.2px;
+  stroke: #341e0d;
+  stroke-width: 1.15px;
   stroke-linecap: round;
-  opacity: 0.56;
+  opacity: 0.52;
+}
+
+.parchment-continent-ripples-outer {
+  stroke: #462a14;
+  stroke-width: 0.9px;
+  stroke-linecap: round;
+  opacity: 0.32;
+}
+
+.parchment-continent-inner-hatch {
+  stroke: #26160a;
+  stroke-width: 1.05px;
+  stroke-linecap: round;
+  opacity: 0.44;
 }
 
 .parchment-continent-label {
-  fill: #24160b;
+  fill: #1f1107;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 38px;
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
-  opacity: 0.62;
+  opacity: 0.72;
   pointer-events: none;
   user-select: none;
+  transition: opacity 220ms ease;
 }
 
-.parchment-continent-group[data-active="true"] .parchment-continent-label {
-  opacity: 0.88;
+.parchment-continent-group[data-active="true"] .parchment-continent-label,
+[data-map-lod="world"] .parchment-continent-label {
+  opacity: 0.92;
 }
 
 .parchment-continent-trace {
@@ -3041,15 +3080,15 @@ body {
   stroke-width: 4.5px;
 }
 
-/* Town Perimeter Borders & Overview Banners */
+/* Town Perimeter Borders, Overview Banners & Iconic World-Map Emblems */
 .parchment-town-group {
   pointer-events: none;
 }
 
+/* Never darken town interiors */
 .parchment-town-hit {
   fill: transparent;
   pointer-events: none;
-  transition: fill 180ms ease;
 }
 
 [data-town-overview="true"][data-tool="select"] .parchment-town-hit {
@@ -3057,54 +3096,63 @@ body {
   cursor: pointer;
 }
 
-[data-town-overview="true"] .parchment-town-group[data-selected="true"] .parchment-town-hit,
-[data-town-overview="true"][data-tool="select"] .parchment-town-group:hover .parchment-town-hit {
-  fill: rgba(138, 96, 44, 0.085);
-}
-
 .parchment-town-border {
   stroke: #24160b;
-  stroke-width: 2.6px;
+  stroke-width: 1.5px;
   stroke-linecap: round;
-  opacity: 0.52;
+  opacity: 0.56;
   transition: opacity 220ms ease, stroke-width 220ms ease;
 }
 
 .parchment-town-corners {
   stroke: #24160b;
-  stroke-width: 3.4px;
+  stroke-width: 2.0px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.72;
+  opacity: 0.78;
   transition: opacity 220ms ease, stroke-width 220ms ease;
 }
 
 .parchment-town-group[data-capital="true"] .parchment-town-border,
 .parchment-town-group[data-capital="true"] .parchment-town-corners {
-  stroke: #1d1007;
+  stroke: #1a0e05;
 }
 
-[data-town-overview="true"] .parchment-town-border {
-  opacity: 0.94;
-  stroke-width: 4.4px;
+[data-map-lod="overview"] .parchment-town-border {
+  opacity: 0.88;
+  stroke-width: 1.8px;
 }
 
-[data-town-overview="true"] .parchment-town-corners {
-  opacity: 1;
-  stroke-width: 5.4px;
+[data-map-lod="overview"] .parchment-town-corners {
+  opacity: 0.98;
+  stroke-width: 2.3px;
+}
+
+/* At grand World-Map zoom, fade out boxy town borders and showcase iconic medieval settlement emblems & bold names! */
+[data-map-lod="world"] .parchment-town-border,
+[data-map-lod="world"] .parchment-town-corners {
+  opacity: 0.12;
+  stroke-width: 1.1px;
+}
+
+[data-map-lod="world"] .parchment-town-group[data-selected="true"] .parchment-town-border,
+[data-map-lod="world"] .parchment-town-group[data-selected="true"] .parchment-town-corners,
+[data-map-lod="world"][data-tool="select"] .parchment-town-group:hover .parchment-town-border {
+  opacity: 0.58;
+  stroke-width: 1.6px;
 }
 
 .parchment-town-group[data-selected="true"] .parchment-town-border,
 .parchment-town-group[data-selected="true"] .parchment-town-corners {
   opacity: 1;
   stroke: #140a04;
-  stroke-width: 5.8px;
+  stroke-width: 2.5px;
 }
 
 .parchment-town-banner-label {
-  fill: #24160b;
+  fill: #1b0f06;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 26px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.06em;
   opacity: 0;
@@ -3113,9 +3161,79 @@ body {
   transition: opacity 220ms ease;
 }
 
-[data-town-overview="true"] .parchment-town-banner-label,
-.parchment-town-group[data-selected="true"] .parchment-town-banner-label {
+[data-map-lod="overview"] .parchment-town-banner-label {
   opacity: 0.96;
+}
+
+/* Iconic Medieval Castle/Town World-Map Pins (visible in World-Map zoom!) */
+.parchment-town-world-pin {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms ease;
+}
+
+[data-map-lod="world"] .parchment-town-world-pin {
+  opacity: 1;
+}
+
+[data-map-lod="world"][data-tool="select"] .parchment-town-world-pin {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.parchment-town-world-emblem {
+  stroke: #1a0e05;
+  stroke-width: 2.1px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.parchment-town-world-label {
+  fill: #160c04;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.parchment-town-world-label--capital {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.parchment-town-world-underline {
+  stroke: #24160b;
+  stroke-width: 1.35px;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
+/* 3-Tier Cartographic LOD Transitions for Roads, Structures & NPCs */
+.parchment-roads-layer {
+  transition: opacity 240ms ease;
+}
+
+[data-map-lod="overview"] .parchment-roads-layer {
+  opacity: 0.48;
+}
+
+/* Medieval world maps don't show tiny pixelated village roads! */
+[data-map-lod="world"] .parchment-roads-layer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.parchment-item[data-role="structure"] {
+  transition: opacity 240ms ease;
+}
+
+/* In World-Map view, hide tiny town buildings (represented by the Town/Capital map emblem) while keeping Wilderness Nature! */
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-in-wilderness="false"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 /* Town Founding Ghost Preview (Level-1 Footprint + Outer Max Level-2 Clearance Halo) */
@@ -3672,19 +3790,22 @@ body {
 /* Top-Left Royal Quest List written directly on parchment beneath the resource bar (no background box) */
 .parchment-quest-list {
   position: fixed;
-  top: 74px;
+  top: 76px;
   left: 18px;
   z-index: 14;
-  width: min(296px, calc(100vw - 36px));
+  width: min(312px, calc(100vw - 40px));
   padding: 2px 0;
   border: none;
   outline: none;
   background: transparent;
   box-shadow: none;
-  color: #160c04;
+  color: #140a03;
+  text-shadow:
+    0 1px 0 rgba(246, 237, 214, 0.92),
+    0 0 8px rgba(238, 224, 192, 0.72);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   pointer-events: auto;
   transition: opacity 440ms ease, transform 440ms cubic-bezier(0.22, 0.85, 0.35, 1);
 }
