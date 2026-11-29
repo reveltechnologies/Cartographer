@@ -902,6 +902,20 @@ body {
   pointer-events: none;
 }
 
+.parchment-art-layer[data-tool="select"] .parchment-road-hit {
+  pointer-events: stroke;
+  cursor: grab;
+}
+
+.parchment-art-layer[data-tool="select"] .parchment-road-group:hover {
+  filter: drop-shadow(0 0 2.5px rgba(79, 37, 8, 0.5));
+}
+
+.stage[data-dragging-road="true"],
+.stage[data-dragging-road="true"] .parchment-road-hit {
+  cursor: grabbing !important;
+}
+
 .parchment-art-layer[data-tool="erase"] .parchment-road-hit {
   pointer-events: stroke;
   cursor: pointer;
@@ -909,6 +923,32 @@ body {
 
 .parchment-art-layer[data-tool="erase"] .parchment-road-group:hover {
   filter: drop-shadow(0 0 3px rgba(138, 32, 14, 0.72));
+}
+
+.parchment-road-selection-dock {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.parchment-road-selection-dock[hidden] {
+  display: none;
+}
+
+.parchment-road-selected-outline {
+  stroke-dasharray: 7 5;
+  pointer-events: none;
+}
+
+.parchment-road-junctions {
+  pointer-events: none;
 }
 
 /* Live Traced Road Path Preview (visible only while drawing/confirming a Road path) */
@@ -920,15 +960,8 @@ body {
   pointer-events: none;
 }
 
-.parchment-road-preview-bed {
-  stroke: rgba(96, 62, 28, 0.14);
-  stroke-width: 18px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .parchment-road-preview-line {
-  stroke: rgba(36, 22, 11, 0.78);
+  stroke: rgba(31, 18, 8, 0.84);
   stroke-width: 2px;
   stroke-dasharray: 6 5;
   stroke-linecap: round;
@@ -936,9 +969,17 @@ body {
 }
 
 .parchment-road-preview-end {
-  fill: #24160b;
+  fill: #1f1208;
   stroke: #efe3c6;
   stroke-width: 1.5px;
+}
+
+.parchment-road-snap-ring {
+  fill: none;
+  stroke: #1f1208;
+  stroke-width: 1.8px;
+  stroke-dasharray: 3.5 2.5;
+  stroke-linecap: round;
 }
 
 /* Ink Pen Circular Sub-Menu above Bottom Dock Pen Button */

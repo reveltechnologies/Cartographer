@@ -79,6 +79,7 @@ import {
   checkHousingCapacity,
   checkPlacementCapacity,
   clampNonNegativeBundle,
+  computeDeltaCost,
   computeFallbackNpcDraft,
   computeFallbackNpcFit,
   computeFallbackStructureEconomy,
@@ -147,10 +148,15 @@ import {
   computePolylineLength,
   computeRoadCost,
   findRoadFollowingPath,
+  findRoadSnapTarget,
   inferRoadStyleKind,
+  isClosedRoadLoop,
+  isRoadEndpointConnected,
   ROAD_PROMPT_SUGGESTIONS,
   samplePolylineAtFraction,
+  sampleRoadPointAndTangent,
   simplifyAndResampleRoadPath,
+  snapAndCurveRoadEndpointsToNetwork,
   type ParchmentRoad,
   type RoadPoint,
 } from "./roadNetwork";
@@ -1687,6 +1693,40 @@ export function createParchmentLayer({
   );
   roadControlsBar.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
+  // --- World-Anchored Selected Road Action Ring (Edit/Re-generate, Drag to Move, Delete) ---
+  const roadSelectionDock = document.createElement("div");
+  roadSelectionDock.id = "parchment-road-selection-dock";
+  roadSelectionDock.className = "parchment-road-selection-dock";
+  roadSelectionDock.hidden = true;
+
+  const roadSelectionCaption = document.createElement("div");
+  roadSelectionCaption.className = "parchment-action-caption";
+
+  const roadSelectionRing = document.createElement("div");
+  roadSelectionRing.className = "parchment-action-ring";
+  roadSelectionRing.setAttribute("role", "toolbar");
+  roadSelectionRing.setAttribute("aria-label", "Selected road actions");
+
+  const roadEditBtn = createActionCircleButton(
+    ACTION_GLYPHS.redraw,
+    "Edit or re-generate road style",
+    "Edit road prompt / sketch & re-generate",
+    "primary",
+  );
+  roadEditBtn.dataset["roadAction"] = "edit";
+
+  const roadDeleteBtn = createActionCircleButton(
+    ACTION_GLYPHS.erase,
+    "Delete road",
+    "Delete road from parchment (Delete)",
+    "danger",
+  );
+  roadDeleteBtn.dataset["roadAction"] = "delete";
+
+  roadSelectionRing.append(roadEditBtn, roadDeleteBtn);
+  roadSelectionDock.append(roadSelectionCaption, roadSelectionRing);
+  roadSelectionDock.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+
   // --- Uncommitted Preview Confirm / Cancel Bar (resource icons + grants + circular confirm/cancel) ---
   const previewConfirmCard = document.createElement("div");
   previewConfirmCard.className = "parchment-confirm-card";
@@ -2034,6 +2074,7 @@ export function createParchmentLayer({
     regionModeRing,
     regionControlsBar,
     roadControlsBar,
+    roadSelectionDock,
     previewConfirmCard,
     selectionBox,
   );
@@ -2484,13 +2525,33 @@ export function createParchmentLayer({
     | {
         pointerId: number;
         points: RoadPoint[];
+        snapTarget?:
+          | {
+              point: RoadPoint;
+              kind: "existing-road" | "self-start" | "self-road";
+            }
+          | undefined;
+        pauseTimer?: number | undefined;
       }
     | undefined;
   let pendingRoad:
     | {
         points: RoadPoint[];
+        closed: boolean;
         generating: boolean;
         sketchOpen: boolean;
+        editingRoadId?: string;
+      }
+    | undefined;
+  let selectedRoadId: string | null = null;
+  let roadDragState:
+    | {
+        roadId: string;
+        pointerId: number;
+        startClientX: number;
+        startClientY: number;
+        originPoints: RoadPoint[];
+        moved: boolean;
       }
     | undefined;
   let roadSketchPad: RegionSketchPadController | undefined;
@@ -3529,12 +3590,12 @@ export function createParchmentLayer({
         questPanRow.item.hidden = false;
         questPanRow.item.dataset["state"] = questPanDone ? "done" : "active";
         questPanRow.check.textContent = questPanDone ? "✓" : "1";
-        questPanRow.hintEl.hidden = questPanDone;
+        questPanRow.hintEl.hidden = false;
 
         questZoomRow.item.hidden = false;
         questZoomRow.item.dataset["state"] = questZoomDone ? "done" : "active";
         questZoomRow.check.textContent = questZoomDone ? "✓" : "2";
-        questZoomRow.hintEl.hidden = questZoomDone;
+        questZoomRow.hintEl.hidden = false;
         return;
       }
 
@@ -3546,7 +3607,7 @@ export function createParchmentLayer({
         questCastleRow.item.hidden = false;
         questCastleRow.item.dataset["state"] = hasCastle ? "done" : "active";
         questCastleRow.check.textContent = hasCastle ? "✓" : "1";
-        questCastleRow.hintEl.hidden = hasCastle;
+        questCastleRow.hintEl.hidden = false;
 
         questRulerRow.item.hidden = false;
         questRulerRow.item.dataset["state"] = hasRuler
@@ -3555,7 +3616,7 @@ export function createParchmentLayer({
             ? "active"
             : "locked";
         questRulerRow.check.textContent = hasRuler ? "✓" : "2";
-        questRulerRow.hintEl.hidden = !hasCastle || hasRuler;
+        questRulerRow.hintEl.hidden = !hasCastle;
         quest2ActionBtn.hidden = !hasCastle || hasRuler;
 
         if (!hasCastle) {
@@ -3573,17 +3634,17 @@ export function createParchmentLayer({
       questInspectRow.item.hidden = false;
       questInspectRow.item.dataset["state"] = questInspectDone ? "done" : "active";
       questInspectRow.check.textContent = questInspectDone ? "✓" : "1";
-      questInspectRow.hintEl.hidden = questInspectDone;
+      questInspectRow.hintEl.hidden = false;
 
       questPenModesRow.item.hidden = false;
       questPenModesRow.item.dataset["state"] = questPenModesDone ? "done" : "active";
       questPenModesRow.check.textContent = questPenModesDone ? "✓" : "2";
-      questPenModesRow.hintEl.hidden = questPenModesDone;
+      questPenModesRow.hintEl.hidden = false;
 
       questCraftRow.item.hidden = false;
       questCraftRow.item.dataset["state"] = questCraftDone ? "done" : "active";
       questCraftRow.check.textContent = questCraftDone ? "✓" : "3";
-      questCraftRow.hintEl.hidden = questCraftDone;
+      questCraftRow.hintEl.hidden = false;
     };
 
     const desiredChapter: QuestChapterId = progression.sandboxMode
@@ -3862,6 +3923,76 @@ export function createParchmentLayer({
     return res.waypoints;
   };
 
+  const translateRoadPointsClamped = (
+    originPoints: ReadonlyArray<RoadPoint>,
+    deltaX: number,
+    deltaY: number,
+  ): RoadPoint[] => {
+    const pad = 0.012;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const p of originPoints) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const minDx = targetBoundary.minX + pad - minX;
+    const maxDx = targetBoundary.maxX - pad - maxX;
+    const minDy = targetBoundary.minY + pad - minY;
+    const maxDy = targetBoundary.maxY - pad - maxY;
+    const clampedDx = minDx <= maxDx ? clamp(deltaX, minDx, maxDx) : 0;
+    const clampedDy = minDy <= maxDy ? clamp(deltaY, minDy, maxDy) : 0;
+    return originPoints.map((p) => ({
+      x: p.x + clampedDx,
+      y: p.y + clampedDy,
+    }));
+  };
+
+  const updateSelectedRoadOverlay = (): void => {
+    if (!selectedRoadId || pendingRoad || pendingPreview) {
+      roadSelectionDock.hidden = true;
+      return;
+    }
+    const road = roads.get(selectedRoadId);
+    if (!road || road.points.length < 2) {
+      selectedRoadId = null;
+      roadSelectionDock.hidden = true;
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const mid = samplePolylineAtFraction(road.points, 0.5);
+    roadSelectionCaption.textContent = `${road.label} · drag to move`;
+    roadSelectionDock.hidden = false;
+    const dockX = clamp(
+      mid.x * stageW,
+      targetBoundary.minX * stageW + 64,
+      targetBoundary.maxX * stageW - 64,
+    );
+    const dockY = clamp(
+      mid.y * stageH - 28,
+      targetBoundary.minY * stageH + 42,
+      targetBoundary.maxY * stageH - 12,
+    );
+    roadSelectionDock.style.transform = `translate3d(${dockX.toFixed(1)}px, ${dockY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+  };
+
+  const selectRoad = (id: string | null): void => {
+    const next = id && roads.has(id) ? id : null;
+    if (next) {
+      selectItem(null);
+    }
+    if (selectedRoadId === next) {
+      updateSelectedRoadOverlay();
+      return;
+    }
+    selectedRoadId = next;
+    renderRoadsLayer();
+    updateSelectedRoadOverlay();
+  };
+
   const renderRoadsLayer = (): void => {
     const { width: stageW, height: stageH } = getStageSize();
     const safeW = Math.max(1, Math.round(stageW));
@@ -3869,90 +4000,253 @@ export function createParchmentLayer({
     roadsSvgLayer.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
     roadsSvgLayer.replaceChildren();
 
+    const allRoads = Array.from(roads.values());
+    if (allRoads.length === 0) {
+      return;
+    }
+
     const SVG_NS = "http://www.w3.org/2000/svg";
-    for (const road of roads.values()) {
-      const details = buildRoadInkDetails(road, safeW, safeH);
-      if (!details.centerD) {
-        continue;
+    const structureAnchors: RoadPoint[] = [];
+    for (const lm of getLandmarks()) {
+      if (lm.role === "structure") {
+        structureAnchors.push({ x: lm.centerX, y: lm.centerY });
+        if (lm.anchors?.door && lm.widthRatio && lm.heightRatio) {
+          structureAnchors.push({
+            x: lm.centerX + (lm.anchors.door.x - 0.5) * lm.widthRatio,
+            y: lm.centerY + (lm.anchors.door.y - 0.5) * lm.heightRatio,
+          });
+        }
       }
+    }
+
+    // Precompute road details + endpoint connectivity once (includes self-connections like P-loops!).
+    const prepared = allRoads
+      .map((road) => {
+        const details = buildRoadInkDetails(road, safeW, safeH);
+        if (!details.centerD) {
+          return undefined;
+        }
+        const otherRoads = allRoads.filter((r) => r.id !== road.id);
+        const startConnected =
+          details.closed ||
+          isRoadEndpointConnected(road.points[0]!, otherRoads, structureAnchors, {
+            points: road.points,
+            isStart: true,
+          });
+        const endConnected =
+          details.closed ||
+          isRoadEndpointConnected(
+            road.points[road.points.length - 1]!,
+            otherRoads,
+            structureAnchors,
+            { points: road.points, isStart: false },
+          );
+        return { road, details, startConnected, endConnected };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+
+    // --- Fast 3-Pass Painter Pipeline (zero SVG <mask> buffers, ~5 DOM nodes per road -> locked 60fps!) ---
+    // Pass 1: Outer dark-sepia ink contours for ALL roads (rounded joins seamlessly curve bends & junctions).
+    const outerLayer = document.createElementNS(SVG_NS, "g");
+    outerLayer.setAttribute("class", "parchment-roads-outer");
+    for (const { details } of prepared) {
+      const outer = document.createElementNS(SVG_NS, "path");
+      outer.setAttribute("d", details.centerD);
+      outer.setAttribute("fill", "none");
+      outer.setAttribute("stroke", details.accentStroke);
+      outer.setAttribute("stroke-width", (details.widthPx + 3.4).toFixed(1));
+      outer.setAttribute("stroke-opacity", "0.92");
+      outer.setAttribute("stroke-linecap", "round");
+      outer.setAttribute("stroke-linejoin", "round");
+      outerLayer.appendChild(outer);
+    }
+
+    // Pass 2: Pure #ffffff road core cutout (vanishes into weathered parchment via multiply,
+    // automatically fusing ALL X-crossings, T-junctions, P-loops, and circles with zero inner crossing lines!).
+    const coreLayer = document.createElementNS(SVG_NS, "g");
+    coreLayer.setAttribute("class", "parchment-roads-core");
+    for (const { road, details, startConnected, endConnected } of prepared) {
+      const core = document.createElementNS(SVG_NS, "path");
+      core.setAttribute("d", details.centerD);
+      core.setAttribute("fill", "none");
+      core.setAttribute("stroke", "#ffffff");
+      core.setAttribute("stroke-width", Math.max(8, details.widthPx - 0.6).toFixed(1));
+      core.setAttribute("stroke-linecap", "round");
+      core.setAttribute("stroke-linejoin", "round");
+      coreLayer.appendChild(core);
+
+      // For genuinely unconnected dead-end tips (NOT loops or self-connections!), open the blunt pill cap
+      // cleanly with a tiny #ffffff tip-cut and draw lightweight drying-ink tapering nib strokes.
+      const addDryingEnd = (isStart: boolean): void => {
+        const sample = sampleRoadPointAndTangent(
+          road.points,
+          isStart ? 0 : 1,
+          safeW,
+          safeH,
+          false,
+        );
+        const outX = isStart ? -sample.ux : sample.ux;
+        const outY = isStart ? -sample.uy : sample.uy;
+        const nx = -outY;
+        const ny = outX;
+        const halfW = details.widthPx * 0.5;
+        const cutW = halfW + 4.5;
+
+        // Open the rounded end cap so the road tapers open instead of terminating in a blunt pill cap.
+        const c0x = sample.x - outX * 2.5 - nx * cutW;
+        const c0y = sample.y - outY * 2.5 - ny * cutW;
+        const c1x = sample.x - outX * 2.5 + nx * cutW;
+        const c1y = sample.y - outY * 2.5 + ny * cutW;
+        const c2x = sample.x + outX * (halfW + 6) + nx * cutW;
+        const c2y = sample.y + outY * (halfW + 6) + ny * cutW;
+        const c3x = sample.x + outX * (halfW + 6) - nx * cutW;
+        const c3y = sample.y + outY * (halfW + 6) - ny * cutW;
+        const capCut = document.createElementNS(SVG_NS, "polygon");
+        capCut.setAttribute(
+          "points",
+          `${c0x.toFixed(1)},${c0y.toFixed(1)} ${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${c3x.toFixed(1)},${c3y.toFixed(1)}`,
+        );
+        capCut.setAttribute("fill", "#ffffff");
+        coreLayer.appendChild(capCut);
+
+        // Lightweight drying-ink tapered nib flicks (3 short segments per rail: 0.68 -> 0.36 -> 0.14 opacity).
+        const stages: ReadonlyArray<{
+          t0: number;
+          t1: number;
+          inward: number;
+          w: number;
+          op: number;
+        }> = [
+          { t0: -2.2, t1: 7.5, inward: 0.5, w: 1.6, op: 0.68 },
+          { t0: 10.5, t1: 18.5, inward: 1.8, w: 1.15, op: 0.38 },
+          { t0: 21.5, t1: 27.0, inward: 3.1, w: 0.8, op: 0.16 },
+        ];
+        for (const st of stages) {
+          const dParts: string[] = [];
+          for (const side of [-1, 1]) {
+            const r0 = halfW + 0.6 - st.inward * 0.4;
+            const r1 = halfW + 0.6 - st.inward;
+            const x0 = sample.x + outX * st.t0 + nx * (side * r0);
+            const y0 = sample.y + outY * st.t0 + ny * (side * r0);
+            const x1 = sample.x + outX * st.t1 + nx * (side * r1);
+            const y1 = sample.y + outY * st.t1 + ny * (side * r1);
+            dParts.push(`M ${x0.toFixed(1)} ${y0.toFixed(1)} L ${x1.toFixed(1)} ${y1.toFixed(1)}`);
+          }
+          const taper = document.createElementNS(SVG_NS, "path");
+          taper.setAttribute("d", dParts.join(" "));
+          taper.setAttribute("fill", "none");
+          taper.setAttribute("stroke", details.accentStroke);
+          taper.setAttribute("stroke-width", String(st.w));
+          taper.setAttribute("stroke-opacity", String(st.op));
+          taper.setAttribute("stroke-linecap", "round");
+          coreLayer.appendChild(taper);
+        }
+      };
+
+      if (!startConnected) addDryingEnd(true);
+      if (!endConnected) addDryingEnd(false);
+    }
+
+    // Pass 3: Combined rich hand-inked surface textures, inner borders, selection outline & hit targets.
+    const detailLayer = document.createElementNS(SVG_NS, "g");
+    detailLayer.setAttribute("class", "parchment-roads-details");
+    for (const { road, details } of prepared) {
+      const isSelected = selectedRoadId === road.id;
       const group = document.createElementNS(SVG_NS, "g");
       group.setAttribute("class", "parchment-road-group");
       group.dataset["roadId"] = road.id;
       group.dataset["styleKind"] = road.styleKind;
+      group.dataset["selected"] = isSelected ? "true" : "false";
 
-      // Subtle parchment road bed tint
-      const bed = document.createElementNS(SVG_NS, "path");
-      bed.setAttribute("d", details.centerD);
-      bed.setAttribute("fill", "none");
-      bed.setAttribute("stroke", details.fillTint);
-      bed.setAttribute("stroke-width", details.widthPx.toFixed(1));
-      bed.setAttribute("stroke-linecap", "round");
-      bed.setAttribute("stroke-linejoin", "round");
-      group.appendChild(bed);
-
-      // Optional royal carpet ornate inner trim
       if (details.innerLeftD && details.innerRightD) {
-        for (const innerD of [details.innerLeftD, details.innerRightD]) {
-          const inner = document.createElementNS(SVG_NS, "path");
-          inner.setAttribute("d", innerD);
-          inner.setAttribute("fill", "none");
-          inner.setAttribute("stroke", details.accentStroke);
-          inner.setAttribute("stroke-width", "1.1");
-          inner.setAttribute("stroke-opacity", "0.62");
-          inner.setAttribute("stroke-linecap", "round");
-          group.appendChild(inner);
-        }
+        const inner = document.createElementNS(SVG_NS, "path");
+        inner.setAttribute("d", `${details.innerLeftD} ${details.innerRightD}`);
+        inner.setAttribute("fill", "none");
+        inner.setAttribute("stroke", details.accentStroke);
+        inner.setAttribute("stroke-width", "1.1");
+        inner.setAttribute("stroke-opacity", "0.72");
+        inner.setAttribute("stroke-linecap", "round");
+        inner.setAttribute("stroke-linejoin", "round");
+        group.appendChild(inner);
       }
 
-      // Hand-inked outer left & right road borders
-      for (const railD of [details.leftRailD, details.rightRailD]) {
-        if (!railD) continue;
-        const rail = document.createElementNS(SVG_NS, "path");
-        rail.setAttribute("d", railD);
-        rail.setAttribute("fill", "none");
-        rail.setAttribute("stroke", details.accentStroke);
-        rail.setAttribute("stroke-width", "1.65");
-        rail.setAttribute("stroke-opacity", "0.86");
-        rail.setAttribute("stroke-linecap", "round");
-        rail.setAttribute("stroke-linejoin", "round");
-        group.appendChild(rail);
+      if (details.primaryTextureD) {
+        const primaryTex = document.createElementNS(SVG_NS, "path");
+        primaryTex.setAttribute("class", "parchment-road-tex");
+        primaryTex.setAttribute("d", details.primaryTextureD);
+        primaryTex.setAttribute("fill", "none");
+        primaryTex.setAttribute("stroke", details.accentStroke);
+        primaryTex.setAttribute("stroke-width", "1.25");
+        primaryTex.setAttribute("stroke-opacity", "0.78");
+        primaryTex.setAttribute("stroke-linecap", "round");
+        primaryTex.setAttribute("stroke-linejoin", "round");
+        group.appendChild(primaryTex);
       }
 
-      // Hand-inked surface details (cobbles, ruts, planks, carpet lattice)
-      for (const texD of details.texturePaths) {
-        const tex = document.createElementNS(SVG_NS, "path");
-        tex.setAttribute("class", "parchment-road-tex");
-        tex.setAttribute("d", texD);
-        tex.setAttribute("fill", "none");
-        tex.setAttribute("stroke", details.accentStroke);
-        tex.setAttribute("stroke-width", "1.15");
-        tex.setAttribute("stroke-opacity", "0.56");
-        tex.setAttribute("stroke-linecap", "round");
-        group.appendChild(tex);
+      if (details.fineHatchD) {
+        const fineHatch = document.createElementNS(SVG_NS, "path");
+        fineHatch.setAttribute("class", "parchment-road-tex");
+        fineHatch.setAttribute("d", details.fineHatchD);
+        fineHatch.setAttribute("fill", "none");
+        fineHatch.setAttribute("stroke", details.accentStroke);
+        fineHatch.setAttribute("stroke-width", "0.85");
+        fineHatch.setAttribute("stroke-opacity", "0.52");
+        fineHatch.setAttribute("stroke-linecap", "round");
+        fineHatch.setAttribute("stroke-linejoin", "round");
+        group.appendChild(fineHatch);
       }
 
-      // Optional F13-generated custom motif swatch tiles stamped smoothly along the curve
-      if (road.swatchSvg) {
+      // Optional pre-rasterized PNG bitmap swatch for custom sketched/novel road motifs (fast GPU blit).
+      if (road.swatchSvg && !road.swatchSvg.startsWith("data:image/svg+xml")) {
         const totalPx = computePolylineLength(
           road.points.map((p) => ({ x: p.x * safeW, y: p.y * safeH })),
+          details.closed,
         );
-        const stampSize = Math.max(14, Math.min(26, details.widthPx * 0.85));
-        const stampCount = Math.max(2, Math.min(22, Math.floor(totalPx / (stampSize * 1.45))));
-        for (let i = 1; i < stampCount; i += 1) {
-          const pt = samplePolylineAtFraction(road.points, i / stampCount);
+        const stampSize = Math.max(14, Math.min(24, details.widthPx * 0.82));
+        const stampCount = Math.max(
+          2,
+          Math.min(18, Math.floor(totalPx / (stampSize * 1.45))),
+        );
+        const startI = details.closed ? 0 : 1;
+        const endI = details.closed ? stampCount : stampCount - 1;
+        for (let i = startI; i < endI; i += 1) {
+          const sample = sampleRoadPointAndTangent(
+            road.points,
+            i / stampCount,
+            safeW,
+            safeH,
+            details.closed,
+          );
           const img = document.createElementNS(SVG_NS, "image");
+          img.setAttribute("class", "parchment-road-tex");
           img.setAttribute("href", road.swatchSvg);
-          img.setAttribute("x", (pt.x * safeW - stampSize * 0.5).toFixed(1));
-          img.setAttribute("y", (pt.y * safeH - stampSize * 0.5).toFixed(1));
+          img.setAttribute("x", (sample.x - stampSize * 0.5).toFixed(1));
+          img.setAttribute("y", (sample.y - stampSize * 0.5).toFixed(1));
           img.setAttribute("width", stampSize.toFixed(1));
           img.setAttribute("height", stampSize.toFixed(1));
-          img.setAttribute("opacity", "0.75");
+          img.setAttribute(
+            "transform",
+            `rotate(${sample.angleDeg.toFixed(1)} ${sample.x.toFixed(1)} ${sample.y.toFixed(1)})`,
+          );
+          img.setAttribute("opacity", "0.78");
           img.setAttribute("preserveAspectRatio", "xMidYMid meet");
           group.appendChild(img);
         }
       }
 
-      // Wide transparent pointer hit path so Erase tool can cleanly remove a road
+      if (isSelected) {
+        const selHighlight = document.createElementNS(SVG_NS, "path");
+        selHighlight.setAttribute("class", "parchment-road-selected-outline");
+        selHighlight.setAttribute("d", details.centerD);
+        selHighlight.setAttribute("fill", "none");
+        selHighlight.setAttribute("stroke", "#4f2508");
+        selHighlight.setAttribute("stroke-width", (details.widthPx + 6).toFixed(1));
+        selHighlight.setAttribute("stroke-opacity", "0.28");
+        selHighlight.setAttribute("stroke-linecap", "round");
+        selHighlight.setAttribute("stroke-linejoin", "round");
+        group.appendChild(selHighlight);
+      }
+
       const hit = document.createElementNS(SVG_NS, "path");
       hit.setAttribute("class", "parchment-road-hit");
       hit.setAttribute("d", details.centerD);
@@ -3962,17 +4256,35 @@ export function createParchmentLayer({
       hit.setAttribute("stroke-linecap", "round");
       hit.setAttribute("stroke-linejoin", "round");
       hit.addEventListener("pointerdown", (ev) => {
-        if (activeTool === "erase" && ev.button === 0) {
+        if (ev.button !== 0) {
+          return;
+        }
+        if (activeTool === "erase") {
           ev.stopPropagation();
           const label = road.label;
           removeRoad(road.id);
           showStatusMessage(`Erased road "${label}".`, "info", 2200);
+          return;
+        }
+        if (activeTool === "select" && !pendingPreview && !pendingRoad) {
+          ev.stopPropagation();
+          selectRoad(road.id);
+          roadDragState = {
+            roadId: road.id,
+            pointerId: ev.pointerId,
+            startClientX: ev.clientX,
+            startClientY: ev.clientY,
+            originPoints: road.points.map((p) => ({ x: p.x, y: p.y })),
+            moved: false,
+          };
+          stage.dataset["draggingRoad"] = "true";
         }
       });
       group.appendChild(hit);
-
-      roadsSvgLayer.appendChild(group);
+      detailLayer.appendChild(group);
     }
+
+    roadsSvgLayer.append(outerLayer, coreLayer, detailLayer);
   };
 
   const removeRoad = (id: string): boolean => {
@@ -3980,6 +4292,10 @@ export function createParchmentLayer({
       return false;
     }
     roads.delete(id);
+    if (selectedRoadId === id) {
+      selectedRoadId = null;
+      roadSelectionDock.hidden = true;
+    }
     renderRoadsLayer();
     retargetAllNpcRuntimes();
     emitChange();
@@ -5390,11 +5706,13 @@ export function createParchmentLayer({
     if (nextTool === "draw") {
       // Draw mode focuses purely on region/road creation without editing placed objects.
       selectItem(null);
+      selectRoad(null);
       if (activePenMode !== "road" && !pendingRegion) {
         openContextualCatalog("structure");
       }
     } else if (nextTool === "erase") {
       selectItem(null);
+      selectRoad(null);
       dismissPendingRoad();
       setCatalogOpen(false);
     } else if (nextTool === "select") {
@@ -5991,7 +6309,11 @@ export function createParchmentLayer({
     },
   });
 
-  const renderRoadPreviewSvg = (points: ReadonlyArray<RoadPoint>): void => {
+  const renderRoadPreviewSvg = (
+    points: ReadonlyArray<RoadPoint>,
+    closed = false,
+    snapPoint?: RoadPoint,
+  ): void => {
     if (points.length < 2) {
       roadPreviewSvg.style.display = "none";
       roadPreviewSvg.replaceChildren();
@@ -6004,17 +6326,12 @@ export function createParchmentLayer({
     roadPreviewSvg.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
     roadPreviewSvg.replaceChildren();
 
+    const isLoop = closed || isClosedRoadLoop(points);
     const SVG_NS = "http://www.w3.org/2000/svg";
-    const d = buildSmoothRoadPathD(points, safeW, safeH);
+    const d = buildSmoothRoadPathD(points, safeW, safeH, isLoop);
     if (!d) {
       return;
     }
-
-    const bed = document.createElementNS(SVG_NS, "path");
-    bed.setAttribute("class", "parchment-road-preview-bed");
-    bed.setAttribute("d", d);
-    bed.setAttribute("fill", "none");
-    roadPreviewSvg.appendChild(bed);
 
     const center = document.createElementNS(SVG_NS, "path");
     center.setAttribute("class", "parchment-road-preview-line");
@@ -6022,19 +6339,34 @@ export function createParchmentLayer({
     center.setAttribute("fill", "none");
     roadPreviewSvg.appendChild(center);
 
-    const first = points[0]!;
-    const last = points[points.length - 1]!;
-    for (const pt of [first, last]) {
-      const dot = document.createElementNS(SVG_NS, "circle");
-      dot.setAttribute("class", "parchment-road-preview-end");
-      dot.setAttribute("cx", (pt.x * safeW).toFixed(1));
-      dot.setAttribute("cy", (pt.y * safeH).toFixed(1));
-      dot.setAttribute("r", "3.5");
-      roadPreviewSvg.appendChild(dot);
+    if (!isLoop) {
+      const first = points[0]!;
+      const last = points[points.length - 1]!;
+      for (const pt of [first, last]) {
+        const dot = document.createElementNS(SVG_NS, "circle");
+        dot.setAttribute("class", "parchment-road-preview-end");
+        dot.setAttribute("cx", (pt.x * safeW).toFixed(1));
+        dot.setAttribute("cy", (pt.y * safeH).toFixed(1));
+        dot.setAttribute("r", "3.5");
+        roadPreviewSvg.appendChild(dot);
+      }
+    }
+
+    // Crisp hand-inked snap/bind indicator ring when magnetized to an existing road or self-point
+    if (snapPoint) {
+      const ring = document.createElementNS(SVG_NS, "circle");
+      ring.setAttribute("class", "parchment-road-snap-ring");
+      ring.setAttribute("cx", (snapPoint.x * safeW).toFixed(1));
+      ring.setAttribute("cy", (snapPoint.y * safeH).toFixed(1));
+      ring.setAttribute("r", "9");
+      roadPreviewSvg.appendChild(ring);
     }
   };
 
   const dismissPendingRoad = (): void => {
+    if (roadTraceState?.pauseTimer !== undefined) {
+      window.clearTimeout(roadTraceState.pauseTimer);
+    }
     pendingRoad = undefined;
     roadTraceState = undefined;
     roadPreviewSvg.style.display = "none";
@@ -6079,7 +6411,13 @@ export function createParchmentLayer({
     const rawText = roadPromptInput.value.trim();
     const hasSketch = roadSketchPad?.hasInk() ?? false;
     const styleKind = inferRoadStyleKind(rawText || "dirty road");
-    const estCost = computeRoadCost(pendingRoad.points, styleKind);
+    const baseEstCost = computeRoadCost(pendingRoad.points, styleKind);
+    const editingExisting = pendingRoad.editingRoadId
+      ? roads.get(pendingRoad.editingRoadId)
+      : undefined;
+    const estCost = editingExisting
+      ? computeDeltaCost(editingExisting.cost, baseEstCost, REDRAW_COST.ink)
+      : baseEstCost;
 
     roadSketchWrap.hidden = !pendingRoad.sketchOpen;
     roadSketchPad?.setInteractive(pendingRoad.sketchOpen && !isBusy);
@@ -6225,7 +6563,7 @@ export function createParchmentLayer({
         inferredLabel.charAt(0).toUpperCase() + inferredLabel.slice(1);
       const styleKind = inferRoadStyleKind(`${rawText} ${inferredLabel}`);
       const baseRoadCost = computeRoadCost(roadDraft.points, styleKind);
-      const finalCost: ResourceBundle =
+      const totalRoadCost: ResourceBundle =
         evalRes && evalRes.ok
           ? {
               ink: Math.max(
@@ -6242,6 +6580,12 @@ export function createParchmentLayer({
               ),
             }
           : baseRoadCost;
+      const editingExisting = roadDraft.editingRoadId
+        ? roads.get(roadDraft.editingRoadId)
+        : undefined;
+      const finalCost: ResourceBundle = editingExisting
+        ? computeDeltaCost(editingExisting.cost, totalRoadCost, REDRAW_COST.ink)
+        : totalRoadCost;
 
       const spent = spendResources(progression, finalCost);
       if (!spent.ok) {
@@ -6255,50 +6599,81 @@ export function createParchmentLayer({
         return;
       }
 
-      // Optionally ink a custom road motif swatch via F13 when user provided custom road art or custom style.
+      // For custom sketches or novel custom road styles, ask F13 to ink a custom motif and rasterize it
+      // ONCE to a lightweight 48x48 PNG bitmap (avoiding slow SVG-in-SVG re-rasterization at 60fps).
       let swatchSvg: string | undefined;
       if (generateItem && (referenceImage || styleKind === "custom")) {
+        const roadDrawPrompt =
+          (evalRes && evalRes.ok && evalRes.data.evaluation.drawingPrompt?.trim()) ||
+          (rawText ? `${rawText} paving pattern tile` : `${inferredLabel} road texture tile`);
         const drawRes = await generateItem({
-          subject: `${inferredLabel} surface texture motif`,
+          subject: roadDrawPrompt,
           category: "landmark",
           ...(referenceImage !== undefined ? { referenceImage } : {}),
           scale: activeScale,
           tier: MIN_STRUCTURE_TIER,
           role: "structure",
-          bypassCache: Boolean(referenceImage),
+          bypassCache: Boolean(referenceImage || editingExisting),
         }).catch(() => undefined);
         if (drawRes && drawRes.ok) {
           try {
-            swatchSvg = prepareSvgForParchment(drawRes.data.svg, {
+            const preparedSwatch = prepareSvgForParchment(drawRes.data.svg, {
               monochromeInk: true,
               silhouetteCutout: false,
-            }).dataUrl;
+            });
+            const rasterized = await svgRasterCache.rasterize(
+              preparedSwatch.dataUrl,
+              48,
+              48,
+              preparedSwatch.aspectRatio,
+              1,
+            );
+            swatchSvg = rasterized?.url;
           } catch {
             swatchSvg = undefined;
           }
         }
       }
 
-      const roadId = `parchment-road-${nextRoadIdCounter++}`;
+      // Snap & gently curve open road endpoints onto any nearby existing road so crossings & T-junctions blend naturally.
+      const otherRoads = Array.from(roads.values()).filter(
+        (r) => r.id !== editingExisting?.id,
+      );
+      const isClosedLoop = roadDraft.closed || isClosedRoadLoop(roadDraft.points);
+      const finalPoints = isClosedLoop
+        ? roadDraft.points.map((p) => ({ x: p.x, y: p.y }))
+        : snapAndCurveRoadEndpointsToNetwork(roadDraft.points, otherRoads, false);
+
+      const roadId = editingExisting?.id ?? `parchment-road-${nextRoadIdCounter++}`;
       const newRoad: ParchmentRoad = {
         id: roadId,
         label: cleanLabel,
         prompt: promptText,
         styleKind,
-        points: roadDraft.points.map((p) => ({ x: p.x, y: p.y })),
+        points: finalPoints,
+        closed: isClosedLoop,
         widthRatio:
           styleKind === "royal_carpet"
             ? 0.028
             : styleKind === "cobblestone" || styleKind === "stone"
               ? 0.025
               : 0.021,
-        cost: { ...finalCost },
+        cost: { ...totalRoadCost },
         summary:
           evalRes && evalRes.ok && evalRes.data.evaluation.summary
             ? evalRes.data.evaluation.summary
             : `${cleanLabel} connecting parchment landmarks`,
-        ...(swatchSvg !== undefined ? { swatchSvg } : {}),
-        createdAt: Date.now(),
+        ...(swatchSvg !== undefined
+          ? { swatchSvg }
+          : editingExisting?.swatchSvg && !referenceImage && rawText === editingExisting.prompt
+            ? { swatchSvg: editingExisting.swatchSvg }
+            : {}),
+        ...(referenceImage !== undefined
+          ? { referenceImage }
+          : editingExisting?.referenceImage !== undefined && !hadSketch
+            ? { referenceImage: editingExisting.referenceImage }
+            : {}),
+        createdAt: editingExisting?.createdAt ?? Date.now(),
       };
 
       roads.set(roadId, newRoad);
@@ -6310,6 +6685,7 @@ export function createParchmentLayer({
       activeInkPen.finish();
       dismissPendingRoad();
       renderRoadsLayer();
+      updateSelectedRoadOverlay();
       retargetAllNpcRuntimes();
       syncNpcHungerStates();
       if (!progression.sandboxMode) {
@@ -6319,9 +6695,11 @@ export function createParchmentLayer({
       emitProgressionChange();
       emitChange();
       showStatusMessage(
-        `Laid "${cleanLabel}" — NPCs will follow connected roads between places.`,
+        editingExisting
+          ? `Updated road "${cleanLabel}" in place.`
+          : `Laid "${cleanLabel}" — click any road in Select mode to move, edit, or delete it.`,
         "info",
-        3600,
+        3800,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to create road.";
@@ -6368,7 +6746,8 @@ export function createParchmentLayer({
   roadCancelBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     dismissPendingRoad();
-    showStatusMessage("Cancelled traced road.", "info", 1800);
+    updateSelectedRoadOverlay();
+    showStatusMessage("Cancelled road edit.", "info", 1800);
   });
 
   roadControlsBar.addEventListener("submit", (ev) => {
@@ -6376,6 +6755,115 @@ export function createParchmentLayer({
     ev.stopPropagation();
     void submitPendingRoad();
   });
+
+  const startEditSelectedRoad = (roadId: string): void => {
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is currently drawing — wait for it to return before editing a road.",
+        "info",
+        3000,
+      );
+      return;
+    }
+    const road = roads.get(roadId);
+    if (!road) {
+      return;
+    }
+    roadSelectionDock.hidden = true;
+    pendingRoad = {
+      points: road.points.map((p) => ({ x: p.x, y: p.y })),
+      closed: Boolean(road.closed ?? isClosedRoadLoop(road.points)),
+      generating: false,
+      sketchOpen: Boolean(road.referenceImage),
+      editingRoadId: road.id,
+    };
+    renderRoadPreviewSvg(pendingRoad.points, pendingRoad.closed);
+    roadSketchPad?.clear();
+    if (pendingRoad.sketchOpen) {
+      roadSketchPad?.resize(164, 86);
+      if (road.referenceImage) {
+        void roadSketchPad?.loadImageOntoCanvas(road.referenceImage);
+      }
+    }
+    roadPromptInput.value = road.prompt;
+    roadErrorEl.textContent = "";
+    roadErrorEl.hidden = true;
+    roadControlsBar.hidden = false;
+    syncPendingRoadUi();
+    roadPromptInput.focus();
+  };
+
+  roadEditBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (selectedRoadId) {
+      startEditSelectedRoad(selectedRoadId);
+    }
+  });
+
+  roadDeleteBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (selectedRoadId) {
+      const label = roads.get(selectedRoadId)?.label ?? "road";
+      removeRoad(selectedRoadId);
+      showStatusMessage(`Deleted road "${label}".`, "info", 2200);
+    }
+  });
+
+  const onWindowPointerMoveRoadDrag = (event: PointerEvent): void => {
+    if (!roadDragState || roadDragState.pointerId !== event.pointerId) {
+      return;
+    }
+    const road = roads.get(roadDragState.roadId);
+    if (!road) {
+      roadDragState = undefined;
+      delete stage.dataset["draggingRoad"];
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const z = Math.max(0.1, camera.zoom);
+    const dxNorm = (event.clientX - roadDragState.startClientX) / Math.max(stageW * z, 1);
+    const dyNorm = (event.clientY - roadDragState.startClientY) / Math.max(stageH * z, 1);
+    if (
+      !roadDragState.moved &&
+      Math.hypot(
+        event.clientX - roadDragState.startClientX,
+        event.clientY - roadDragState.startClientY,
+      ) >= 3
+    ) {
+      roadDragState.moved = true;
+    }
+    if (!roadDragState.moved) {
+      return;
+    }
+    road.points = translateRoadPointsClamped(roadDragState.originPoints, dxNorm, dyNorm);
+    renderRoadsLayer();
+    updateSelectedRoadOverlay();
+  };
+
+  const endRoadDrag = (event: PointerEvent): void => {
+    if (!roadDragState || roadDragState.pointerId !== event.pointerId) {
+      return;
+    }
+    const finished = roadDragState;
+    roadDragState = undefined;
+    delete stage.dataset["draggingRoad"];
+    if (!finished.moved) {
+      return;
+    }
+    const road = roads.get(finished.roadId);
+    if (road && !road.closed) {
+      const others = Array.from(roads.values()).filter((r) => r.id !== road.id);
+      road.points = snapAndCurveRoadEndpointsToNetwork(road.points, others, false);
+    }
+    renderRoadsLayer();
+    updateSelectedRoadOverlay();
+    retargetAllNpcRuntimes();
+    emitChange();
+  };
+
+  window.addEventListener("pointermove", onWindowPointerMoveRoadDrag);
+  window.addEventListener("pointerup", endRoadDrag);
+  window.addEventListener("pointercancel", endRoadDrag);
 
   const dismissPendingRegion = (preserveRedrawHidden = false): void => {
     window.clearTimeout(invalidMarqueeTimer);
@@ -8916,9 +9404,10 @@ export function createParchmentLayer({
       layoutItem(item, stageW, stageH);
     }
     if (pendingRoad) {
-      renderRoadPreviewSvg(pendingRoad.points);
+      renderRoadPreviewSvg(pendingRoad.points, pendingRoad.closed);
       positionPendingRoadControls(pendingRoad.points);
     }
+    updateSelectedRoadOverlay();
     if (pendingRegion && !pendingRegion.generating) {
       const boundMinX = targetBoundary.minX * stageW + 6;
       const boundMaxX = Math.max(boundMinX, targetBoundary.maxX * stageW - pendingRegion.rect.width - 6);
@@ -8952,6 +9441,11 @@ export function createParchmentLayer({
 
   const selectItem = (id: string | null): void => {
     const next = id && items.has(id) ? id : null;
+    if (next !== null && selectedRoadId !== null) {
+      selectedRoadId = null;
+      roadSelectionDock.hidden = true;
+      renderRoadsLayer();
+    }
     // Never dismiss an active generation or pending creation area when selecting/inspecting items.
     if (next !== selectedId) {
       const nextItem = next ? items.get(next) : undefined;
@@ -9113,6 +9607,10 @@ export function createParchmentLayer({
     }
     items.clear();
     roads.clear();
+    selectedRoadId = null;
+    roadDragState = undefined;
+    delete stage.dataset["draggingRoad"];
+    roadSelectionDock.hidden = true;
     questPanDone = false;
     questZoomDone = false;
     quest2RewardClaimed = false;
@@ -11440,8 +11938,9 @@ export function createParchmentLayer({
 
     if (activeTool !== "draw" || isCameraTutorialActive()) {
       // Clicking empty parchment in Select/Erase (or during Chapter I camera controls)
-      // deselects placed objects without wiping any active generation or pending creation area.
+      // deselects placed objects & roads without wiping any active generation or pending creation area.
       selectItem(null);
+      selectRoad(null);
       setCatalogOpen(false);
       return;
     }
@@ -11491,10 +11990,23 @@ export function createParchmentLayer({
       }
       selectItem(null);
       dismissPendingRoad();
-      const normPt = clampPointToLevelBoundary(startWorld.x, startWorld.y, targetBoundary, 0.012);
+      const rawStartPt = clampPointToLevelBoundary(
+        startWorld.x,
+        startWorld.y,
+        targetBoundary,
+        0.012,
+      );
+      const startSnap = findRoadSnapTarget(
+        rawStartPt,
+        [],
+        Array.from(roads.values()),
+        0.052,
+      );
+      const normPt = startSnap ? startSnap.point : rawStartPt;
       roadTraceState = {
         pointerId: event.pointerId,
         points: [normPt],
+        ...(startSnap ? { snapTarget: { point: startSnap.point, kind: startSnap.kind } } : {}),
       };
       artLayer.setPointerCapture(event.pointerId);
       return;
@@ -11521,18 +12033,69 @@ export function createParchmentLayer({
 
   const onArtLayerPointerMove = (event: PointerEvent): void => {
     if (roadTraceState && roadTraceState.pointerId === event.pointerId) {
+      const trace = roadTraceState;
       const stageRect = stage.getBoundingClientRect();
       const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
       const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
       const rawWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
       const clamped = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.012);
-      const last = roadTraceState.points[roadTraceState.points.length - 1]!;
+      const existingRoads = Array.from(roads.values());
+
+      // Live proximity snap when cursor passes very close to an existing road or earlier self-point.
+      const tightSnap = findRoadSnapTarget(clamped, trace.points, existingRoads, 0.028);
+      const activePt = tightSnap ? tightSnap.point : clamped;
+      trace.snapTarget = tightSnap
+        ? { point: tightSnap.point, kind: tightSnap.kind }
+        : undefined;
+
+      const last = trace.points[trace.points.length - 1]!;
       const minStep =
         6 / Math.max(Math.min(stageRect.width, stageRect.height) * camera.zoom, 1);
-      if (Math.hypot(clamped.x - last.x, clamped.y - last.y) >= minStep) {
-        roadTraceState.points.push(clamped);
-        renderRoadPreviewSvg(roadTraceState.points);
+      if (Math.hypot(activePt.x - last.x, activePt.y - last.y) >= minStep) {
+        trace.points.push(activePt);
+        renderRoadPreviewSvg(
+          trace.points,
+          trace.snapTarget?.kind === "self-start",
+          trace.snapTarget?.point,
+        );
+      } else if (tightSnap) {
+        renderRoadPreviewSvg(
+          trace.points,
+          tightSnap.kind === "self-start",
+          tightSnap.point,
+        );
       }
+
+      // Pause/dwell smart snap: if the player pauses near an existing road or self-point, bind cleanly to it.
+      if (trace.pauseTimer !== undefined) {
+        window.clearTimeout(trace.pauseTimer);
+      }
+      const dwellCursor = { x: clamped.x, y: clamped.y };
+      trace.pauseTimer = window.setTimeout(() => {
+        if (roadTraceState !== trace) {
+          return;
+        }
+        trace.pauseTimer = undefined;
+        const dwellSnap = findRoadSnapTarget(
+          dwellCursor,
+          trace.points,
+          Array.from(roads.values()),
+          0.058,
+        );
+        if (!dwellSnap) {
+          return;
+        }
+        trace.snapTarget = { point: dwellSnap.point, kind: dwellSnap.kind };
+        const tip = trace.points[trace.points.length - 1]!;
+        if (Math.hypot(dwellSnap.point.x - tip.x, dwellSnap.point.y - tip.y) > 0.002) {
+          trace.points.push({ x: dwellSnap.point.x, y: dwellSnap.point.y });
+        }
+        renderRoadPreviewSvg(
+          trace.points,
+          dwellSnap.kind === "self-start",
+          dwellSnap.point,
+        );
+      }, 170);
       return;
     }
 
@@ -11605,11 +12168,34 @@ export function createParchmentLayer({
   const endRegionDrag = (event: PointerEvent): void => {
     if (roadTraceState && roadTraceState.pointerId === event.pointerId) {
       const finishedRoad = roadTraceState;
+      if (finishedRoad.pauseTimer !== undefined) {
+        window.clearTimeout(finishedRoad.pauseTimer);
+      }
       roadTraceState = undefined;
       if (artLayer.hasPointerCapture(event.pointerId)) {
         artLayer.releasePointerCapture(event.pointerId);
       }
-      const resampled = simplifyAndResampleRoadPath(finishedRoad.points, 0.024, {
+
+      // Bind/snap the stop point cleanly onto any nearby existing road or earlier self-point.
+      const finalRawPoints = finishedRoad.points.slice();
+      if (finalRawPoints.length >= 2) {
+        const stopTip = finalRawPoints[finalRawPoints.length - 1]!;
+        const endSnap =
+          finishedRoad.snapTarget ??
+          findRoadSnapTarget(stopTip, finalRawPoints, Array.from(roads.values()), 0.058);
+        if (endSnap) {
+          if (Math.hypot(endSnap.point.x - stopTip.x, endSnap.point.y - stopTip.y) > 0.002) {
+            finalRawPoints.push({ x: endSnap.point.x, y: endSnap.point.y });
+          } else {
+            finalRawPoints[finalRawPoints.length - 1] = {
+              x: endSnap.point.x,
+              y: endSnap.point.y,
+            };
+          }
+        }
+      }
+
+      const resampled = simplifyAndResampleRoadPath(finalRawPoints, 0.024, {
         minX: targetBoundary.minX + 0.012,
         maxX: targetBoundary.maxX - 0.012,
         minY: targetBoundary.minY + 0.012,
@@ -11620,12 +12206,14 @@ export function createParchmentLayer({
         selectItem(null);
         return;
       }
+      const closedLoop = isClosedRoadLoop(resampled);
       pendingRoad = {
         points: resampled,
+        closed: closedLoop,
         generating: false,
         sketchOpen: false,
       };
-      renderRoadPreviewSvg(resampled);
+      renderRoadPreviewSvg(resampled, closedLoop);
       roadSketchPad?.clear();
       roadPromptInput.value = "";
       roadErrorEl.textContent = "";
@@ -11888,6 +12476,11 @@ export function createParchmentLayer({
       if (selectedId) {
         event.preventDefault();
         selectItem(null);
+        return;
+      }
+      if (selectedRoadId) {
+        event.preventDefault();
+        selectRoad(null);
       }
       return;
     }
@@ -11938,6 +12531,34 @@ export function createParchmentLayer({
     }
 
     if (!selectedId) {
+      if (selectedRoadId) {
+        const selRoad = roads.get(selectedRoadId);
+        if (!selRoad) {
+          return;
+        }
+        if (event.key === "Delete" || event.key === "Backspace") {
+          event.preventDefault();
+          const label = selRoad.label;
+          removeRoad(selRoad.id);
+          showStatusMessage(`Deleted road "${label}".`, "info", 2200);
+          return;
+        }
+        const nudgeRoad = event.shiftKey ? 0.03 : 0.01;
+        let dx = 0;
+        let dy = 0;
+        if (event.key === "ArrowLeft") dx = -nudgeRoad;
+        else if (event.key === "ArrowRight") dx = nudgeRoad;
+        else if (event.key === "ArrowUp") dy = -nudgeRoad;
+        else if (event.key === "ArrowDown") dy = nudgeRoad;
+        if (dx !== 0 || dy !== 0) {
+          event.preventDefault();
+          selRoad.points = translateRoadPointsClamped(selRoad.points, dx, dy);
+          renderRoadsLayer();
+          updateSelectedRoadOverlay();
+          retargetAllNpcRuntimes();
+          emitChange();
+        }
+      }
       return;
     }
 
@@ -12349,6 +12970,9 @@ export function createParchmentLayer({
       window.clearInterval(castlePassiveTimerId);
       castlePassiveTimerId = undefined;
     }
+    if (roadTraceState?.pauseTimer !== undefined) {
+      window.clearTimeout(roadTraceState.pauseTimer);
+    }
     window.clearTimeout(questDismissTimer);
     window.clearTimeout(questFadeSwapTimer);
     window.clearTimeout(zoomRasterTimer);
@@ -12373,10 +12997,14 @@ export function createParchmentLayer({
     window.removeEventListener("pointermove", onWindowPointerMoveCamera);
     window.removeEventListener("pointerup", endCameraPan);
     window.removeEventListener("pointercancel", endCameraPan);
+    window.removeEventListener("pointermove", onWindowPointerMoveRoadDrag);
+    window.removeEventListener("pointerup", endRoadDrag);
+    window.removeEventListener("pointercancel", endRoadDrag);
     stage.removeEventListener("contextmenu", onStageContextMenu);
     stage.removeEventListener("wheel", onStageWheelZoom);
     window.removeEventListener("keydown", onKeyDown);
     delete stage.dataset["panning"];
+    delete stage.dataset["draggingRoad"];
     artLayer.remove();
     selectionLayer.remove();
     resourceHud.remove();
