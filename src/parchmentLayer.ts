@@ -67,10 +67,10 @@ import {
   restartNpcRuntime,
   retargetNpcRuntime,
   shouldStepEnterInterior,
-  stepNpcToNext,
   triggerNpcReaction,
   updateNpcLoopStep,
   type NpcLoopStatus,
+  type NpcPathResolver,
   type NpcRuntimeState,
   type ParchmentLandmark,
 } from "./npcLoopEngine";
@@ -119,6 +119,36 @@ import {
   type ExistingPlacedBox,
   type RectBox,
 } from "./regionFit";
+import {
+  clampCameraToBoundary,
+  clampPointToLevelBoundary,
+  computeWorldPlaneTransform,
+  createInitialCameraState,
+  getLevelBoundary,
+  interpolateBoundary,
+  panCameraByScreenDelta,
+  renderLevelBoundaryCorners,
+  screenRectToWorldRect,
+  screenToWorldNorm,
+  worldNormToScreen,
+  worldRectToScreenRect,
+  zoomCameraAtScreenPoint,
+  type LevelBoundary,
+  type MapCameraState,
+} from "./mapCamera";
+import {
+  buildRoadInkDetails,
+  buildSmoothRoadPathD,
+  computePolylineLength,
+  computeRoadCost,
+  findRoadFollowingPath,
+  inferRoadStyleKind,
+  ROAD_PROMPT_SUGGESTIONS,
+  samplePolylineAtFraction,
+  simplifyAndResampleRoadPath,
+  type ParchmentRoad,
+  type RoadPoint,
+} from "./roadNetwork";
 import { renderHandInkedFrame } from "./handInkedFrame";
 import {
   createRegionSketchPad,
@@ -139,6 +169,7 @@ import {
 
 export type ParchmentLayerRole = "map" | "structure" | "npc";
 export type ParchmentToolMode = "select" | "draw" | "erase";
+export type InkPenMode = "structure" | "road" | "nature" | "landmark";
 
 export interface PlaceSvgInput {
   svg: string;
@@ -456,7 +487,6 @@ export interface ParchmentLayerController {
     npcRole?: string,
   ): Promise<boolean>;
   toggleNpcLoopPlayback(id: string): void;
-  stepNpcLoop(id: string): void;
   locateNpc(id: string): boolean;
   triggerReactionForNpc(id: string, reactionIndex: number): void;
   setAllLoopsPlaying(playing: boolean): void;
@@ -470,6 +500,13 @@ export interface ParchmentLayerController {
   getSelectedId(): string | null;
   getTool(): ParchmentToolMode;
   setTool(tool: ParchmentToolMode): void;
+  getPenMode(): InkPenMode;
+  setPenMode(mode: InkPenMode): void;
+  getRoads(): ReadonlyArray<ParchmentRoad>;
+  removeRoad(id: string): boolean;
+  getCamera(): Readonly<MapCameraState>;
+  setCamera(next: Partial<MapCameraState>): MapCameraState;
+  getLevelBoundary(): Readonly<LevelBoundary>;
   isPenBusy(): boolean;
   getItems(): ReadonlyArray<ParchmentItemSnapshot>;
   getScale(): MapScale;
@@ -774,8 +811,6 @@ const ACTION_GLYPHS = {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M8.2 5.8 Q13.6 8.9 18.4 12 Q13.6 15.1 8.2 18.2 Z"/></svg>`,
   pause:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M9 6.2 L8.8 17.8"/><path d="M15.2 6.2 L15 17.8"/></svg>`,
-  step:
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 12 Q10.5 11.7 15.5 12"/><path d="M11.8 7.5 L16.2 12 L11.8 16.5"/><path d="M18.8 6.8 L18.8 17.2"/></svg>`,
   loop:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17.5 Q10 15.2 14.5 10.5 L18.5 6.5 Q17.4 4.8 15.5 4.5 L11.5 8.5 Q7 13 5 17.5 Z"/><path d="M4.5 19.5 Q12 20 19.5 18.6"/></svg>`,
   confirm:
@@ -790,12 +825,6 @@ const ACTION_GLYPHS = {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 6.8 Q12 5.9 18.6 6.8"/><path d="M5.4 6.8 L5.2 9.1"/><path d="M18.6 6.8 L18.8 9.1"/><path d="M12 6.5 Q11.7 12.5 12 18.6"/><path d="M8.6 18.6 Q12 18.2 15.4 18.6"/></svg>`,
   backToEdit:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.2 L4.8 11.4 L9.2 15.6"/><path d="M5.4 11.4 H14.4 Q19.2 11.4 19.2 15.6 Q19.2 18.8 15.2 19"/></svg>`,
-  statusNoWork:
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.2 L15.4 7.2 L17.6 9.5 L15.4 11.4 L9.2 11.4 Z"/><path d="M11.6 11.4 L11.4 19.2"/><path d="M4.8 19.2 L19.2 4.8" stroke-width="2.3"/></svg>`,
-  statusNoRest:
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 14.8 A6.4 6.4 0 1 1 10.6 6.2 A5.2 5.2 0 0 0 16.2 14.8 Z"/><path d="M4.8 19.2 L19.2 4.8" stroke-width="2.3"/></svg>`,
-  castleHub:
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 18.8 H19.5"/><path d="M6.2 18.8 V8.2 H8.8 V10.5 H10.8 V6.6 H13.2 V10.5 H15.2 V8.2 H17.8 V18.8"/><path d="M10.2 18.8 V14.6 Q12 13 13.8 14.6 V18.8"/></svg>`,
 } as const;
 
 function makeGlyphImg(svgMarkup: string, inkColor = "#1f1208"): HTMLImageElement {
@@ -837,6 +866,48 @@ function createActionCircleButton(
         : "#1f1208";
   btn.appendChild(makeGlyphImg(glyphSvg, inkColor));
   return btn;
+}
+
+function createInkIconCircleButton(
+  iconId: InkIconId,
+  ariaLabel: string,
+  tooltipText: string,
+  variant: "default" | "primary" | "confirm" | "danger" = "default",
+  iconSize = 24,
+): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "parchment-circle-btn parchment-circle-btn--f13";
+  btn.dataset["variant"] = variant;
+  btn.setAttribute("aria-label", ariaLabel);
+  setInkTooltip(btn, tooltipText, "top");
+  btn.appendChild(
+    createInkIconElement(iconId, {
+      size: iconSize,
+      className: "parchment-circle-f13-icon",
+    }),
+  );
+  return btn;
+}
+
+function setElementWithInkIcon(
+  el: HTMLElement,
+  iconId: InkIconId | undefined,
+  text: string,
+  iconSize = 15,
+): void {
+  el.replaceChildren();
+  if (iconId) {
+    el.appendChild(
+      createInkIconElement(iconId, {
+        size: iconSize,
+        className: "parchment-inline-ink-icon",
+      }),
+    );
+  }
+  const span = document.createElement("span");
+  span.textContent = text;
+  el.appendChild(span);
 }
 
 function createResourceChip(
@@ -968,21 +1039,38 @@ export function createParchmentLayer({
   artLayer.className = "parchment-art-layer";
   artLayer.setAttribute("aria-label", "Placed parchment maps, structures, and NPC illustrations");
 
-  // Normal-blend overlay layer for crisp selection outline, handles, NPC trails/badges, region marquee, and action menus.
+  // Camera-transformed world plane inside artLayer so multiply blending & silhouette cutouts
+  // remain unified while allowing smooth pan/zoom across expanded Town -> City -> Continent bounds.
+  const worldPlane = document.createElement("div");
+  worldPlane.id = "parchment-world-plane";
+  worldPlane.className = "parchment-world-plane";
+  artLayer.appendChild(worldPlane);
+
+  // Custom hand-inked four-corner `- - -` level boundary SVG (blends into parchment via multiply).
+  const boundarySvgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  boundarySvgLayer.id = "parchment-level-boundary";
+  boundarySvgLayer.setAttribute("class", "parchment-level-boundary");
+  boundarySvgLayer.setAttribute("aria-hidden", "true");
+  worldPlane.appendChild(boundarySvgLayer);
+
+  // Hand-inked roads layer inside worldPlane (below structures & NPCs so buildings sit cleanly above road ends).
+  const roadsSvgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  roadsSvgLayer.id = "parchment-roads-layer";
+  roadsSvgLayer.setAttribute("class", "parchment-roads-layer");
+  roadsSvgLayer.setAttribute("aria-label", "Drawn medieval roads");
+  worldPlane.appendChild(roadsSvgLayer);
+
+  // Normal-blend overlay layer for crisp selection outline, handles, badges, road tracing preview, region marquee, and action menus.
   const selectionLayer = document.createElement("div");
   selectionLayer.id = "parchment-selection-layer";
   selectionLayer.className = "parchment-selection-layer";
 
-  const npcTrailSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  npcTrailSvg.setAttribute("class", "parchment-npc-trail-svg");
-  npcTrailSvg.setAttribute("aria-hidden", "true");
-  const npcTrailLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
-  npcTrailLine.setAttribute("class", "parchment-npc-trail-line");
-  const npcTrailTarget = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  npcTrailTarget.setAttribute("class", "parchment-npc-trail-target");
-  npcTrailTarget.setAttribute("r", "5");
-  npcTrailSvg.append(npcTrailLine, npcTrailTarget);
-  npcTrailSvg.style.display = "none";
+  // Live traced road preview SVG (only visible while tracing/confirming a Road path — zero tactical NPC trails).
+  const roadPreviewSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  roadPreviewSvg.id = "parchment-road-preview-svg";
+  roadPreviewSvg.setAttribute("class", "parchment-road-preview-svg");
+  roadPreviewSvg.setAttribute("aria-hidden", "true");
+  roadPreviewSvg.style.display = "none";
 
   const npcBadgesLayer = document.createElement("div");
   npcBadgesLayer.className = "parchment-npc-badges";
@@ -1110,15 +1198,89 @@ export function createParchmentLayer({
   const drawToolBtn = makeToolButton(
     "draw",
     "tool-draw",
-    "Draw Region (2)",
-    "Draw Region (2) — drag on parchment to sketch ink structures",
+    "Ink Pen (2)",
+    "Ink Pen (2) — click to choose Structure, Road, Nature, or Landmark",
   );
+  const drawToolModePip = document.createElement("span");
+  drawToolModePip.className = "parchment-dock-pen-mode-pip";
+  drawToolModePip.setAttribute("aria-hidden", "true");
+  drawToolModePip.appendChild(
+    createInkIconElement("pen-structure", {
+      size: 16,
+      className: "parchment-dock-pen-mode-icon",
+    }),
+  );
+  drawToolBtn.appendChild(drawToolModePip);
+
   const eraseToolBtn = makeToolButton(
     "erase",
     "tool-erase",
     "Erase Ink (3)",
-    "Erase Ink (3) — click any placed structure or NPC to erase",
+    "Erase Ink (3) — click any placed structure, road, or NPC to erase",
   );
+
+  // Circular Ink Pen Sub-Menu floating above the Ink Pen button (Structure default, Road, Nature, Landmark)
+  const drawToolSlot = document.createElement("div");
+  drawToolSlot.className = "parchment-dock-pen-slot";
+
+  const penSubmenu = document.createElement("div");
+  penSubmenu.id = "parchment-pen-submenu";
+  penSubmenu.className = "parchment-pen-submenu";
+  penSubmenu.setAttribute("role", "radiogroup");
+  penSubmenu.setAttribute("aria-label", "Ink pen creation modes");
+  penSubmenu.hidden = true;
+
+  const PEN_MODE_SPECS: ReadonlyArray<{
+    mode: InkPenMode;
+    iconId: InkIconId;
+    label: string;
+    tooltip: string;
+  }> = [
+    {
+      mode: "structure",
+      iconId: "pen-structure",
+      label: "Structure",
+      tooltip: "Structure (default) — drag an area to sketch or describe buildings",
+    },
+    {
+      mode: "road",
+      iconId: "pen-road",
+      label: "Road",
+      tooltip: "Road — trace a path across parchment to lay dirt, cobblestone, or custom roads",
+    },
+    {
+      mode: "nature",
+      iconId: "pen-nature",
+      label: "Nature",
+      tooltip: "Nature — drag an area to sketch trees, groves, ponds, or natural scenery",
+    },
+    {
+      mode: "landmark",
+      iconId: "pen-landmark",
+      label: "Landmark",
+      tooltip: "Landmark — drag an area to sketch wells, gates, arches, or outdoor props",
+    },
+  ];
+
+  const penModeButtons = new Map<InkPenMode, HTMLButtonElement>();
+  for (const spec of PEN_MODE_SPECS) {
+    const subBtn = createInkIconCircleButton(
+      spec.iconId,
+      spec.label,
+      spec.tooltip,
+      "default",
+      24,
+    );
+    subBtn.classList.add("parchment-pen-sub-btn");
+    subBtn.dataset["penMode"] = spec.mode;
+    subBtn.setAttribute("role", "radio");
+    subBtn.setAttribute("aria-checked", spec.mode === "structure" ? "true" : "false");
+    penModeButtons.set(spec.mode, subBtn);
+    penSubmenu.appendChild(subBtn);
+  }
+  penSubmenu.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+
+  drawToolSlot.append(penSubmenu, drawToolBtn);
 
   const toolButtons = new Map<ParchmentToolMode, HTMLButtonElement>([
     ["select", selectToolBtn],
@@ -1126,7 +1288,7 @@ export function createParchmentLayer({
     ["erase", eraseToolBtn],
   ]);
 
-  toolRadioGroup.append(selectToolBtn, drawToolBtn, eraseToolBtn);
+  toolRadioGroup.append(selectToolBtn, drawToolSlot, eraseToolBtn);
 
   const globalLoopGroup = document.createElement("div");
   globalLoopGroup.className = "parchment-dock-group parchment-dock-loop-group";
@@ -1139,18 +1301,11 @@ export function createParchmentLayer({
   const globalPlayBtn = document.createElement("button");
   globalPlayBtn.type = "button";
   globalPlayBtn.className = "parchment-dock-btn parchment-dock-glyph-btn";
-  globalPlayBtn.textContent = "‖";
   globalPlayBtn.setAttribute("aria-label", "Pause NPC loops");
   setInkTooltip(globalPlayBtn, "Pause / Play all NPC behavior loops", "top");
+  setCircleGlyph(globalPlayBtn, ACTION_GLYPHS.pause, "#1f1208");
 
-  const globalStepBtn = document.createElement("button");
-  globalStepBtn.type = "button";
-  globalStepBtn.className = "parchment-dock-btn parchment-dock-glyph-btn";
-  globalStepBtn.textContent = "→";
-  globalStepBtn.setAttribute("aria-label", "Step NPC loops");
-  setInkTooltip(globalStepBtn, "Step all NPC loops forward once", "top");
-
-  globalLoopGroup.append(loopDivider, globalPlayBtn, globalStepBtn);
+  globalLoopGroup.append(loopDivider, globalPlayBtn);
 
   toolDock.append(toolRadioGroup, globalLoopGroup);
 
@@ -1342,9 +1497,13 @@ export function createParchmentLayer({
   for (const preset of TOWN_NPC_PRESETS) {
     const chip = document.createElement("button");
     chip.type = "button";
-    chip.className = "parchment-prompt-chip";
-    chip.textContent =
-      preset.canWork === false ? `${preset.role} ♪` : preset.role;
+    chip.className = "parchment-prompt-chip parchment-prompt-chip--icon";
+    setElementWithInkIcon(
+      chip,
+      preset.canWork === false ? "badge-playful" : undefined,
+      preset.role,
+      13,
+    );
     if (preset.canWork === false) {
       setInkTooltip(
         chip,
@@ -1367,8 +1526,8 @@ export function createParchmentLayer({
   for (const suggestion of MAIN_BUILDING_SUGGESTIONS) {
     const chip = document.createElement("button");
     chip.type = "button";
-    chip.className = "parchment-prompt-chip";
-    chip.textContent = `★ ${suggestion}`;
+    chip.className = "parchment-prompt-chip parchment-prompt-chip--icon";
+    setElementWithInkIcon(chip, "badge-star", suggestion, 13);
     chip.addEventListener("click", () => {
       promptInput.value = suggestion;
       promptInput.focus();
@@ -1384,8 +1543,8 @@ export function createParchmentLayer({
   for (const suggestion of RULER_NPC_SUGGESTIONS) {
     const chip = document.createElement("button");
     chip.type = "button";
-    chip.className = "parchment-prompt-chip";
-    chip.textContent = `♛ ${suggestion}`;
+    chip.className = "parchment-prompt-chip parchment-prompt-chip--icon";
+    setElementWithInkIcon(chip, "badge-crown", suggestion, 13);
     chip.addEventListener("click", () => {
       promptInput.value = suggestion;
       promptInput.focus();
@@ -1408,6 +1567,115 @@ export function createParchmentLayer({
   promptErrorEl.hidden = true;
 
   regionControlsBar.append(regionSketchRing, regionTextForm, promptErrorEl);
+
+  // --- Floating Path-Drawn Road Controls (supports custom road art/sketch, text, or both — no box required) ---
+  const roadControlsBar = document.createElement("form");
+  roadControlsBar.id = "parchment-road-controls";
+  roadControlsBar.className = "parchment-road-controls";
+  roadControlsBar.hidden = true;
+  roadControlsBar.setAttribute("role", "dialog");
+  roadControlsBar.setAttribute("aria-label", "Describe or sketch road style along traced path");
+
+  const roadSketchWrap = document.createElement("div");
+  roadSketchWrap.className = "parchment-road-sketch-wrap";
+  roadSketchWrap.hidden = true;
+
+  const roadSketchCanvas = document.createElement("canvas");
+  roadSketchCanvas.className = "parchment-road-sketch-canvas";
+  roadSketchCanvas.setAttribute("aria-label", "Custom road art sketch pad");
+  roadSketchCanvas.dataset["interactive"] = "false";
+  roadSketchCanvas.dataset["sketchTool"] = "pen";
+
+  const roadSketchMiniTools = document.createElement("div");
+  roadSketchMiniTools.className = "parchment-road-sketch-tools";
+
+  const roadSketchPenBtn = createActionCircleButton(
+    ACTION_GLYPHS.pen,
+    "Road sketch pen",
+    "Sketch road stones, tiles, or carpet motif",
+  );
+  roadSketchPenBtn.classList.add("parchment-circle-btn--sm");
+  roadSketchPenBtn.dataset["active"] = "true";
+
+  const roadSketchEraserBtn = createActionCircleButton(
+    ACTION_GLYPHS.sketchEraser,
+    "Road sketch eraser",
+    "Erase road sketch strokes",
+  );
+  roadSketchEraserBtn.classList.add("parchment-circle-btn--sm");
+
+  roadSketchMiniTools.append(roadSketchPenBtn, roadSketchEraserBtn);
+  roadSketchWrap.append(roadSketchCanvas, roadSketchMiniTools);
+
+  const roadInputRow = document.createElement("div");
+  roadInputRow.className = "parchment-region-text-row";
+
+  const roadSketchToggleBtn = createActionCircleButton(
+    ACTION_GLYPHS.pen,
+    "Toggle custom road art sketch pad",
+    "Sketch custom road art/pattern (optional — submit text, sketch, or both)",
+  );
+  roadSketchToggleBtn.dataset["roadAction"] = "toggle-sketch";
+  const roadSketchAttachedPip = document.createElement("span");
+  roadSketchAttachedPip.className = "parchment-circle-pip";
+  roadSketchAttachedPip.hidden = true;
+  roadSketchToggleBtn.appendChild(roadSketchAttachedPip);
+
+  const roadPromptInput = document.createElement("input");
+  roadPromptInput.type = "text";
+  roadPromptInput.className = "parchment-region-text-input";
+  roadPromptInput.placeholder = "dirty road, cobblestone road, red carpet road…";
+  roadPromptInput.setAttribute("aria-label", "Road style prompt");
+
+  const roadConfirmBtn = createActionCircleButton(
+    ACTION_GLYPHS.confirm,
+    "Confirm and lay road",
+    "Generate and lay road along traced path (Enter)",
+    "confirm",
+  );
+  roadConfirmBtn.type = "submit";
+  roadConfirmBtn.dataset["roadAction"] = "confirm";
+
+  const roadCancelBtn = createActionCircleButton(
+    ACTION_GLYPHS.cancel,
+    "Cancel traced road",
+    "Cancel traced road (Esc)",
+    "danger",
+  );
+  roadCancelBtn.dataset["roadAction"] = "cancel";
+
+  roadInputRow.append(roadSketchToggleBtn, roadPromptInput, roadConfirmBtn, roadCancelBtn);
+
+  const roadSuggestionRow = document.createElement("div");
+  roadSuggestionRow.className = "parchment-region-text-chips";
+  for (const suggestion of ROAD_PROMPT_SUGGESTIONS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "parchment-prompt-chip";
+    chip.textContent = suggestion;
+    chip.addEventListener("click", () => {
+      roadPromptInput.value = suggestion;
+      roadPromptInput.focus();
+      syncPendingRoadUi();
+    });
+    roadSuggestionRow.appendChild(chip);
+  }
+
+  const roadCostRow = document.createElement("div");
+  roadCostRow.className = "parchment-road-cost-row";
+
+  const roadErrorEl = document.createElement("div");
+  roadErrorEl.className = "parchment-region-inline-error";
+  roadErrorEl.hidden = true;
+
+  roadControlsBar.append(
+    roadSketchWrap,
+    roadInputRow,
+    roadSuggestionRow,
+    roadCostRow,
+    roadErrorEl,
+  );
+  roadControlsBar.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
   // --- Uncommitted Preview Confirm / Cancel Bar (resource icons + grants + circular confirm/cancel) ---
   const previewConfirmCard = document.createElement("div");
@@ -1527,14 +1795,6 @@ export function createParchmentLayer({
   );
   npcPlayPauseBtn.dataset["action"] = "npc-play";
 
-  const npcStepBtn = createActionCircleButton(
-    ACTION_GLYPHS.step,
-    "Step NPC loop",
-    "Step NPC to next behavior action",
-    "default",
-  );
-  npcStepBtn.dataset["action"] = "npc-step";
-
   const npcLoopPopoverBtn = createActionCircleButton(
     ACTION_GLYPHS.loop,
     "Inspect or edit NPC loop",
@@ -1543,14 +1803,37 @@ export function createParchmentLayer({
   );
   npcLoopPopoverBtn.dataset["action"] = "npc-loop";
 
-  const castleHubBtn = createActionCircleButton(
-    ACTION_GLYPHS.castleHub,
-    "Open Main Castle hub",
-    "Main Castle Hub — manage folk, locate NPCs & upgrade Town → City",
+  // Dedicated Circular Ink Buttons on Main Castle (Upgrade Town -> City & Open Folk Roster)
+  const castleUpgradeBtn = createInkIconCircleButton(
+    "action-city-upgrade",
+    "Upgrade Town to City",
+    "Upgrade Town → City scale",
     "primary",
+    24,
   );
-  castleHubBtn.dataset["action"] = "castle-hub";
-  castleHubBtn.hidden = true;
+  castleUpgradeBtn.dataset["action"] = "castle-upgrade";
+  castleUpgradeBtn.hidden = true;
+
+  const castleRosterBtn = createInkIconCircleButton(
+    "tool-npc",
+    "Open Settlement Folk Roster",
+    "Settlement Folk — locate, inspect & recruit NPCs",
+    "primary",
+    24,
+  );
+  castleRosterBtn.dataset["action"] = "castle-roster";
+  castleRosterBtn.hidden = true;
+
+  // Compact Building Inspection toggle button on structures (minimal & game-like)
+  const buildingInspectBtn = createInkIconCircleButton(
+    "action-inspect",
+    "Inspect building",
+    "Inspect building purpose & folk who live/work/use it",
+    "default",
+    22,
+  );
+  buildingInspectBtn.dataset["action"] = "building-inspect";
+  buildingInspectBtn.hidden = true;
 
   const removeBtn = createActionCircleButton(
     ACTION_GLYPHS.erase,
@@ -1561,9 +1844,10 @@ export function createParchmentLayer({
   removeBtn.dataset["action"] = "erase";
 
   actionRing.append(
-    castleHubBtn,
+    castleUpgradeBtn,
+    castleRosterBtn,
+    buildingInspectBtn,
     npcPlayPauseBtn,
-    npcStepBtn,
     npcLoopPopoverBtn,
     redrawBtn,
     adjustBtn,
@@ -1615,19 +1899,12 @@ export function createParchmentLayer({
   npcSheetPlayBtn.dataset["sheetAction"] = "play";
   setInkTooltip(npcSheetPlayBtn, "Play / Pause NPC loop", "bottom");
 
-  const npcSheetStepBtn = document.createElement("button");
-  npcSheetStepBtn.type = "button";
-  npcSheetStepBtn.className = "parchment-sheet-ctrl-btn";
-  npcSheetStepBtn.dataset["sheetAction"] = "step";
-  npcSheetStepBtn.textContent = "→ Step";
-  setInkTooltip(npcSheetStepBtn, "Advance NPC one step", "bottom");
-
   const npcLoopModeBtn = document.createElement("button");
   npcLoopModeBtn.type = "button";
   npcLoopModeBtn.className = "parchment-ladder-mode-btn";
   setInkTooltip(npcLoopModeBtn, "Cycle loop mode (Repeat / Ping-Pong / Once)", "bottom");
 
-  npcSheetControlsBar.append(npcSheetPlayBtn, npcSheetStepBtn, npcLoopModeBtn);
+  npcSheetControlsBar.append(npcSheetPlayBtn, npcLoopModeBtn);
 
   const npcStepDetail = document.createElement("div");
   npcStepDetail.className = "parchment-npc-step-detail";
@@ -1734,7 +2011,7 @@ export function createParchmentLayer({
   locateBeacon.append(locateRingOuter, locateRingInner, locateBeaconTag);
 
   selectionLayer.append(
-    npcTrailSvg,
+    roadPreviewSvg,
     npcBadgesLayer,
     npcStatusLayer,
     locateBeacon,
@@ -1745,16 +2022,17 @@ export function createParchmentLayer({
     regionWarning,
     regionModeRing,
     regionControlsBar,
+    roadControlsBar,
     previewConfirmCard,
     selectionBox,
   );
 
-  // --- Stationary Hand-Inked Main Castle Management Hub (NPC Roster + Locate + Town -> City Upgrade) ---
+  // --- Stationary Compact Settlement Folk Roster Sheet (opened via Main Castle's circular Folk button) ---
   const castleSheet = document.createElement("aside");
   castleSheet.id = "parchment-castle-sheet";
   castleSheet.className = "parchment-npc-inspector parchment-npc-sheet parchment-castle-sheet";
   castleSheet.setAttribute("role", "dialog");
-  castleSheet.setAttribute("aria-label", "Main Castle management hub");
+  castleSheet.setAttribute("aria-label", "Settlement Folk roster");
   castleSheet.hidden = true;
 
   const castleHead = document.createElement("div");
@@ -1767,73 +2045,84 @@ export function createParchmentLayer({
   const castleTitleGroup = document.createElement("div");
   castleTitleGroup.className = "parchment-ladder-title-group";
   const castleTitleEl = document.createElement("div");
-  castleTitleEl.className = "parchment-npc-step-text";
+  castleTitleEl.className = "parchment-npc-step-text parchment-title-with-icon";
   const castleSubtitleEl = document.createElement("span");
   castleSubtitleEl.className = "parchment-npc-trait-badge";
   castleTitleGroup.append(castleTitleEl, castleSubtitleEl);
+
+  const castleRecruitNpcBtn = createInkIconCircleButton(
+    "tool-npc",
+    "Recruit new townsfolk",
+    "Recruit new townsfolk or crown your Ruler",
+    "primary",
+    20,
+  );
+  castleRecruitNpcBtn.classList.add("parchment-circle-btn--sm");
+  castleRecruitNpcBtn.dataset["castleAction"] = "recruit-npc";
 
   const castleCloseBtn = document.createElement("button");
   castleCloseBtn.type = "button";
   castleCloseBtn.className = "parchment-prompt-cancel";
   castleCloseBtn.textContent = "×";
-  castleCloseBtn.setAttribute("aria-label", "Close Main Castle hub");
-  castleHead.append(castleThumb, castleTitleGroup, castleCloseBtn);
-
-  // Scale Upgrade Card (Town -> City)
-  const castleScaleSection = document.createElement("section");
-  castleScaleSection.className = "parchment-castle-section";
-  castleScaleSection.setAttribute("aria-label", "Realm scale upgrade");
-
-  const castleScaleHead = document.createElement("div");
-  castleScaleHead.className = "parchment-castle-section-head";
-  const castleScaleTitle = document.createElement("span");
-  castleScaleTitle.className = "parchment-castle-section-title";
-  castleScaleTitle.textContent = "Realm Scale";
-  const castleScalePill = document.createElement("span");
-  castleScalePill.className = "parchment-castle-scale-pill";
-  castleScaleHead.append(castleScaleTitle, castleScalePill);
-
-  const castleScaleMeta = document.createElement("div");
-  castleScaleMeta.className = "parchment-castle-scale-meta";
-
-  const castleScaleCostRow = document.createElement("div");
-  castleScaleCostRow.className = "parchment-castle-cost-row";
-
-  const castleUpgradeCityBtn = document.createElement("button");
-  castleUpgradeCityBtn.type = "button";
-  castleUpgradeCityBtn.className = "parchment-castle-upgrade-btn";
-  castleUpgradeCityBtn.dataset["castleAction"] = "upgrade-city";
-  castleUpgradeCityBtn.textContent = "Upgrade Town → City";
-
-  castleScaleSection.append(
-    castleScaleHead,
-    castleScaleMeta,
-    castleScaleCostRow,
-    castleUpgradeCityBtn,
-  );
-
-  // NPC Management & Roster Section
-  const castleNpcSection = document.createElement("section");
-  castleNpcSection.className = "parchment-castle-section parchment-castle-npc-section";
-  castleNpcSection.setAttribute("aria-label", "Settlement folk roster");
-
-  const castleNpcHead = document.createElement("div");
-  castleNpcHead.className = "parchment-castle-section-head";
-  const castleNpcTitle = document.createElement("span");
-  castleNpcTitle.className = "parchment-castle-section-title";
-  castleNpcTitle.textContent = "Settlement Folk";
-  const castleRecruitNpcBtn = document.createElement("button");
-  castleRecruitNpcBtn.type = "button";
-  castleRecruitNpcBtn.className = "parchment-castle-recruit-btn";
-  castleRecruitNpcBtn.dataset["castleAction"] = "recruit-npc";
-  castleRecruitNpcBtn.textContent = "+ Recruit Folk";
-  castleNpcHead.append(castleNpcTitle, castleRecruitNpcBtn);
+  castleCloseBtn.setAttribute("aria-label", "Close Settlement Folk roster");
+  castleHead.append(castleThumb, castleTitleGroup, castleRecruitNpcBtn, castleCloseBtn);
 
   const castleNpcList = document.createElement("div");
   castleNpcList.className = "parchment-castle-npc-list";
+  castleSheet.append(castleHead, castleNpcList);
 
-  castleNpcSection.append(castleNpcHead, castleNpcList);
-  castleSheet.append(castleHead, castleScaleSection, castleNpcSection);
+  // --- Compact Lightweight Building Inspection Slip (used minimally when clicking Inspect circle) ---
+  const buildingInspector = document.createElement("aside");
+  buildingInspector.id = "parchment-building-sheet";
+  buildingInspector.className = "parchment-npc-inspector parchment-npc-sheet parchment-building-sheet";
+  buildingInspector.setAttribute("role", "dialog");
+  buildingInspector.setAttribute("aria-label", "Building inspection slip");
+  buildingInspector.hidden = true;
+
+  const buildingHead = document.createElement("div");
+  buildingHead.className = "parchment-ladder-head";
+  const buildingThumb = document.createElement("img");
+  buildingThumb.className = "parchment-sheet-portrait";
+  buildingThumb.alt = "";
+  buildingThumb.draggable = false;
+
+  const buildingTitleGroup = document.createElement("div");
+  buildingTitleGroup.className = "parchment-ladder-title-group";
+  const buildingTitleEl = document.createElement("div");
+  buildingTitleEl.className = "parchment-npc-step-text parchment-title-with-icon";
+  const buildingSubtitleEl = document.createElement("span");
+  buildingSubtitleEl.className = "parchment-npc-trait-badge";
+  buildingTitleGroup.append(buildingTitleEl, buildingSubtitleEl);
+
+  const buildingCloseBtn = document.createElement("button");
+  buildingCloseBtn.type = "button";
+  buildingCloseBtn.className = "parchment-prompt-cancel";
+  buildingCloseBtn.textContent = "×";
+  buildingCloseBtn.setAttribute("aria-label", "Close building inspection");
+  buildingHead.append(buildingThumb, buildingTitleGroup, buildingCloseBtn);
+
+  const buildingEconomyEl = document.createElement("div");
+  buildingEconomyEl.className = "parchment-building-economy";
+
+  const buildingSummaryEl = document.createElement("div");
+  buildingSummaryEl.className = "parchment-building-summary";
+
+  const buildingFolkSection = document.createElement("div");
+  buildingFolkSection.className = "parchment-building-folk-section";
+  const buildingFolkHeading = document.createElement("div");
+  buildingFolkHeading.className = "parchment-castle-section-title";
+  buildingFolkHeading.textContent = "Living & Working Here";
+  const buildingFolkList = document.createElement("div");
+  buildingFolkList.className = "parchment-building-folk-list";
+  buildingFolkSection.append(buildingFolkHeading, buildingFolkList);
+
+  buildingInspector.append(
+    buildingHead,
+    buildingEconomyEl,
+    buildingSummaryEl,
+    buildingFolkSection,
+  );
+  buildingInspector.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
   // --- Stationary Pinned Hand-Inked Contextual Blueprint Catalog Folio (opens/closes automatically with creation flow) ---
   const catalogSheet = document.createElement("aside");
@@ -1937,7 +2226,8 @@ export function createParchmentLayer({
     stage.insertBefore(dockHost, foundingBanner.nextSibling);
     stage.insertBefore(npcInspector, dockHost.nextSibling);
     stage.insertBefore(castleSheet, npcInspector.nextSibling);
-    stage.insertBefore(catalogSheet, castleSheet.nextSibling);
+    stage.insertBefore(buildingInspector, castleSheet.nextSibling);
+    stage.insertBefore(catalogSheet, buildingInspector.nextSibling);
   } else {
     stage.append(
       artLayer,
@@ -1947,6 +2237,7 @@ export function createParchmentLayer({
       dockHost,
       npcInspector,
       castleSheet,
+      buildingInspector,
       catalogSheet,
     );
   }
@@ -1995,8 +2286,12 @@ export function createParchmentLayer({
   const progression: ProgressionState = createInitialProgressionState({
     unlockedScales: [initialScale],
   });
+  const roads = new Map<string, ParchmentRoad>();
+  let nextRoadIdCounter = 1;
   let activeScale: MapScale = initialScale;
   let activeTool: ParchmentToolMode = "draw";
+  let activePenMode: InkPenMode = "structure";
+  let penSubmenuOpen = false;
   let selectedId: string | null = null;
   let adjustingItemId: string | null = null;
   let nextIdCounter = 1;
@@ -2007,6 +2302,7 @@ export function createParchmentLayer({
   let locateTargetNpcId: string | null = null;
   let locatePulseStructureId: string | null = null;
   let castleHubOpenItemId: string | null = null;
+  let buildingInspectOpenItemId: string | null = null;
   let npcInspectorOpenItemId: string | null = null;
   let editingStepIndex: number | null = null;
   let addingStepOpen = false;
@@ -2022,7 +2318,49 @@ export function createParchmentLayer({
   let landmarksCache: ParchmentLandmark[] = [];
   let landmarksDirty = true;
   let lastNpcPlayGlyph: "play" | "pause" | undefined;
-  let lastTrailViewBox = "";
+  let lastGlobalPlayGlyph: "play" | "pause" | undefined;
+
+  let roadTraceState:
+    | {
+        pointerId: number;
+        points: RoadPoint[];
+      }
+    | undefined;
+  let pendingRoad:
+    | {
+        points: RoadPoint[];
+        generating: boolean;
+        sketchOpen: boolean;
+      }
+    | undefined;
+  let roadSketchPad: RegionSketchPadController | undefined;
+
+  // World camera & active scale boundary state (strictly clamped inside the current level boundary)
+  let targetBoundary: LevelBoundary = getLevelBoundary(initialScale);
+  let renderedBoundary: LevelBoundary = { ...targetBoundary };
+  let boundaryAnim:
+    | {
+        from: LevelBoundary;
+        to: LevelBoundary;
+        startTs: number;
+        durationMs: number;
+      }
+    | undefined;
+  let camera: MapCameraState = createInitialCameraState(initialScale);
+  let targetCamera: MapCameraState = { ...camera };
+  let cameraRafId: number | undefined;
+  let lastCameraTs: number | undefined;
+  let zoomRasterTimer: number | undefined;
+  let cameraPanState:
+    | {
+        pointerId: number;
+        startClientX: number;
+        startClientY: number;
+        originCamera: MapCameraState;
+        moved: boolean;
+      }
+    | undefined;
+  let suppressNextContextMenu = false;
 
   const invalidateLandmarksCache = (): void => {
     landmarksDirty = true;
@@ -2107,31 +2445,18 @@ export function createParchmentLayer({
     }
     const safeW = Math.max(stageW, 1);
     const safeH = Math.max(stageH, 1);
-    const nextW = clamp(
-      activeGeneration.normRect.widthRatio * safeW,
-      36,
-      Math.max(36, safeW - 16),
-    );
-    const nextH = clamp(
-      activeGeneration.normRect.heightRatio * safeH,
-      36,
-      Math.max(36, safeH - 16),
-    );
-    const nextLeft = clamp(
-      activeGeneration.normRect.leftRatio * safeW,
-      8,
-      Math.max(8, safeW - nextW - 8),
-    );
-    const nextTop = clamp(
-      activeGeneration.normRect.topRatio * safeH,
-      8,
-      Math.max(8, safeH - nextH - 8),
-    );
+    const worldRect: RectBox = {
+      left: activeGeneration.normRect.leftRatio * safeW,
+      top: activeGeneration.normRect.topRatio * safeH,
+      width: Math.max(24, activeGeneration.normRect.widthRatio * safeW),
+      height: Math.max(24, activeGeneration.normRect.heightRatio * safeH),
+    };
+    const screenRect = worldRectToScreenRect(worldRect, camera, safeW, safeH);
     activeGeneration.rect = {
-      left: nextLeft,
-      top: nextTop,
-      width: nextW,
-      height: nextH,
+      left: screenRect.left,
+      top: screenRect.top,
+      width: Math.max(24, screenRect.width),
+      height: Math.max(24, screenRect.height),
     };
     renderActiveGenerationFrame();
     activeInkPen.updateTargetRect(activeGeneration.rect);
@@ -2390,8 +2715,11 @@ export function createParchmentLayer({
   ): void => {
     const stageRect = stage.getBoundingClientRect();
     const targetRect = resourceCounterMap[iconId].root.getBoundingClientRect();
-    const startX = fromCenterX * (stageRect.width || window.innerWidth);
-    const startY = fromCenterY * (stageRect.height || window.innerHeight);
+    const stageW = stageRect.width || window.innerWidth;
+    const stageH = stageRect.height || window.innerHeight;
+    const screenStart = worldNormToScreen(fromCenterX, fromCenterY, camera, stageW, stageH);
+    const startX = screenStart.x;
+    const startY = screenStart.y;
     const endX =
       targetRect.width > 0
         ? targetRect.left - stageRect.left + targetRect.width * 0.5
@@ -2487,11 +2815,12 @@ export function createParchmentLayer({
       return;
     }
     const { width: stageW, height: stageH } = getStageSize();
+    const screenPt = worldNormToScreen(centerX, centerY, camera, stageW, stageH);
     const el = document.createElement("div");
     el.className = "parchment-reward-popup";
     el.textContent = text;
-    el.style.left = `${centerX * stageW}px`;
-    el.style.top = `${Math.max(24, centerY * stageH - 28)}px`;
+    el.style.left = `${screenPt.x}px`;
+    el.style.top = `${Math.max(24, screenPt.y - 28)}px`;
     rewardPopupsLayer.appendChild(el);
     window.setTimeout(() => {
       el.remove();
@@ -2798,9 +3127,44 @@ export function createParchmentLayer({
     }
 
     if (economyChanged || outcome.renown > 0) {
+      syncNpcHungerStates();
       syncScaleUi();
       emitProgressionChange();
     }
+  };
+
+  /**
+   * Keeps every NPC's hunger state synchronized with the realm's Food/Supplies ledger.
+   * When food runs out (<= 0), NPCs become hungry and stand still / remain at their current
+   * place instead of continuing productive loop progression. When food recovers, hungry NPCs
+   * automatically eat their upkeep and resume cleanly.
+   */
+  const syncNpcHungerStates = (): boolean => {
+    let anyChanged = false;
+    const { width: stageW, height: stageH } = getStageSize();
+    for (const item of items.values()) {
+      if (item.role !== "npc" || item.foodUpkeep <= 0) {
+        continue;
+      }
+      const prev = item.isHungry;
+      if (progression.sandboxMode) {
+        item.isHungry = false;
+      } else if (progression.resources.supplies <= 0) {
+        item.isHungry = true;
+      } else if (item.isHungry && progression.resources.supplies >= item.foodUpkeep) {
+        const fed = applyNpcFoodUpkeep(progression, item.foodUpkeep);
+        if (fed.paid) {
+          item.isHungry = false;
+        }
+      }
+      if (item.isHungry !== prev) {
+        anyChanged = true;
+        item.lastStatusKey = "";
+        item.lastBadgeText = "";
+        layoutItem(item, stageW, stageH);
+      }
+    }
+    return anyChanged;
   };
 
   const getMainBuildingItem = (): ParchmentItemState | undefined => {
@@ -2830,7 +3194,7 @@ export function createParchmentLayer({
 
     foundingBanner.hidden = false;
     if (stageState === "need_main_building") {
-      foundingBadge.textContent = "Charter I · Main Castle";
+      setElementWithInkIcon(foundingBadge, "badge-star", "Charter I · Main Castle", 15);
       foundingCopy.textContent =
         "Drag on the parchment to draw your starting Main Castle (Keep, Royal Hall, or Stronghold — yields +Ink, +Coins & +Food).";
       foundingActionBtn.textContent =
@@ -2840,7 +3204,7 @@ export function createParchmentLayer({
     } else {
       const mainBldg = getMainBuildingItem();
       const bldgName = mainBldg?.label || "Main Castle";
-      foundingBadge.textContent = "Charter II · King / Ruler";
+      setElementWithInkIcon(foundingBadge, "badge-crown", "Charter II · King / Ruler", 15);
       foundingCopy.textContent = `Crown a King, Queen, or Ruler via ${bldgName} (or click Inscribe Ruler) to begin generating resources.`;
       foundingActionBtn.textContent = "Inscribe Ruler";
       foundingActionBtn.dataset["foundingAction"] = "create-ruler";
@@ -3031,6 +3395,137 @@ export function createParchmentLayer({
     return false;
   };
 
+  const resolveNpcRoadPath: NpcPathResolver = (from, target) => {
+    if (roads.size === 0) {
+      return [from, target];
+    }
+    const res = findRoadFollowingPath(from, target, Array.from(roads.values()));
+    return res.waypoints;
+  };
+
+  const renderRoadsLayer = (): void => {
+    const { width: stageW, height: stageH } = getStageSize();
+    const safeW = Math.max(1, Math.round(stageW));
+    const safeH = Math.max(1, Math.round(stageH));
+    roadsSvgLayer.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
+    roadsSvgLayer.replaceChildren();
+
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    for (const road of roads.values()) {
+      const details = buildRoadInkDetails(road, safeW, safeH);
+      if (!details.centerD) {
+        continue;
+      }
+      const group = document.createElementNS(SVG_NS, "g");
+      group.setAttribute("class", "parchment-road-group");
+      group.dataset["roadId"] = road.id;
+      group.dataset["styleKind"] = road.styleKind;
+
+      // Subtle parchment road bed tint
+      const bed = document.createElementNS(SVG_NS, "path");
+      bed.setAttribute("d", details.centerD);
+      bed.setAttribute("fill", "none");
+      bed.setAttribute("stroke", details.fillTint);
+      bed.setAttribute("stroke-width", details.widthPx.toFixed(1));
+      bed.setAttribute("stroke-linecap", "round");
+      bed.setAttribute("stroke-linejoin", "round");
+      group.appendChild(bed);
+
+      // Optional royal carpet ornate inner trim
+      if (details.innerLeftD && details.innerRightD) {
+        for (const innerD of [details.innerLeftD, details.innerRightD]) {
+          const inner = document.createElementNS(SVG_NS, "path");
+          inner.setAttribute("d", innerD);
+          inner.setAttribute("fill", "none");
+          inner.setAttribute("stroke", details.accentStroke);
+          inner.setAttribute("stroke-width", "1.1");
+          inner.setAttribute("stroke-opacity", "0.62");
+          inner.setAttribute("stroke-linecap", "round");
+          group.appendChild(inner);
+        }
+      }
+
+      // Hand-inked outer left & right road borders
+      for (const railD of [details.leftRailD, details.rightRailD]) {
+        if (!railD) continue;
+        const rail = document.createElementNS(SVG_NS, "path");
+        rail.setAttribute("d", railD);
+        rail.setAttribute("fill", "none");
+        rail.setAttribute("stroke", details.accentStroke);
+        rail.setAttribute("stroke-width", "1.65");
+        rail.setAttribute("stroke-opacity", "0.86");
+        rail.setAttribute("stroke-linecap", "round");
+        rail.setAttribute("stroke-linejoin", "round");
+        group.appendChild(rail);
+      }
+
+      // Hand-inked surface details (cobbles, ruts, planks, carpet lattice)
+      for (const texD of details.texturePaths) {
+        const tex = document.createElementNS(SVG_NS, "path");
+        tex.setAttribute("d", texD);
+        tex.setAttribute("fill", "none");
+        tex.setAttribute("stroke", details.accentStroke);
+        tex.setAttribute("stroke-width", "1.15");
+        tex.setAttribute("stroke-opacity", "0.56");
+        tex.setAttribute("stroke-linecap", "round");
+        group.appendChild(tex);
+      }
+
+      // Optional F13-generated custom motif swatch tiles stamped smoothly along the curve
+      if (road.swatchSvg) {
+        const totalPx = computePolylineLength(
+          road.points.map((p) => ({ x: p.x * safeW, y: p.y * safeH })),
+        );
+        const stampSize = Math.max(14, Math.min(26, details.widthPx * 0.85));
+        const stampCount = Math.max(2, Math.min(22, Math.floor(totalPx / (stampSize * 1.45))));
+        for (let i = 1; i < stampCount; i += 1) {
+          const pt = samplePolylineAtFraction(road.points, i / stampCount);
+          const img = document.createElementNS(SVG_NS, "image");
+          img.setAttribute("href", road.swatchSvg);
+          img.setAttribute("x", (pt.x * safeW - stampSize * 0.5).toFixed(1));
+          img.setAttribute("y", (pt.y * safeH - stampSize * 0.5).toFixed(1));
+          img.setAttribute("width", stampSize.toFixed(1));
+          img.setAttribute("height", stampSize.toFixed(1));
+          img.setAttribute("opacity", "0.75");
+          img.setAttribute("preserveAspectRatio", "xMidYMid meet");
+          group.appendChild(img);
+        }
+      }
+
+      // Wide transparent pointer hit path so Erase tool can cleanly remove a road
+      const hit = document.createElementNS(SVG_NS, "path");
+      hit.setAttribute("class", "parchment-road-hit");
+      hit.setAttribute("d", details.centerD);
+      hit.setAttribute("fill", "none");
+      hit.setAttribute("stroke", "transparent");
+      hit.setAttribute("stroke-width", (details.widthPx + 14).toFixed(1));
+      hit.setAttribute("stroke-linecap", "round");
+      hit.setAttribute("stroke-linejoin", "round");
+      hit.addEventListener("pointerdown", (ev) => {
+        if (activeTool === "erase" && ev.button === 0) {
+          ev.stopPropagation();
+          const label = road.label;
+          removeRoad(road.id);
+          showStatusMessage(`Erased road "${label}".`, "info", 2200);
+        }
+      });
+      group.appendChild(hit);
+
+      roadsSvgLayer.appendChild(group);
+    }
+  };
+
+  const removeRoad = (id: string): boolean => {
+    if (!roads.has(id)) {
+      return false;
+    }
+    roads.delete(id);
+    renderRoadsLayer();
+    retargetAllNpcRuntimes();
+    emitChange();
+    return true;
+  };
+
   const getMapContext = (): string | undefined =>
     buildMapContextFromLandmarks(getLandmarks());
 
@@ -3038,7 +3533,13 @@ export function createParchmentLayer({
     const landmarks = getLandmarks();
     for (const item of items.values()) {
       if (item.npcRuntime) {
-        retargetNpcRuntime(item.npcRuntime, item.centerX, item.centerY, landmarks);
+        retargetNpcRuntime(
+          item.npcRuntime,
+          item.centerX,
+          item.centerY,
+          landmarks,
+          resolveNpcRoadPath,
+        );
       }
     }
     evaluateAllNpcsFit();
@@ -3053,7 +3554,7 @@ export function createParchmentLayer({
     const foundingStage = getActiveFoundingStage();
     if (kind === "npc") {
       if (foundingStage === "need_ruler") {
-        return `♛ King / Ruler · ${modeWord}`;
+        return `King / Ruler · ${modeWord}`;
       }
       const counts = getSettlementCounts();
       const housingText = progression.sandboxMode
@@ -3062,9 +3563,15 @@ export function createParchmentLayer({
       return `NPC · ${modeWord} · ${housingText}`;
     }
     if (foundingStage === "need_main_building") {
-      return `★ Main Castle · ${modeWord}`;
+      return `Main Castle · ${modeWord}`;
     }
-    return `${Math.round(rect.width)}×${Math.round(rect.height)}px · ${modeWord}`;
+    const modePrefix =
+      activePenMode === "nature"
+        ? "Nature · "
+        : activePenMode === "landmark"
+          ? "Landmark · "
+          : "";
+    return `${modePrefix}${Math.round(rect.width)}×${Math.round(rect.height)}px · ${modeWord}`;
   };
 
   const clearLocateBeacon = (): void => {
@@ -3099,7 +3606,7 @@ export function createParchmentLayer({
     let targetX: number;
     let targetY: number;
     if (insideBuilding) {
-      const bBox = computeItemBox(
+      const bWorldBox = computeItemBox(
         {
           role: insideBuilding.role,
           centerX: insideBuilding.centerX,
@@ -3111,10 +3618,16 @@ export function createParchmentLayer({
         stageW,
         stageH,
       );
+      const bBox = worldRectToScreenRect(bWorldBox, camera, stageW, stageH);
       targetX = bBox.left + bBox.width * 0.5;
       targetY = bBox.top + bBox.height * 0.48;
       locateBeacon.dataset["inside"] = "true";
-      locateBeaconTag.textContent = `${npc.isRuler ? "♛ " : ""}${npc.label} · Inside ${insideBuilding.label}`;
+      setElementWithInkIcon(
+        locateBeaconTag,
+        npc.isRuler ? "badge-crown" : undefined,
+        `${npc.label} · Inside ${insideBuilding.label}`,
+        14,
+      );
       if (locatePulseStructureId !== insideBuilding.id) {
         if (locatePulseStructureId) {
           const prev = items.get(locatePulseStructureId);
@@ -3124,7 +3637,7 @@ export function createParchmentLayer({
         locatePulseStructureId = insideBuilding.id;
       }
     } else {
-      const nBox = computeItemBox(
+      const nWorldBox = computeItemBox(
         {
           role: npc.role,
           centerX: npc.centerX,
@@ -3136,13 +3649,17 @@ export function createParchmentLayer({
         stageW,
         stageH,
       );
+      const nBox = worldRectToScreenRect(nWorldBox, camera, stageW, stageH);
       targetX = nBox.left + nBox.width * 0.5;
       targetY = nBox.top + nBox.height * 0.5;
       locateBeacon.dataset["inside"] = "false";
       const stepLabel = npc.npcRuntime?.resolvedTargetLabel;
-      locateBeaconTag.textContent = stepLabel
-        ? `${npc.isRuler ? "♛ " : ""}${npc.label} · ${stepLabel}`
-        : `${npc.isRuler ? "♛ " : ""}${npc.label}`;
+      setElementWithInkIcon(
+        locateBeaconTag,
+        npc.isRuler ? "badge-crown" : undefined,
+        stepLabel ? `${npc.label} · ${stepLabel}` : npc.label,
+        14,
+      );
       if (locatePulseStructureId) {
         const prev = items.get(locatePulseStructureId);
         if (prev) delete prev.element.dataset["locatePulse"];
@@ -3161,15 +3678,22 @@ export function createParchmentLayer({
     }
     clearLocateBeacon();
     locateTargetNpcId = npc.id;
+    const insideBuilding = npc.insideStructureId
+      ? items.get(npc.insideStructureId)
+      : undefined;
+    const focusX = insideBuilding ? insideBuilding.centerX : npc.centerX;
+    const focusY = insideBuilding ? insideBuilding.centerY : npc.centerY;
+    targetCamera = clampCameraToBoundary(
+      { centerX: focusX, centerY: focusY, zoom: targetCamera.zoom },
+      targetBoundary,
+    );
+    ensureCameraLoopRunning();
     syncLocateBeaconPosition();
     // Restart ring animation cleanly.
     delete locateBeacon.dataset["active"];
     void locateBeacon.offsetWidth;
     locateBeacon.dataset["active"] = "true";
 
-    const insideBuilding = npc.insideStructureId
-      ? items.get(npc.insideStructureId)
-      : undefined;
     showStatusMessage(
       insideBuilding
         ? `Located ${npc.label} inside ${insideBuilding.label} — click Inspect to view their routine.`
@@ -3194,89 +3718,24 @@ export function createParchmentLayer({
     const currentScaleRule = SCALE_RULES[activeScale];
     const counts = getSettlementCounts();
     const housingText = `${counts.housingUsed ?? counts.npcs}/${counts.housingCapacity ?? 0}`;
-    castleTitleEl.textContent = `★ ${castle.label}`;
-    castleSubtitleEl.textContent = `Main Castle · ${currentScaleRule.label} Scale · Housing ${housingText}`;
-    castleSubtitleEl.dataset["working"] = "true";
+    setElementWithInkIcon(castleTitleEl, "badge-star", castle.label, 15);
 
-    // --- Section I: Focused Town -> City Scale Upgrade ---
-    const isCityOrHigher = SCALE_RULES[activeScale].order >= SCALE_RULES.city.order;
-    castleScalePill.textContent = isCityOrHigher
-      ? `✦ ${currentScaleRule.label}`
-      : "Town";
-    castleScalePill.dataset["upgraded"] = isCityOrHigher ? "true" : "false";
-
-    castleScaleCostRow.replaceChildren();
-    if (isCityOrHigher) {
-      const limits = getActiveLimits(progression);
-      castleScaleMeta.textContent = `${currentScaleRule.label} Charter active · ${counts.structures}/${limits.maxStructures} structures · ${counts.npcs}/${limits.maxNpcs} folk. Gemini now evaluates creations at ${currentScaleRule.label} scale.`;
-      castleScaleCostRow.hidden = true;
-      castleUpgradeCityBtn.hidden = true;
-    } else {
-      const cityRule = SCALE_RULES.city;
-      const evalCity = evaluateScaleUnlock(progression, "city", counts);
-      castleScaleMeta.textContent = evalCity.milestonesMet
-        ? `Ready to elevate Town → City (${cityRule.maxStructures} structures · ${cityRule.maxNpcs} folk · City-scale Gemini appraisals).`
-        : `Expand your town first (${counts.structures}/${cityRule.requiredStructures} structures · ${counts.npcs}/${cityRule.requiredNpcs} folk) to unlock City scale.`;
-
-      castleScaleCostRow.hidden = false;
-      if (progression.sandboxMode) {
-        const freeTag = document.createElement("span");
-        freeTag.className = "parchment-cost-free";
-        freeTag.textContent = "Free (Sandbox)";
-        castleScaleCostRow.appendChild(freeTag);
-      } else {
-        const costEntries: Array<{
-          id: "res-ink" | "res-coins" | "res-supplies";
-          val: number;
-          have: number;
-        }> = [
-          { id: "res-ink", val: cityRule.unlockCost.ink, have: progression.resources.ink },
-          { id: "res-coins", val: cityRule.unlockCost.coins, have: progression.resources.coins },
-          {
-            id: "res-supplies",
-            val: cityRule.unlockCost.supplies,
-            have: progression.resources.supplies,
-          },
-        ];
-        for (const c of costEntries) {
-          if (c.val <= 0) continue;
-          castleScaleCostRow.appendChild(
-            createResourceChip(c.id, `−${c.val}`, c.have < c.val ? "deficit" : "normal"),
-          );
-        }
-      }
-
-      castleUpgradeCityBtn.hidden = false;
-      castleUpgradeCityBtn.disabled = !evalCity.canUnlockNow;
-      castleUpgradeCityBtn.textContent = evalCity.canUnlockNow
-        ? "✦ Upgrade Town → City"
-        : "Upgrade Town → City";
-      setInkTooltip(
-        castleUpgradeCityBtn,
-        evalCity.canUnlockNow
-          ? `Elevate your realm to City scale (${progression.sandboxMode ? "Free in Sandbox" : formatCostShort(cityRule.unlockCost)})`
-          : evalCity.missingReason ?? "Meet milestones and resources to upgrade to City scale",
-        "top",
-      );
-    }
-
-    // --- Section II: Settlement Folk Roster + Recruit + Camera Reveal ---
     const npcs = Array.from(items.values())
       .filter((i) => i.role === "npc")
       .sort((a, b) => Number(b.isRuler) - Number(a.isRuler) || a.order - b.order);
 
     const foundingStage = getActiveFoundingStage();
-    castleNpcTitle.textContent = `Settlement Folk (${npcs.length})`;
-    castleRecruitNpcBtn.textContent =
-      foundingStage === "need_ruler" ? "♛ Inscribe Ruler" : "+ Recruit Folk";
+    castleSubtitleEl.textContent = `${currentScaleRule.label} · ${npcs.length} Folk · Housing ${housingText}`;
+    castleSubtitleEl.dataset["working"] = "true";
+
     castleRecruitNpcBtn.disabled = isPenBusy();
     setInkTooltip(
       castleRecruitNpcBtn,
       isPenBusy()
         ? "Ink pen is currently drawing — wait for it to return"
         : foundingStage === "need_ruler"
-          ? "Sketch or describe your founding King, Queen, or Ruler"
-          : `Sketch or recruit a new medieval NPC (Housing ${housingText})`,
+          ? "Crown your founding King, Queen, or Ruler"
+          : `Recruit new townsfolk (Housing ${housingText})`,
       "top",
     );
 
@@ -3286,8 +3745,8 @@ export function createParchmentLayer({
       empty.className = "parchment-castle-empty";
       empty.textContent =
         foundingStage === "need_ruler"
-          ? "No ruler crowned yet. Click 'Inscribe Ruler' to crown your King or Queen."
-          : "No townsfolk on the parchment yet. Click '+ Recruit Folk' to invite one.";
+          ? "No ruler crowned yet. Click the folk seal above to crown your King or Queen."
+          : "No townsfolk on the parchment yet. Click the folk seal above to recruit.";
       castleNpcList.appendChild(empty);
       return;
     }
@@ -3307,21 +3766,30 @@ export function createParchmentLayer({
       info.className = "parchment-castle-npc-info";
 
       const nameLine = document.createElement("div");
-      nameLine.className = "parchment-castle-npc-name";
-      nameLine.textContent = `${npc.isRuler ? "♛ " : ""}${npc.label}`;
+      nameLine.className = "parchment-castle-npc-name parchment-title-with-icon";
+      setElementWithInkIcon(
+        nameLine,
+        npc.isRuler ? "badge-crown" : !npc.canWork ? "badge-playful" : undefined,
+        npc.label,
+        14,
+      );
 
       const roleLine = document.createElement("div");
       roleLine.className = "parchment-castle-npc-role";
       const upkeepText = npc.foodUpkeep > 0 ? ` · ${npc.foodUpkeep} Food/loop` : "";
-      const traitText = !npc.canWork ? " · ♪ Playful" : "";
-      roleLine.textContent = `${npc.npcRole || "Townsfolk"}${traitText}${upkeepText}`;
+      roleLine.textContent = `${npc.npcRole || "Townsfolk"}${upkeepText}`;
 
       const locLine = document.createElement("div");
       locLine.className = "parchment-castle-npc-loc";
       const insideBuilding = npc.insideStructureId
         ? items.get(npc.insideStructureId)
         : undefined;
-      if (insideBuilding) {
+      if (npc.isHungry) {
+        locLine.dataset["hungry"] = "true";
+        locLine.textContent = insideBuilding
+          ? `Hungry · resting in ${insideBuilding.label}`
+          : "Hungry · standing still";
+      } else if (insideBuilding) {
         locLine.dataset["inside"] = "true";
         locLine.textContent = `Inside ${insideBuilding.label}`;
       } else if (npc.npcRuntime) {
@@ -3335,44 +3803,56 @@ export function createParchmentLayer({
       const hasWorkWarn = Boolean(npc.fitResult && !npc.fitResult.canWorkNow);
       const hasRestWarn = Boolean(npc.fitResult && !npc.fitResult.canRestNow);
       if (npc.isHungry || hasWorkWarn || hasRestWarn) {
-        const warnLine = document.createElement("div");
-        warnLine.className = "parchment-castle-npc-warn";
-        const warns: string[] = [];
-        if (npc.isHungry) warns.push("Hungry");
-        if (hasWorkWarn) warns.push("No work");
-        if (hasRestWarn) warns.push("No rest");
-        warnLine.textContent = `! ${warns.join(" · ")}`;
-        info.appendChild(warnLine);
+        const warnRow = document.createElement("div");
+        warnRow.className = "parchment-castle-npc-warn-icons";
+        if (npc.isHungry) {
+          const ic = createInkIconElement("status-hungry", { size: 16 });
+          setInkTooltip(ic, `Hungry — needs ${npc.foodUpkeep} Food`, "top");
+          warnRow.appendChild(ic);
+        }
+        if (hasWorkWarn) {
+          const ic = createInkIconElement("status-no-work", { size: 16 });
+          setInkTooltip(ic, npc.fitResult?.workIssue || "No matching workplace", "top");
+          warnRow.appendChild(ic);
+        }
+        if (hasRestWarn) {
+          const ic = createInkIconElement("status-no-rest", { size: 16 });
+          setInkTooltip(ic, npc.fitResult?.restIssue || "No rest place", "top");
+          warnRow.appendChild(ic);
+        }
+        info.appendChild(warnRow);
       }
 
       const actions = document.createElement("div");
-      actions.className = "parchment-castle-npc-actions";
+      actions.className = "parchment-castle-npc-actions parchment-castle-npc-actions--circles";
 
-      const locateBtn = document.createElement("button");
-      locateBtn.type = "button";
-      locateBtn.className = "parchment-castle-mini-btn";
-      locateBtn.dataset["castleAction"] = "locate-npc";
-      locateBtn.dataset["npcId"] = npc.id;
-      locateBtn.textContent = "◎ Locate";
-      setInkTooltip(
-        locateBtn,
+      const locateBtn = createInkIconCircleButton(
+        "action-locate",
+        `Locate ${npc.label}`,
         insideBuilding
           ? `Reveal ${npc.label} inside ${insideBuilding.label}`
           : `Spotlight ${npc.label} on the parchment`,
-        "top",
+        "default",
+        18,
       );
+      locateBtn.classList.add("parchment-circle-btn--sm");
+      locateBtn.dataset["castleAction"] = "locate-npc";
+      locateBtn.dataset["npcId"] = npc.id;
       locateBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         locateNpc(npc.id);
       });
 
-      const inspectBtn = document.createElement("button");
-      inspectBtn.type = "button";
-      inspectBtn.className = "parchment-castle-mini-btn";
+      const inspectBtn = createInkIconCircleButton(
+        "action-inspect",
+        `Inspect ${npc.label}`,
+        `Inspect ${npc.label}'s behavior loop`,
+        "default",
+        18,
+      );
+      inspectBtn.classList.add("parchment-circle-btn--sm");
       inspectBtn.dataset["castleAction"] = "inspect-npc";
       inspectBtn.dataset["npcId"] = npc.id;
-      inspectBtn.textContent = "Inspect";
-      setInkTooltip(inspectBtn, `Inspect ${npc.label}'s behavior loop`, "top");
       inspectBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         castleHubOpenItemId = null;
@@ -3387,6 +3867,164 @@ export function createParchmentLayer({
       actions.append(locateBtn, inspectBtn);
       card.append(thumb, info, actions);
       castleNpcList.appendChild(card);
+    }
+  };
+
+  const renderBuildingInspector = (structure: ParchmentItemState): void => {
+    const thumbUrl = getItemDisplayUrl(structure);
+    if (buildingThumb.src !== thumbUrl) {
+      buildingThumb.src = thumbUrl;
+    }
+    buildingThumb.alt = structure.label;
+
+    setElementWithInkIcon(
+      buildingTitleEl,
+      structure.isMainBuilding ? "badge-star" : undefined,
+      structure.label,
+      15,
+    );
+    const scaleWord = SCALE_RULES[structure.scaleLevel].label;
+    const insideWord = structure.concealsInside ? "Enclosed" : "Open-air";
+    const restWord = structure.supportsRest ? " · Rest" : "";
+    buildingSubtitleEl.textContent = `${structure.isMainBuilding ? "Main Castle · " : ""}${scaleWord} · ${insideWord}${restWord}`;
+    buildingSubtitleEl.dataset["working"] = "true";
+
+    // Compact F13 icon chips showing what this building provides
+    buildingEconomyEl.replaceChildren();
+    if (structure.housingSlots > 0) {
+      const hChip = createResourceChip("res-housing", `+${structure.housingSlots}`, "gain");
+      setInkTooltip(hChip, `Provides +${structure.housingSlots} housing slots`, "top");
+      buildingEconomyEl.appendChild(hChip);
+    }
+    if (structure.visitYield) {
+      const entries: Array<{ id: "res-ink" | "res-coins" | "res-supplies"; val: number }> = [
+        { id: "res-ink", val: structure.visitYield.ink },
+        { id: "res-coins", val: structure.visitYield.coins },
+        { id: "res-supplies", val: structure.visitYield.supplies },
+      ];
+      for (const e of entries) {
+        if (e.val <= 0) continue;
+        const chip = createResourceChip(e.id, `+${e.val}`, "gain");
+        setInkTooltip(chip, "Earned when a fitted worker works here", "top");
+        buildingEconomyEl.appendChild(chip);
+      }
+    }
+    if (structure.conversion) {
+      const conv = document.createElement("span");
+      conv.className = "parchment-catalog-stat-tag parchment-catalog-stat-conv";
+      conv.textContent = structure.conversion.description;
+      buildingEconomyEl.appendChild(conv);
+    }
+    buildingEconomyEl.hidden = buildingEconomyEl.childElementCount === 0;
+
+    const rolesText =
+      structure.workRoles.length > 0
+        ? `Roles: ${structure.workRoles.slice(0, 4).join(", ")}`
+        : "";
+    buildingSummaryEl.textContent = [structure.economySummary, rolesText]
+      .filter(Boolean)
+      .join(" · ");
+    buildingSummaryEl.hidden = !buildingSummaryEl.textContent.trim();
+
+    // Find all NPCs living, working, resting, or visiting this building
+    const landmarks = getLandmarks();
+    const numbered = getNumberedLandmarkNames(landmarks);
+    const displayName = (numbered.get(structure.id)?.displayName ?? structure.label).toLowerCase();
+    const subjLower = structure.subject.toLowerCase();
+
+    const connected: Array<{ npc: ParchmentItemState; relations: string[] }> = [];
+    for (const candidate of items.values()) {
+      if (candidate.role !== "npc") continue;
+      const rels: string[] = [];
+      if (candidate.insideStructureId === structure.id) {
+        rels.push("Inside now");
+      }
+      const fitsWork =
+        candidate.canWork &&
+        Boolean(candidate.fitResult?.workableStructureIds.includes(structure.id));
+      let targetsWork = false;
+      let targetsRest = false;
+      let targetsVisit = false;
+      const steps = candidate.npcRuntime?.loop.steps ?? [];
+      for (const step of steps) {
+        const tgt = step.target.trim().toLowerCase();
+        const verdictMatch = candidate.fitResult?.stepVerdicts.some(
+          (v) => v.order === step.order && v.structureId === structure.id,
+        );
+        const nameMatch =
+          verdictMatch ||
+          tgt === displayName ||
+          tgt === subjLower ||
+          (subjLower.length >= 3 && tgt.includes(subjLower));
+        if (!nameMatch) continue;
+        if (step.action === "rest") {
+          targetsRest = true;
+        } else if (step.action !== "wait" && step.action !== "move_to") {
+          targetsWork = true;
+        } else {
+          targetsVisit = true;
+        }
+      }
+      if (targetsWork || fitsWork) rels.push("Works");
+      if (targetsRest || (structure.housingSlots > 0 && candidate.isRuler && structure.isMainBuilding)) {
+        rels.push("Rests / Lives");
+      } else if (targetsVisit && rels.length === 0) {
+        rels.push("Visits");
+      }
+      if (rels.length > 0) {
+        connected.push({ npc: candidate, relations: rels });
+      }
+    }
+
+    buildingFolkList.replaceChildren();
+    if (connected.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "parchment-castle-empty";
+      empty.textContent = "No townsfolk assigned to this place yet.";
+      buildingFolkList.appendChild(empty);
+      return;
+    }
+
+    for (const { npc, relations } of connected) {
+      const row = document.createElement("div");
+      row.className = "parchment-castle-npc-row parchment-building-folk-row";
+
+      const thumb = document.createElement("img");
+      thumb.className = "parchment-castle-npc-thumb";
+      thumb.src = getItemDisplayUrl(npc);
+      thumb.alt = npc.label;
+      thumb.draggable = false;
+
+      const info = document.createElement("div");
+      info.className = "parchment-castle-npc-info";
+      const nameLine = document.createElement("div");
+      nameLine.className = "parchment-castle-npc-name parchment-title-with-icon";
+      setElementWithInkIcon(
+        nameLine,
+        npc.isRuler ? "badge-crown" : !npc.canWork ? "badge-playful" : undefined,
+        npc.label,
+        13,
+      );
+      const relLine = document.createElement("div");
+      relLine.className = "parchment-castle-npc-role";
+      relLine.textContent = `${npc.npcRole || "Townsfolk"} · ${relations.join(" · ")}`;
+      info.append(nameLine, relLine);
+
+      const locateBtn = createInkIconCircleButton(
+        "action-locate",
+        `Locate ${npc.label}`,
+        `Spotlight ${npc.label}`,
+        "default",
+        18,
+      );
+      locateBtn.classList.add("parchment-circle-btn--sm");
+      locateBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        locateNpc(npc.id);
+      });
+
+      row.append(thumb, info, locateBtn);
+      buildingFolkList.appendChild(row);
     }
   };
 
@@ -3418,7 +4056,7 @@ export function createParchmentLayer({
     const favCount = kindEntries.reduce((acc, e) => acc + (e.favorite ? 1 : 0), 0);
     catalogSubtitleEl.textContent =
       favCount > 0
-        ? `${kindEntries.length} saved · ${favCount} ★`
+        ? `${kindEntries.length} saved · ${favCount} fav`
         : `${kindEntries.length} saved`;
     catalogSearchClearBtn.hidden = catalogSearchQuery.trim().length === 0;
 
@@ -3447,7 +4085,7 @@ export function createParchmentLayer({
       iconBox.className = "parchment-catalog-cat-icon";
       iconBox.setAttribute("aria-hidden", "true");
       if (cat.id === CATALOG_FAVORITES_FILTER) {
-        iconBox.textContent = "★";
+        iconBox.appendChild(createInkIconElement("badge-star", { size: 14 }));
         iconBox.classList.add("parchment-catalog-cat-star");
       } else if (cat.iconPreviewSvg) {
         const previewUrl = getCatalogPreviewDataUrl(
@@ -3590,7 +4228,14 @@ export function createParchmentLayer({
         entry.favorite ? "Unstar favorite" : "Star as favorite",
         "top",
       );
-      favBtn.textContent = entry.favorite ? "★" : "☆";
+      favBtn.appendChild(
+        createInkIconElement("badge-star", {
+          size: 13,
+          className: entry.favorite
+            ? "parchment-fav-star parchment-fav-star--active"
+            : "parchment-fav-star",
+        }),
+      );
       favBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         blueprintCatalog.toggleFavorite(entry.id);
@@ -3631,7 +4276,7 @@ export function createParchmentLayer({
         const stepsN = entry.loop?.steps.length ?? 0;
         const trait =
           !entry.canWork || !entry.grantsWorkYield
-            ? "♪ Playful · no yield"
+            ? "Playful · no yield"
             : stepsN > 0
               ? `Working · ${stepsN}-step loop`
               : "Working";
@@ -4007,22 +4652,20 @@ export function createParchmentLayer({
     let regionAreaRatio = entry.regionAreaRatio;
 
     if (placementRect) {
-      centerX = clamp(
-        (placementRect.left + placementRect.width * 0.5) / Math.max(stageW, 1),
-        0.04,
-        0.96,
+      const worldPlacement = screenRectToWorldRect(placementRect, camera, stageW, stageH);
+      const clampedCenter = clampPointToLevelBoundary(
+        (worldPlacement.left + worldPlacement.width * 0.5) / Math.max(stageW, 1),
+        (worldPlacement.top + worldPlacement.height * 0.5) / Math.max(stageH, 1),
+        targetBoundary,
       );
-      centerY = clamp(
-        (placementRect.top + placementRect.height * 0.5) / Math.max(stageH, 1),
-        0.04,
-        0.96,
-      );
+      centerX = clampedCenter.x;
+      centerY = clampedCenter.y;
       regionBounds = {
-        widthRatio: Math.max(36, placementRect.width) / Math.max(stageW, 1),
-        heightRatio: Math.max(36, placementRect.height) / Math.max(stageH, 1),
+        widthRatio: Math.max(36, worldPlacement.width) / Math.max(stageW, 1),
+        heightRatio: Math.max(36, worldPlacement.height) / Math.max(stageH, 1),
       };
       regionAreaRatio =
-        (placementRect.width * placementRect.height) /
+        (worldPlacement.width * worldPlacement.height) /
         Math.max(1, stageW * stageH);
     } else {
       const center = pickOpenCatalogPreviewCenter(entry.role);
@@ -4141,11 +4784,55 @@ export function createParchmentLayer({
     renderCatalogSheet();
   });
 
+  const PEN_MODE_ICON: Readonly<Record<InkPenMode, InkIconId>> = {
+    structure: "pen-structure",
+    road: "pen-road",
+    nature: "pen-nature",
+    landmark: "pen-landmark",
+  };
+
+  const PEN_MODE_LABEL: Readonly<Record<InkPenMode, string>> = {
+    structure: "Structure",
+    road: "Road",
+    nature: "Nature",
+    landmark: "Landmark",
+  };
+
+  const setPenSubmenuOpen = (open: boolean): void => {
+    const next = open && !isPenBusy();
+    penSubmenuOpen = next;
+    penSubmenu.hidden = !next;
+    drawToolBtn.setAttribute("aria-expanded", String(next));
+  };
+
+  const syncPenModeUi = (): void => {
+    stage.dataset["penMode"] = activePenMode;
+    artLayer.dataset["penMode"] = activePenMode;
+    for (const [mode, btn] of penModeButtons.entries()) {
+      const active = mode === activePenMode;
+      btn.dataset["active"] = active ? "true" : "false";
+      btn.setAttribute("aria-checked", String(active));
+    }
+    drawToolModePip.replaceChildren(
+      createInkIconElement(PEN_MODE_ICON[activePenMode], {
+        size: 16,
+        className: "parchment-dock-pen-mode-icon",
+      }),
+    );
+    drawToolModePip.hidden = activeTool !== "draw";
+  };
+
   syncPenBusyUi = (): void => {
     const busy = isPenBusy();
     const phase = activeInkPen.getPhase();
     stage.dataset["penBusy"] = busy ? "true" : "false";
     stage.dataset["penPhase"] = phase;
+
+    if (busy && penSubmenuOpen) {
+      penSubmenuOpen = false;
+      penSubmenu.hidden = true;
+      drawToolBtn.setAttribute("aria-expanded", "false");
+    }
 
     drawToolBtn.dataset["penBusy"] = busy ? "true" : "false";
     drawToolBtn.setAttribute("aria-disabled", String(busy));
@@ -4153,7 +4840,7 @@ export function createParchmentLayer({
       drawToolBtn,
       busy
         ? "Ink pen is actively drawing on the parchment — wait for it to return"
-        : "Draw Region (2) — drag on parchment to sketch ink structures",
+        : `Ink Pen · ${PEN_MODE_LABEL[activePenMode]} (2) — click to switch Structure / Road / Nature / Landmark`,
       "top",
     );
 
@@ -4172,8 +4859,55 @@ export function createParchmentLayer({
       btn.dataset["active"] = active ? "true" : "false";
       btn.setAttribute("aria-checked", String(active));
     }
+    if (activeTool !== "draw") {
+      setPenSubmenuOpen(false);
+    }
+    syncPenModeUi();
     syncPenBusyUi();
     syncFoundingBanner();
+  };
+
+  const setPenMode = (nextMode: InkPenMode): void => {
+    if (isPenBusy()) {
+      showStatusMessage(
+        "Ink pen is busy drawing on the parchment — wait for it to finish.",
+        "info",
+        3000,
+      );
+      return;
+    }
+    const changed = activePenMode !== nextMode;
+    activePenMode = nextMode;
+    if (activeTool !== "draw") {
+      activeTool = "draw";
+    }
+    selectItem(null);
+    if (nextMode === "road") {
+      dismissPendingRegion();
+      setCatalogOpen(false);
+      if (changed) {
+        showStatusMessage(
+          "Road Pen — drag a path line across the parchment, then describe or sketch your road.",
+          "info",
+          3600,
+        );
+      }
+    } else {
+      dismissPendingRoad();
+      if (!pendingRegion) {
+        openContextualCatalog("structure");
+      }
+      if (changed) {
+        const hint =
+          nextMode === "nature"
+            ? "Nature Pen — drag an area to sketch trees, groves, ponds, or natural scenery."
+            : nextMode === "landmark"
+              ? "Landmark Pen — drag an area to sketch wells, gates, arches, or outdoor props."
+              : "Structure Pen — drag an area on the parchment to sketch medieval buildings.";
+        showStatusMessage(hint, "info", 3200);
+      }
+    }
+    syncToolUi();
   };
 
   const setTool = (nextTool: ParchmentToolMode): void => {
@@ -4190,13 +4924,14 @@ export function createParchmentLayer({
     activeTool = nextTool;
     syncToolUi();
     if (nextTool === "draw") {
-      // Draw mode focuses purely on region selection & placement without editing placed objects.
+      // Draw mode focuses purely on region/road creation without editing placed objects.
       selectItem(null);
-      if (!pendingRegion) {
+      if (activePenMode !== "road" && !pendingRegion) {
         openContextualCatalog("structure");
       }
     } else if (nextTool === "erase") {
       selectItem(null);
+      dismissPendingRoad();
       setCatalogOpen(false);
     } else if (nextTool === "select") {
       // Keep any active generation or pending creation area intact while inspecting placed objects.
@@ -4217,7 +4952,15 @@ export function createParchmentLayer({
     }
     globalLoopGroup.hidden = loopingCount === 0;
     const isPlaying = playingCount > 0;
-    globalPlayBtn.textContent = isPlaying ? "‖" : "▸";
+    const desiredGlyph: "play" | "pause" = isPlaying ? "pause" : "play";
+    if (lastGlobalPlayGlyph !== desiredGlyph) {
+      setCircleGlyph(
+        globalPlayBtn,
+        desiredGlyph === "pause" ? ACTION_GLYPHS.pause : ACTION_GLYPHS.play,
+        "#1f1208",
+      );
+      lastGlobalPlayGlyph = desiredGlyph;
+    }
     globalPlayBtn.setAttribute(
       "aria-label",
       isPlaying ? "Pause NPC loops" : "Play NPC loops",
@@ -4265,19 +5008,22 @@ export function createParchmentLayer({
       return;
     }
     const rt = item.npcRuntime;
-    const prefix = rt.activeReaction
-      ? "!"
-      : rt.status === "playing"
-        ? "▸"
-        : rt.status === "completed"
-          ? "✓"
-          : "‖";
-    const nextText = `${prefix} ${formatNpcStepSummary(rt)}`;
+    const nextText = item.isHungry
+      ? "Hungry · waiting for food"
+      : rt.activeReaction
+        ? formatNpcStepSummary(rt)
+        : rt.status === "paused"
+          ? `Paused · ${formatNpcStepSummary(rt)}`
+          : formatNpcStepSummary(rt);
     if (item.lastBadgeText !== nextText) {
       badge.textContent = nextText;
       item.lastBadgeText = nextText;
     }
-    const nextStatus = rt.activeReaction ? "reaction" : rt.status;
+    const nextStatus = item.isHungry
+      ? "hungry"
+      : rt.activeReaction
+        ? "reaction"
+        : rt.status;
     if (item.lastBadgeStatus !== nextStatus) {
       badge.dataset["status"] = nextStatus;
       item.lastBadgeStatus = nextStatus;
@@ -4311,9 +5057,11 @@ export function createParchmentLayer({
     if (item.role !== "npc") {
       return;
     }
-    const workTooltip = item.isHungry
-      ? `Hungry: Need ${item.foodUpkeep} Food/Supplies for upkeep before ${item.label} can earn work yields.`
-      : item.canWork && item.fitResult && !item.fitResult.canWorkNow
+    const hungryTooltip = item.isHungry
+      ? `Hungry: Out of food (needs ${item.foodUpkeep} Food) — ${item.label} stands still until food is restored.`
+      : "";
+    const workTooltip =
+      !item.isHungry && item.canWork && item.fitResult && !item.fitResult.canWorkNow
         ? item.fitResult.workIssue ||
           `Cannot work: No logical workplace or work step available for ${item.label}.`
         : "";
@@ -4324,7 +5072,8 @@ export function createParchmentLayer({
         : "";
 
     const shouldShow =
-      !item.insideStructureId && (workTooltip.length > 0 || restTooltip.length > 0);
+      !item.insideStructureId &&
+      (hungryTooltip.length > 0 || workTooltip.length > 0 || restTooltip.length > 0);
 
     if (!shouldShow) {
       if (item.statusElement) {
@@ -4339,14 +5088,14 @@ export function createParchmentLayer({
     }
     container.hidden = false;
 
-    const statusKey = `${workTooltip}|${restTooltip}`;
+    const statusKey = `${hungryTooltip}|${workTooltip}|${restTooltip}`;
     if (item.lastStatusKey !== statusKey) {
       item.lastStatusKey = statusKey;
       container.replaceChildren();
 
       const makeStatusBadge = (
-        kind: "no-work" | "no-rest",
-        glyphSvg: string,
+        kind: "hungry" | "no-work" | "no-rest",
+        iconId: InkIconId,
         ariaLabel: string,
         tooltipText: string,
       ): HTMLButtonElement => {
@@ -4357,7 +5106,10 @@ export function createParchmentLayer({
         btn.setAttribute("aria-label", ariaLabel);
         setInkTooltip(btn, tooltipText, "top");
         btn.appendChild(
-          makeGlyphImg(glyphSvg, kind === "no-work" ? "#7c2210" : "#3a2410"),
+          createInkIconElement(iconId, {
+            size: 16,
+            className: "parchment-status-f13-icon",
+          }),
         );
         btn.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -4371,11 +5123,21 @@ export function createParchmentLayer({
         return btn;
       };
 
+      if (hungryTooltip) {
+        container.appendChild(
+          makeStatusBadge(
+            "hungry",
+            "status-hungry",
+            `Hungry: ${item.label}`,
+            hungryTooltip,
+          ),
+        );
+      }
       if (workTooltip) {
         container.appendChild(
           makeStatusBadge(
             "no-work",
-            ACTION_GLYPHS.statusNoWork,
+            "status-no-work",
             `Work issue for ${item.label}`,
             workTooltip,
           ),
@@ -4385,7 +5147,7 @@ export function createParchmentLayer({
         container.appendChild(
           makeStatusBadge(
             "no-rest",
-            ACTION_GLYPHS.statusNoRest,
+            "status-no-rest",
             `Rest issue for ${item.label}`,
             restTooltip,
           ),
@@ -4396,38 +5158,6 @@ export function createParchmentLayer({
     const x = box.left + box.width * 0.5;
     const y = Math.max(8, box.top - 30);
     container.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translateX(-50%)`;
-  };
-
-  const updateSelectedNpcTrail = (
-    selected: ParchmentItemState | undefined,
-    stageW: number,
-    stageH: number,
-  ): void => {
-    if (!selected?.npcRuntime) {
-      if (npcTrailSvg.style.display !== "none") {
-        npcTrailSvg.style.display = "none";
-      }
-      return;
-    }
-    const x1 = (selected.centerX * stageW).toFixed(1);
-    const y1 = (selected.centerY * stageH).toFixed(1);
-    const x2 = (selected.npcRuntime.targetX * stageW).toFixed(1);
-    const y2 = (selected.npcRuntime.targetY * stageH).toFixed(1);
-
-    if (npcTrailSvg.style.display !== "block") {
-      npcTrailSvg.style.display = "block";
-    }
-    const vb = `0 0 ${Math.max(1, Math.round(stageW))} ${Math.max(1, Math.round(stageH))}`;
-    if (lastTrailViewBox !== vb) {
-      npcTrailSvg.setAttribute("viewBox", vb);
-      lastTrailViewBox = vb;
-    }
-    npcTrailLine.setAttribute("x1", x1);
-    npcTrailLine.setAttribute("y1", y1);
-    npcTrailLine.setAttribute("x2", x2);
-    npcTrailLine.setAttribute("y2", y2);
-    npcTrailTarget.setAttribute("cx", x2);
-    npcTrailTarget.setAttribute("cy", y2);
   };
 
   const stopAnimationLoopIfIdle = (): void => {
@@ -4475,6 +5205,10 @@ export function createParchmentLayer({
         item.centerX,
         item.centerY,
         landmarks,
+        {
+          isHungry: item.isHungry,
+          resolvePath: resolveNpcRoadPath,
+        },
       );
       const moved =
         Math.abs(advanced.x - item.centerX) > 1e-5 ||
@@ -4543,6 +5277,12 @@ export function createParchmentLayer({
         const openCastle = items.get(castleHubOpenItemId);
         if (openCastle?.isMainBuilding) {
           renderMainCastleHub(openCastle);
+        }
+      }
+      if (buildingInspectOpenItemId) {
+        const openBldg = items.get(buildingInspectOpenItemId);
+        if (openBldg && openBldg.role !== "npc") {
+          renderBuildingInspector(openBldg);
         }
       }
       syncGlobalLoopHud();
@@ -4772,6 +5512,404 @@ export function createParchmentLayer({
     },
   });
 
+  roadSketchPad = createRegionSketchPad({
+    canvas: roadSketchCanvas,
+    onStrokeChange: () => {
+      roadErrorEl.textContent = "";
+      roadErrorEl.hidden = true;
+      syncPendingRoadUi();
+    },
+  });
+
+  const renderRoadPreviewSvg = (points: ReadonlyArray<RoadPoint>): void => {
+    if (points.length < 2) {
+      roadPreviewSvg.style.display = "none";
+      roadPreviewSvg.replaceChildren();
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const safeW = Math.max(1, Math.round(stageW));
+    const safeH = Math.max(1, Math.round(stageH));
+    roadPreviewSvg.style.display = "block";
+    roadPreviewSvg.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
+    roadPreviewSvg.replaceChildren();
+
+    const screenPts = points.map((p) => {
+      const sp = worldNormToScreen(p.x, p.y, camera, safeW, safeH);
+      return { x: sp.x / safeW, y: sp.y / safeH };
+    });
+
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const d = buildSmoothRoadPathD(screenPts, safeW, safeH);
+    if (!d) {
+      return;
+    }
+
+    const bed = document.createElementNS(SVG_NS, "path");
+    bed.setAttribute("class", "parchment-road-preview-bed");
+    bed.setAttribute("d", d);
+    bed.setAttribute("fill", "none");
+    roadPreviewSvg.appendChild(bed);
+
+    const center = document.createElementNS(SVG_NS, "path");
+    center.setAttribute("class", "parchment-road-preview-line");
+    center.setAttribute("d", d);
+    center.setAttribute("fill", "none");
+    roadPreviewSvg.appendChild(center);
+
+    const first = screenPts[0]!;
+    const last = screenPts[screenPts.length - 1]!;
+    for (const pt of [first, last]) {
+      const dot = document.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("class", "parchment-road-preview-end");
+      dot.setAttribute("cx", (pt.x * safeW).toFixed(1));
+      dot.setAttribute("cy", (pt.y * safeH).toFixed(1));
+      dot.setAttribute("r", "3.5");
+      roadPreviewSvg.appendChild(dot);
+    }
+  };
+
+  const dismissPendingRoad = (): void => {
+    pendingRoad = undefined;
+    roadTraceState = undefined;
+    roadPreviewSvg.style.display = "none";
+    roadPreviewSvg.replaceChildren();
+    roadControlsBar.hidden = true;
+    roadSketchWrap.hidden = true;
+    roadSketchPad?.setInteractive(false);
+    roadSketchPad?.clear();
+    roadPromptInput.value = "";
+    roadErrorEl.textContent = "";
+    roadErrorEl.hidden = true;
+  };
+
+  const positionPendingRoadControls = (points: ReadonlyArray<RoadPoint>): void => {
+    if (points.length < 2) {
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const mid = samplePolylineAtFraction(points, 0.5);
+    const midScreen = worldNormToScreen(mid.x, mid.y, camera, stageW, stageH);
+    const controlsW = Math.min(352, stageW - 24);
+    const controlsH = pendingRoad?.sketchOpen ? 234 : 138;
+    const left = clamp(
+      midScreen.x - controlsW * 0.5,
+      12,
+      Math.max(12, stageW - controlsW - 12),
+    );
+    const preferredTop = midScreen.y + 22;
+    const bottomLimit = Math.max(12, stageH - controlsH - 78);
+    const top =
+      preferredTop <= bottomLimit
+        ? preferredTop
+        : Math.max(66, midScreen.y - controlsH - 22);
+    roadControlsBar.style.left = `${Math.round(left)}px`;
+    roadControlsBar.style.top = `${Math.round(top)}px`;
+  };
+
+  const syncPendingRoadUi = (): void => {
+    if (!pendingRoad) {
+      roadControlsBar.hidden = true;
+      return;
+    }
+    const isBusy = pendingRoad.generating;
+    const rawText = roadPromptInput.value.trim();
+    const hasSketch = roadSketchPad?.hasInk() ?? false;
+    const styleKind = inferRoadStyleKind(rawText || "dirty road");
+    const estCost = computeRoadCost(pendingRoad.points, styleKind);
+
+    roadSketchWrap.hidden = !pendingRoad.sketchOpen;
+    roadSketchPad?.setInteractive(pendingRoad.sketchOpen && !isBusy);
+    roadSketchToggleBtn.dataset["active"] = pendingRoad.sketchOpen ? "true" : "false";
+    roadSketchToggleBtn.disabled = isBusy;
+    roadSketchAttachedPip.hidden = !hasSketch;
+
+    const skTool = roadSketchPad?.getTool() ?? "pen";
+    roadSketchPenBtn.dataset["active"] = skTool === "pen" ? "true" : "false";
+    roadSketchEraserBtn.dataset["active"] = skTool === "eraser" ? "true" : "false";
+    roadSketchPenBtn.disabled = isBusy;
+    roadSketchEraserBtn.disabled = isBusy;
+    roadPromptInput.disabled = isBusy;
+    roadConfirmBtn.disabled = isBusy;
+    roadCancelBtn.disabled = isBusy;
+
+    roadCostRow.replaceChildren();
+    if (progression.sandboxMode) {
+      const free = document.createElement("span");
+      free.className = "parchment-cost-free";
+      free.textContent = "Free (Sandbox)";
+      roadCostRow.appendChild(free);
+    } else {
+      const costEntries: Array<{
+        id: "res-ink" | "res-coins" | "res-supplies";
+        val: number;
+        have: number;
+      }> = [
+        { id: "res-ink", val: estCost.ink, have: progression.resources.ink },
+        { id: "res-coins", val: estCost.coins, have: progression.resources.coins },
+        { id: "res-supplies", val: estCost.supplies, have: progression.resources.supplies },
+      ];
+      for (const c of costEntries) {
+        if (c.val <= 0) continue;
+        roadCostRow.appendChild(
+          createResourceChip(c.id, `−${c.val}`, c.have < c.val ? "deficit" : "normal"),
+        );
+      }
+    }
+
+    positionPendingRoadControls(pendingRoad.points);
+  };
+
+  const getRoadBoundsRect = (points: ReadonlyArray<RoadPoint>): RectBox => {
+    const { width: stageW, height: stageH } = getStageSize();
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const p of points) {
+      const sp = worldNormToScreen(p.x, p.y, camera, stageW, stageH);
+      minX = Math.min(minX, sp.x);
+      minY = Math.min(minY, sp.y);
+      maxX = Math.max(maxX, sp.x);
+      maxY = Math.max(maxY, sp.y);
+    }
+    const pad = 16;
+    return {
+      left: clamp(minX - pad, 8, Math.max(8, stageW - 60)),
+      top: clamp(minY - pad, 8, Math.max(8, stageH - 60)),
+      width: Math.max(48, maxX - minX + pad * 2),
+      height: Math.max(48, maxY - minY + pad * 2),
+    };
+  };
+
+  const submitPendingRoad = async (): Promise<void> => {
+    if (!pendingRoad || pendingRoad.generating || isPenBusy()) {
+      return;
+    }
+    const roadDraft = pendingRoad;
+    const rawText = roadPromptInput.value.trim();
+    const hadSketch = roadSketchPad?.hasInk() ?? false;
+    const referenceImage = hadSketch ? roadSketchPad?.exportReferencePng() : undefined;
+    const promptText = rawText || (referenceImage ? "custom medieval road" : "dirty road");
+
+    // Medieval era guardrail check
+    if (rawText) {
+      const themeCheck = evaluateMedievalThemeGuardrail(rawText);
+      if (!themeCheck.allowed) {
+        const msg =
+          themeCheck.warning ||
+          "Outside the medieval realm: try a dirt path, cobblestone road, flagstone lane, or royal red carpet.";
+        roadErrorEl.textContent = msg;
+        roadErrorEl.hidden = false;
+        showStatusMessage(msg, "warning", 4600);
+        return;
+      }
+    }
+
+    roadDraft.generating = true;
+    roadErrorEl.textContent = "";
+    roadErrorEl.hidden = true;
+    syncPendingRoadUi();
+
+    const boundsRect = getRoadBoundsRect(roadDraft.points);
+    activeInkPen.start(boundsRect);
+    syncPenBusyUi();
+    showStatusMessage(`Inking "${promptText}" along your traced path…`, "info");
+
+    try {
+      const pathLen = computePolylineLength(roadDraft.points);
+      const mapContext = getMapContext();
+      const evalRes = evaluateStructure
+        ? await evaluateStructure({
+            subject: promptText,
+            ...(referenceImage !== undefined ? { referenceImage } : {}),
+            scale: activeScale,
+            tier: MIN_STRUCTURE_TIER,
+            regionAreaRatio: clamp(pathLen * 0.04, 0.015, 0.2),
+            widthPx: Math.round(boundsRect.width),
+            heightPx: Math.round(boundsRect.height),
+            ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
+          }).catch(() => undefined)
+        : undefined;
+
+      if (pendingRoad !== roadDraft) {
+        activeInkPen.finish({ immediateReturn: true });
+        syncPenBusyUi();
+        return;
+      }
+
+      if (evalRes && evalRes.ok && evalRes.data.evaluation.themeAllowed === false) {
+        const warnMsg =
+          evalRes.data.evaluation.themeWarning?.trim() ||
+          "Outside the medieval realm: try a medieval dirt road, cobblestone road, or red carpet road.";
+        roadDraft.generating = false;
+        activeInkPen.finish({ immediateReturn: true });
+        syncPenBusyUi();
+        roadErrorEl.textContent = warnMsg;
+        roadErrorEl.hidden = false;
+        syncPendingRoadUi();
+        showStatusMessage(warnMsg, "warning", 4800);
+        return;
+      }
+
+      const inferredLabel =
+        rawText ||
+        (evalRes && evalRes.ok
+          ? evalRes.data.evaluation.inferredSubject?.trim()
+          : undefined) ||
+        "Dirty Road";
+      const cleanLabel =
+        inferredLabel.charAt(0).toUpperCase() + inferredLabel.slice(1);
+      const styleKind = inferRoadStyleKind(`${rawText} ${inferredLabel}`);
+      const baseRoadCost = computeRoadCost(roadDraft.points, styleKind);
+      const finalCost: ResourceBundle =
+        evalRes && evalRes.ok
+          ? {
+              ink: Math.max(
+                baseRoadCost.ink,
+                Math.min(baseRoadCost.ink + 4, evalRes.data.evaluation.cost.ink),
+              ),
+              coins: Math.max(
+                baseRoadCost.coins,
+                Math.min(baseRoadCost.coins + 8, evalRes.data.evaluation.cost.coins),
+              ),
+              supplies: Math.max(
+                baseRoadCost.supplies,
+                Math.min(baseRoadCost.supplies + 3, evalRes.data.evaluation.cost.supplies),
+              ),
+            }
+          : baseRoadCost;
+
+      const spent = spendResources(progression, finalCost);
+      if (!spent.ok) {
+        roadDraft.generating = false;
+        activeInkPen.finish({ immediateReturn: true });
+        syncPenBusyUi();
+        roadErrorEl.textContent = spent.message;
+        roadErrorEl.hidden = false;
+        syncPendingRoadUi();
+        showStatusMessage(spent.message, "warning", 4800);
+        return;
+      }
+
+      // Optionally ink a custom road motif swatch via F13 when user provided custom road art or custom style.
+      let swatchSvg: string | undefined;
+      if (generateItem && (referenceImage || styleKind === "custom")) {
+        const drawRes = await generateItem({
+          subject: `${inferredLabel} surface texture motif`,
+          category: "landmark",
+          ...(referenceImage !== undefined ? { referenceImage } : {}),
+          scale: activeScale,
+          tier: MIN_STRUCTURE_TIER,
+          role: "structure",
+          bypassCache: Boolean(referenceImage),
+        }).catch(() => undefined);
+        if (drawRes && drawRes.ok) {
+          try {
+            swatchSvg = prepareSvgForParchment(drawRes.data.svg, {
+              monochromeInk: true,
+              silhouetteCutout: false,
+            }).dataUrl;
+          } catch {
+            swatchSvg = undefined;
+          }
+        }
+      }
+
+      const roadId = `parchment-road-${nextRoadIdCounter++}`;
+      const newRoad: ParchmentRoad = {
+        id: roadId,
+        label: cleanLabel,
+        prompt: promptText,
+        styleKind,
+        points: roadDraft.points.map((p) => ({ x: p.x, y: p.y })),
+        widthRatio:
+          styleKind === "royal_carpet"
+            ? 0.028
+            : styleKind === "cobblestone" || styleKind === "stone"
+              ? 0.025
+              : 0.021,
+        cost: { ...finalCost },
+        summary:
+          evalRes && evalRes.ok && evalRes.data.evaluation.summary
+            ? evalRes.data.evaluation.summary
+            : `${cleanLabel} connecting parchment landmarks`,
+        ...(swatchSvg !== undefined ? { swatchSvg } : {}),
+        createdAt: Date.now(),
+      };
+
+      roads.set(roadId, newRoad);
+      const midPt = samplePolylineAtFraction(newRoad.points, 0.5);
+      activeInkPen.finish();
+      dismissPendingRoad();
+      renderRoadsLayer();
+      retargetAllNpcRuntimes();
+      syncNpcHungerStates();
+      if (!progression.sandboxMode) {
+        animateResourceBundleToLedger(midPt.x, midPt.y, finalCost, "spend");
+      }
+      syncScaleUi();
+      emitProgressionChange();
+      emitChange();
+      showStatusMessage(
+        `Laid "${cleanLabel}" — NPCs will follow connected roads between places.`,
+        "info",
+        3600,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to create road.";
+      roadDraft.generating = false;
+      activeInkPen.finish({ immediateReturn: true });
+      syncPenBusyUi();
+      roadErrorEl.textContent = msg;
+      roadErrorEl.hidden = false;
+      syncPendingRoadUi();
+      showStatusMessage(msg, "warning", 4600);
+    } finally {
+      syncPenBusyUi();
+    }
+  };
+
+  roadSketchToggleBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!pendingRoad || pendingRoad.generating) return;
+    pendingRoad.sketchOpen = !pendingRoad.sketchOpen;
+    if (pendingRoad.sketchOpen) {
+      roadSketchPad?.resize(164, 86);
+    }
+    syncPendingRoadUi();
+  });
+
+  roadSketchPenBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    roadSketchPad?.setTool("pen");
+    syncPendingRoadUi();
+  });
+
+  roadSketchEraserBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    roadSketchPad?.setTool("eraser");
+    syncPendingRoadUi();
+  });
+
+  roadPromptInput.addEventListener("input", () => {
+    roadErrorEl.textContent = "";
+    roadErrorEl.hidden = true;
+    syncPendingRoadUi();
+  });
+
+  roadCancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    dismissPendingRoad();
+    showStatusMessage("Cancelled traced road.", "info", 1800);
+  });
+
+  roadControlsBar.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    void submitPendingRoad();
+  });
+
   const dismissPendingRegion = (preserveRedrawHidden = false): void => {
     window.clearTimeout(invalidMarqueeTimer);
     if (!preserveRedrawHidden && pendingRegion?.redrawItemId) {
@@ -4830,6 +5968,7 @@ export function createParchmentLayer({
       return false;
     }
     activeScale = scale;
+    syncBoundaryToScale(activeScale, true);
     const mainCastle = getMainBuildingItem();
     if (!result.alreadyUnlocked && !progression.sandboxMode && mainCastle) {
       animateResourceBundleToLedger(
@@ -4839,13 +5978,14 @@ export function createParchmentLayer({
         "spend",
       );
     }
+    syncNpcHungerStates();
     syncScaleUi();
     emitProgressionChange();
     updateSelectionOverlay();
     if (!result.alreadyUnlocked) {
       const rule = SCALE_RULES[scale];
       showStatusMessage(
-        `Realm elevated to ${rule.label} scale! Unlocked ${rule.maxStructures} structures and ${rule.maxNpcs} folk slots — Gemini now appraises at ${rule.label} scale.`,
+        `Realm elevated to ${rule.label} scale! Boundary expanded — right-click drag to pan & scroll to zoom across your ${rule.label}.`,
         "info",
         5200,
       );
@@ -4859,6 +5999,7 @@ export function createParchmentLayer({
       return;
     }
     activeScale = scale;
+    syncBoundaryToScale(activeScale, true);
     syncScaleUi();
     emitProgressionChange();
     const meta = MAP_SCALES.find((entry) => entry.id === scale);
@@ -4869,6 +6010,7 @@ export function createParchmentLayer({
 
   const setSandboxMode = (enabled: boolean): void => {
     progression.sandboxMode = enabled;
+    syncNpcHungerStates();
     syncScaleUi();
     syncFoundingBanner();
     updateSelectionOverlay();
@@ -4889,6 +6031,7 @@ export function createParchmentLayer({
       supplies: delta?.supplies ?? 100,
     };
     grantResources(progression, amount);
+    syncNpcHungerStates();
     syncScaleUi();
     updateSelectionOverlay();
     emitProgressionChange();
@@ -4902,9 +6045,36 @@ export function createParchmentLayer({
   for (const [mode, btn] of toolButtons.entries()) {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
+      if (mode === "draw") {
+        if (isPenBusy()) {
+          showStatusMessage(
+            "Ink pen is busy drawing on the parchment — wait for it to finish.",
+            "info",
+            3000,
+          );
+          return;
+        }
+        if (activeTool !== "draw") {
+          setTool("draw");
+          setPenSubmenuOpen(true);
+        } else {
+          setPenSubmenuOpen(!penSubmenuOpen);
+        }
+        return;
+      }
+      setPenSubmenuOpen(false);
       setTool(mode);
     });
   }
+
+  for (const [penMode, subBtn] of penModeButtons.entries()) {
+    subBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setPenSubmenuOpen(false);
+      setPenMode(penMode);
+    });
+  }
+
   syncToolUi();
   syncScaleUi();
   emitProgressionChange();
@@ -4947,8 +6117,182 @@ export function createParchmentLayer({
   const syncDomOrder = (): void => {
     const ordered = sortItemsForRender(Array.from(items.values()));
     for (const item of ordered) {
-      artLayer.appendChild(item.element);
+      worldPlane.appendChild(item.element);
     }
+  };
+
+  const scheduleZoomedRasterRefresh = (): void => {
+    window.clearTimeout(zoomRasterTimer);
+    zoomRasterTimer = window.setTimeout(() => {
+      const zoomFactor = Math.max(1, camera.zoom);
+      for (const item of items.values()) {
+        if (item.lastBoxW > 0 && item.lastBoxH > 0) {
+          scheduleItemRaster(item, item.lastBoxW * zoomFactor, item.lastBoxH * zoomFactor);
+        }
+      }
+      if (pendingPreview) {
+        const { width: stageW, height: stageH } = getStageSize();
+        const box = getPreviewBox(pendingPreview, stageW, stageH);
+        schedulePreviewRaster(
+          pendingPreview,
+          box.width * zoomFactor,
+          box.height * zoomFactor,
+        );
+      }
+    }, 140);
+  };
+
+  const applyCameraAndOverlays = (stageW: number, stageH: number): void => {
+    const safeW = Math.max(1, stageW);
+    const safeH = Math.max(1, stageH);
+    const { tx, ty, zoom } = computeWorldPlaneTransform(camera, safeW, safeH);
+    worldPlane.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+
+    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, safeW, safeH, {
+      zoom: camera.zoom,
+    });
+
+    // Sync screen-space NPC badges & status seals to projected screen positions
+    for (const item of items.values()) {
+      if (item.role !== "npc") continue;
+      const worldBox = computeItemBox(
+        {
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        safeW,
+        safeH,
+      );
+      const screenBox = worldRectToScreenRect(worldBox, camera, safeW, safeH);
+      updateNpcBadge(item, screenBox);
+      updateNpcStatusIcons(item, screenBox);
+    }
+
+    if (pendingPreview) {
+      layoutPendingPreview();
+    } else if (selectedId) {
+      const selected = items.get(selectedId);
+      if (selected) {
+        syncSelectionPosition(selected, safeW, safeH);
+      }
+    }
+
+    if (activeGeneration) {
+      syncActiveGenerationLayout(safeW, safeH);
+    }
+    if (pendingRoad) {
+      renderRoadPreviewSvg(pendingRoad.points);
+      positionPendingRoadControls(pendingRoad.points);
+    }
+    if (roadTraceState && roadTraceState.points.length >= 2) {
+      renderRoadPreviewSvg(roadTraceState.points);
+    }
+    if (locateTargetNpcId) {
+      syncLocateBeaconPosition();
+    }
+  };
+
+  const tickCameraFrame = (now: number): void => {
+    cameraRafId = undefined;
+    const dtMs = lastCameraTs !== undefined ? Math.min(64, Math.max(1, now - lastCameraTs)) : 16;
+    lastCameraTs = now;
+
+    let keepRunning = false;
+
+    // 1) Smoothly animate four-corner `- - -` level boundary expansion on scale upgrades.
+    if (boundaryAnim) {
+      const elapsed = now - boundaryAnim.startTs;
+      const t = Math.min(1, Math.max(0, elapsed / boundaryAnim.durationMs));
+      renderedBoundary = interpolateBoundary(boundaryAnim.from, boundaryAnim.to, t);
+      if (t >= 1) {
+        renderedBoundary = { ...boundaryAnim.to };
+        boundaryAnim = undefined;
+      } else {
+        keepRunning = true;
+      }
+    }
+
+    // 2) Smoothly ease camera pan/zoom toward targetCamera (strictly clamped inside targetBoundary).
+    const clampedTarget = clampCameraToBoundary(targetCamera, targetBoundary);
+    targetCamera = clampedTarget;
+    const alpha = 1 - Math.exp(-dtMs * 0.018);
+    const dx = clampedTarget.centerX - camera.centerX;
+    const dy = clampedTarget.centerY - camera.centerY;
+    const dz = clampedTarget.zoom - camera.zoom;
+
+    if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4) {
+      camera = clampCameraToBoundary(
+        {
+          centerX: camera.centerX + dx * alpha,
+          centerY: camera.centerY + dy * alpha,
+          zoom: camera.zoom + dz * alpha,
+        },
+        targetBoundary,
+      );
+      keepRunning = true;
+    } else {
+      camera = { ...clampedTarget };
+    }
+
+    const { width: stageW, height: stageH } = getStageSize();
+    applyCameraAndOverlays(stageW, stageH);
+
+    if (keepRunning) {
+      cameraRafId = window.requestAnimationFrame(tickCameraFrame);
+    } else {
+      lastCameraTs = undefined;
+    }
+  };
+
+  const ensureCameraLoopRunning = (): void => {
+    if (cameraRafId !== undefined) {
+      return;
+    }
+    lastCameraTs = undefined;
+    cameraRafId = window.requestAnimationFrame(tickCameraFrame);
+  };
+
+  const syncBoundaryToScale = (nextScale: MapScale, animate = true): void => {
+    const nextTarget = getLevelBoundary(nextScale);
+    const changed =
+      Math.abs(nextTarget.width - targetBoundary.width) > 1e-4 ||
+      Math.abs(nextTarget.height - targetBoundary.height) > 1e-4;
+    targetBoundary = nextTarget;
+    targetCamera = clampCameraToBoundary(targetCamera, targetBoundary);
+    if (!animate || !changed) {
+      boundaryAnim = undefined;
+      renderedBoundary = { ...targetBoundary };
+      camera = clampCameraToBoundary(camera, targetBoundary);
+      const { width: stageW, height: stageH } = getStageSize();
+      applyCameraAndOverlays(stageW, stageH);
+      return;
+    }
+    boundaryAnim = {
+      from: { ...renderedBoundary },
+      to: { ...targetBoundary },
+      startTs: performance.now(),
+      durationMs: 520,
+    };
+    ensureCameraLoopRunning();
+  };
+
+  const setCamera = (next: Partial<MapCameraState>): MapCameraState => {
+    const merged: MapCameraState = {
+      centerX: next.centerX ?? camera.centerX,
+      centerY: next.centerY ?? camera.centerY,
+      zoom: next.zoom ?? camera.zoom,
+    };
+    const clamped = clampCameraToBoundary(merged, targetBoundary);
+    camera = clamped;
+    targetCamera = { ...clamped };
+    const { width: stageW, height: stageH } = getStageSize();
+    applyCameraAndOverlays(stageW, stageH);
+    scheduleZoomedRasterRefresh();
+    return { ...camera };
   };
 
   const setHandlesVisible = (visible: boolean): void => {
@@ -4982,15 +6326,18 @@ export function createParchmentLayer({
       return;
     }
     const { width: stageW, height: stageH } = getStageSize();
-    const box = getPreviewBox(preview, stageW, stageH);
+    const worldBox = getPreviewBox(preview, stageW, stageH);
+    const box = worldRectToScreenRect(worldBox, camera, stageW, stageH);
 
-    previewTitleEl.textContent = preview.redrawTargetId
-      ? `Redraw · ${preview.label}`
-      : preview.isMainBuilding
-        ? `★ ${preview.label}`
-        : preview.isRuler
-          ? `♛ ${preview.label}`
-          : preview.label;
+    if (preview.redrawTargetId) {
+      previewTitleEl.textContent = `Redraw · ${preview.label}`;
+    } else if (preview.isMainBuilding) {
+      setElementWithInkIcon(previewTitleEl, "badge-star", preview.label, 14);
+    } else if (preview.isRuler) {
+      setElementWithInkIcon(previewTitleEl, "badge-crown", preview.label, 14);
+    } else {
+      previewTitleEl.textContent = preview.label;
+    }
     if (preview.kind === "npc") {
       const stepCount = preview.loop?.steps.length ?? 0;
       previewMetaEl.textContent =
@@ -5089,8 +6436,8 @@ export function createParchmentLayer({
     previewYieldRow.replaceChildren();
     if (preview.kind === "npc" && (!preview.canWork || !preview.grantsWorkYield)) {
       const playfulBadge = document.createElement("span");
-      playfulBadge.className = "parchment-playful-tag";
-      playfulBadge.textContent = "♪ Playful · no work yield";
+      playfulBadge.className = "parchment-playful-tag parchment-title-with-icon";
+      setElementWithInkIcon(playfulBadge, "badge-playful", "Playful · no work yield", 13);
       setInkTooltip(
         playfulBadge,
         "Whimsical NPC — wanders, jokes & entertains without earning work yields",
@@ -5182,30 +6529,31 @@ export function createParchmentLayer({
       return;
     }
     const { width: stageW, height: stageH } = getStageSize();
-    const box = getPreviewBox(preview, stageW, stageH);
+    const worldBox = getPreviewBox(preview, stageW, stageH);
+    const screenBox = worldRectToScreenRect(worldBox, camera, stageW, stageH);
 
-    preview.element.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
-    preview.element.style.width = `${box.width}px`;
-    preview.element.style.height = `${box.height}px`;
+    preview.element.style.transform = `translate3d(${worldBox.left.toFixed(1)}px, ${worldBox.top.toFixed(1)}px, 0)`;
+    preview.element.style.width = `${worldBox.width}px`;
+    preview.element.style.height = `${worldBox.height}px`;
     if (!resizeState) {
-      schedulePreviewRaster(preview, box.width, box.height);
+      const z = Math.max(1, camera.zoom);
+      schedulePreviewRaster(preview, worldBox.width * z, worldBox.height * z);
     }
 
-    // Use selectionBox for the hand-inked preview frame + placement adjust handles only.
+    // Use selectionBox (screen-space) for the hand-inked preview frame + placement adjust handles only.
     selectionBox.hidden = false;
-    selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
-    selectionBox.style.width = `${box.width}px`;
-    selectionBox.style.height = `${box.height}px`;
+    selectionBox.style.transform = `translate3d(${screenBox.left.toFixed(1)}px, ${screenBox.top.toFixed(1)}px, 0)`;
+    selectionBox.style.width = `${screenBox.width}px`;
+    selectionBox.style.height = `${screenBox.height}px`;
     selectionBox.dataset["role"] = preview.role;
     selectionBox.dataset["mode"] = "preview";
-    renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
+    renderHandInkedFrame(selectionFrameSvg, screenBox.width, screenBox.height, {
       variant: "marquee",
       seed: 47,
     });
     actionDock.hidden = true;
     busyBadge.hidden = true;
     setHandlesVisible(true);
-    npcTrailSvg.style.display = "none";
 
     updatePreviewConfirmCard();
   };
@@ -5262,7 +6610,7 @@ export function createParchmentLayer({
     img.alt = spec.label;
     img.draggable = false;
     element.appendChild(img);
-    artLayer.appendChild(element);
+    worldPlane.appendChild(element);
 
     const state: PendingPreviewState = {
       ...spec,
@@ -5306,10 +6654,16 @@ export function createParchmentLayer({
         return;
       }
       const { width: stageW, height: stageH } = getStageSize();
-      const dx = (event.clientX - previewDrag.startClientX) / Math.max(stageW, 1);
-      const dy = (event.clientY - previewDrag.startClientY) / Math.max(stageH, 1);
-      state.centerX = clamp(previewDrag.originCenterX + dx, 0.06, 0.94);
-      state.centerY = clamp(previewDrag.originCenterY + dy, 0.08, 0.92);
+      const z = Math.max(0.1, camera.zoom);
+      const dx = (event.clientX - previewDrag.startClientX) / Math.max(stageW * z, 1);
+      const dy = (event.clientY - previewDrag.startClientY) / Math.max(stageH * z, 1);
+      const clamped = clampPointToLevelBoundary(
+        previewDrag.originCenterX + dx,
+        previewDrag.originCenterY + dy,
+        targetBoundary,
+      );
+      state.centerX = clamped.x;
+      state.centerY = clamped.y;
       layoutPendingPreview();
     });
 
@@ -5487,6 +6841,7 @@ export function createParchmentLayer({
       });
       requestAsyncAnchorRefinement(target, rememberedRedraw?.id);
 
+      syncNpcHungerStates();
       syncScaleUi();
       layout();
       emitProgressionChange();
@@ -5951,6 +7306,7 @@ export function createParchmentLayer({
         current.centerX,
         current.centerY,
         getLandmarks(),
+        resolveNpcRoadPath,
       );
       syncNpcInteriorState(current);
       evaluateFitForNpc(current);
@@ -6167,16 +7523,30 @@ export function createParchmentLayer({
 
     const upkeepLabel =
       item.foodUpkeep > 0 ? ` · ${item.foodUpkeep} Food/loop` : "";
-    const hungerLabel = item.isHungry ? " · Hungry!" : "";
-    npcRoleTraitBadge.textContent = item.canWork
-      ? `${item.npcRole || "Townsfolk"} · Working${upkeepLabel}${hungerLabel}`
-      : `${item.npcRole || "Playful"} · ♪ No work yield${upkeepLabel}${hungerLabel}`;
+    const hungerLabel = item.isHungry ? " · Hungry" : "";
+    setElementWithInkIcon(
+      npcRoleTraitBadge,
+      item.isHungry
+        ? "status-hungry"
+        : !item.canWork
+          ? "badge-playful"
+          : item.isRuler
+            ? "badge-crown"
+            : undefined,
+      item.canWork
+        ? `${item.npcRole || "Townsfolk"} · Working${upkeepLabel}${hungerLabel}`
+        : `${item.npcRole || "Playful"} · No work yield${upkeepLabel}${hungerLabel}`,
+      13,
+    );
     npcRoleTraitBadge.dataset["working"] = item.canWork ? "true" : "false";
 
     if (rt) {
       const currentStep = getCurrentNpcStep(rt);
       const stepPos = `${rt.stepIndex + 1}/${rt.loop.steps.length}`;
-      if (rt.activeReaction) {
+      if (item.isHungry) {
+        npcStepReadout.textContent = `${item.label} · Hungry`;
+        npcStepDetail.textContent = "Standing still until Food/Supplies are restored";
+      } else if (rt.activeReaction) {
         npcStepReadout.textContent = `${item.label} · ! ${rt.activeReaction.trigger}`;
         npcStepDetail.textContent = formatCompactStepSummary(
           {
@@ -6203,20 +7573,27 @@ export function createParchmentLayer({
 
       npcSheetControlsBar.hidden = false;
       npcSheetPlayBtn.disabled = isBusy;
-      npcSheetPlayBtn.textContent =
-        rt.status === "playing"
-          ? "‖ Pause"
-          : rt.status === "completed"
-            ? "↻ Replay"
-            : "▸ Play";
-      npcSheetStepBtn.disabled = isBusy;
+      npcSheetPlayBtn.replaceChildren(
+        makeGlyphImg(
+          rt.status === "playing" ? ACTION_GLYPHS.pause : ACTION_GLYPHS.play,
+          "#1f1208",
+        ),
+        Object.assign(document.createElement("span"), {
+          textContent:
+            rt.status === "playing"
+              ? "Pause"
+              : rt.status === "completed"
+                ? "Replay"
+                : "Play",
+        }),
+      );
       npcLoopModeBtn.hidden = false;
       npcLoopModeBtn.textContent =
         rt.loop.loopMode === "ping_pong"
-          ? "⇄ Ping-Pong"
+          ? "Ping-Pong"
           : rt.loop.loopMode === "once"
-            ? "→ Once"
-            : "↻ Repeat";
+            ? "Once"
+            : "Repeat";
       npcLoopModeBtn.disabled = isBusy;
     } else {
       npcStepReadout.textContent = `${item.label} · Idle`;
@@ -6374,6 +7751,7 @@ export function createParchmentLayer({
               item.centerX,
               item.centerY,
               getLandmarks(),
+              resolveNpcRoadPath,
             )
           ) {
             editingStepIndex = null;
@@ -6519,8 +7897,8 @@ export function createParchmentLayer({
   };
 
   /**
-   * Lightweight GPU-only position sync for selection box & NPC waypoint trail
-   * during continuous walking frames and item dragging (zero DOM/SVG rebuilds).
+   * Lightweight GPU-only position sync for selection box during continuous
+   * walking frames and item dragging (zero DOM/SVG rebuilds, zero tactical trails).
    */
   const syncSelectionPosition = (
     selected: ParchmentItemState,
@@ -6530,7 +7908,7 @@ export function createParchmentLayer({
     if (pendingPreview || selectionBox.hidden) {
       return;
     }
-    const box = computeItemBox(
+    const worldBox = computeItemBox(
       {
         role: selected.role,
         centerX: selected.centerX,
@@ -6542,14 +7920,18 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
+    const box = worldRectToScreenRect(worldBox, camera, stageW, stageH);
     selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
+    selectionBox.style.width = `${box.width}px`;
+    selectionBox.style.height = `${box.height}px`;
+    renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
+      variant: "selection",
+      seed: hashSeedFromId(selected.id),
+    });
     const dockClearance = !occupantsRow.hidden ? 156 : 96;
     const nextToolbarPos = box.top < dockClearance ? "bottom" : "top";
     if (selectionBox.dataset["toolbarPosition"] !== nextToolbarPos) {
       selectionBox.dataset["toolbarPosition"] = nextToolbarPos;
-    }
-    if (selected.role === "npc") {
-      updateSelectedNpcTrail(selected, stageW, stageH);
     }
   };
 
@@ -6566,16 +7948,16 @@ export function createParchmentLayer({
       occupantsRow.hidden = true;
       npcInspector.hidden = true;
       castleSheet.hidden = true;
-      castleHubBtn.hidden = true;
+      buildingInspector.hidden = true;
+      castleUpgradeBtn.hidden = true;
+      castleRosterBtn.hidden = true;
+      buildingInspectBtn.hidden = true;
       setHandlesVisible(false);
-      if (npcTrailSvg.style.display !== "none") {
-        npcTrailSvg.style.display = "none";
-      }
       return;
     }
 
     const { width: stageW, height: stageH } = getStageSize();
-    const box = computeItemBox(
+    const worldBox = computeItemBox(
       {
         role: selected.role,
         centerX: selected.centerX,
@@ -6587,6 +7969,7 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
+    const box = worldRectToScreenRect(worldBox, camera, stageW, stageH);
 
     const isNpc = selected.role === "npc";
     const occupantCount = !isNpc ? renderBuildingOccupants(selected) : 0;
@@ -6615,29 +7998,51 @@ export function createParchmentLayer({
     setHandlesVisible(adjustingItemId === selected.id);
     adjustBtn.dataset["active"] = adjustingItemId === selected.id ? "true" : "false";
 
-    // Subtle hand-inked caption above the circular buttons
+    // Subtle hand-inked caption above the circular buttons (with F13 ink badges)
     if (isNpc) {
-      const rulerTag = selected.isRuler ? "♛ " : "";
-      const traitText = !selected.canWork ? " · ♪ Playful" : "";
-      actionCaption.textContent = selected.npcRole
-        ? `${rulerTag}${selected.label} · ${selected.npcRole}${traitText}`
-        : `${rulerTag}${selected.label}${traitText}`;
+      const captionIcon: InkIconId | undefined = selected.isHungry
+        ? "status-hungry"
+        : selected.isRuler
+          ? "badge-crown"
+          : !selected.canWork
+            ? "badge-playful"
+            : undefined;
+      const traitText = selected.isHungry
+        ? " · Hungry"
+        : !selected.canWork
+          ? " · Playful"
+          : "";
+      setElementWithInkIcon(
+        actionCaption,
+        captionIcon,
+        selected.npcRole
+          ? `${selected.label} · ${selected.npcRole}${traitText}`
+          : `${selected.label}${traitText}`,
+        14,
+      );
       setInkTooltip(
         actionCaption,
-        selected.npcRuntime
-          ? formatNpcStepSummary(selected.npcRuntime)
-          : "Click the quill seal to open the behavior ladder",
+        selected.isHungry
+          ? "Out of food — standing still until Food/Supplies are replenished"
+          : selected.npcRuntime
+            ? formatNpcStepSummary(selected.npcRuntime)
+            : "Click the quill seal to open the behavior ladder",
         "top",
       );
     } else {
-      const parts = [selected.isMainBuilding ? `★ ${selected.label}` : selected.label];
+      const parts = [selected.label];
       if (selected.housingSlots > 0) {
         parts.push(`+${selected.housingSlots} housing`);
       }
       if (occupantCount > 0) {
         parts.push(`${occupantCount} inside`);
       }
-      actionCaption.textContent = parts.join(" · ");
+      setElementWithInkIcon(
+        actionCaption,
+        selected.isMainBuilding ? "badge-star" : undefined,
+        parts.join(" · "),
+        14,
+      );
       const yieldStr = selected.visitYield
         ? formatRewardShort(selected.visitYield)
         : "";
@@ -6659,7 +8064,7 @@ export function createParchmentLayer({
     const isBusy = selected.busyAction !== undefined;
     const canGenerate = generateItem !== undefined;
 
-    // Structure / Map / NPC circular buttons (upgrades removed; structures open canvas Redraw)
+    // Structure / Map / NPC circular buttons
     const redrawCostLabel = progression.sandboxMode
       ? "Free"
       : formatCostShort(REDRAW_COST);
@@ -6704,7 +8109,7 @@ export function createParchmentLayer({
       busyBadge.hidden = true;
     }
 
-    // NPC circular buttons & optional floating loop scroll popover
+    // NPC circular buttons & stationary behavior scroll (Pause/Play kept; Skip Step removed)
     if (isNpc) {
       const rt = selected.npcRuntime;
       if (rt) {
@@ -6728,13 +8133,8 @@ export function createParchmentLayer({
               : "Play behavior loop",
           "top",
         );
-
-        npcStepBtn.hidden = false;
-        npcStepBtn.disabled = isBusy;
-        setInkTooltip(npcStepBtn, "Advance NPC one step", "top");
       } else {
         npcPlayPauseBtn.hidden = true;
-        npcStepBtn.hidden = true;
       }
 
       const canCompile = compileLoop !== undefined;
@@ -6753,33 +8153,75 @@ export function createParchmentLayer({
       if (showNpcPopover) {
         renderNpcLoopLadder(selected);
       }
-      castleHubBtn.hidden = true;
+      castleUpgradeBtn.hidden = true;
+      castleRosterBtn.hidden = true;
+      buildingInspectBtn.hidden = true;
       castleSheet.hidden = true;
+      buildingInspector.hidden = true;
     } else {
       npcPlayPauseBtn.hidden = true;
-      npcStepBtn.hidden = true;
       npcLoopPopoverBtn.hidden = true;
       npcInspector.hidden = true;
 
       const isMainCastle = selected.role === "structure" && selected.isMainBuilding;
-      const showCastleHub = isMainCastle && castleHubOpenItemId === selected.id;
-      castleHubBtn.hidden = !isMainCastle;
-      castleHubBtn.disabled = isBusy;
-      castleHubBtn.dataset["active"] = showCastleHub ? "true" : "false";
+      const showCastleRoster = isMainCastle && castleHubOpenItemId === selected.id;
+      const showBuildingInspect = buildingInspectOpenItemId === selected.id;
+
+      // Circular Town -> City Upgrade button directly on Main Castle
+      castleUpgradeBtn.hidden = !isMainCastle;
+      if (isMainCastle) {
+        const counts = getSettlementCounts();
+        const isCityOrHigher = SCALE_RULES[activeScale].order >= SCALE_RULES.city.order;
+        const evalCity = evaluateScaleUnlock(progression, "city", counts);
+        castleUpgradeBtn.disabled = isBusy;
+        castleUpgradeBtn.dataset["upgraded"] = isCityOrHigher ? "true" : "false";
+        castleUpgradeBtn.dataset["ready"] =
+          !isCityOrHigher && evalCity.canUnlockNow ? "true" : "false";
+        setInkTooltip(
+          castleUpgradeBtn,
+          isCityOrHigher
+            ? `${SCALE_RULES[activeScale].label} Charter active (${counts.structures}/${getActiveLimits(progression).maxStructures} structures · ${counts.npcs}/${getActiveLimits(progression).maxNpcs} folk)`
+            : evalCity.canUnlockNow
+              ? `Upgrade Town → City (${progression.sandboxMode ? "Free in Sandbox" : formatCostShort(SCALE_RULES.city.unlockCost)})`
+              : evalCity.missingReason ?? "Expand your town to unlock City scale",
+          "top",
+        );
+      }
+
+      // Circular Settlement Folk Roster / Camera-Reveal selector directly on Main Castle
+      castleRosterBtn.hidden = !isMainCastle;
+      castleRosterBtn.disabled = isBusy;
+      castleRosterBtn.dataset["active"] = showCastleRoster ? "true" : "false";
       setInkTooltip(
-        castleHubBtn,
-        showCastleHub
-          ? "Hide Main Castle hub"
-          : "Main Castle Hub — manage folk, locate NPCs & upgrade Town → City",
+        castleRosterBtn,
+        showCastleRoster
+          ? "Hide Settlement Folk roster"
+          : "Settlement Folk — view roster, locate NPCs & recruit",
         "top",
       );
-      castleSheet.hidden = !showCastleHub;
-      if (showCastleHub) {
+
+      // Compact Building Inspection toggle button (minimal & opt-in)
+      buildingInspectBtn.hidden = selected.role !== "structure";
+      buildingInspectBtn.disabled = isBusy;
+      buildingInspectBtn.dataset["active"] = showBuildingInspect ? "true" : "false";
+      setInkTooltip(
+        buildingInspectBtn,
+        showBuildingInspect
+          ? "Hide building inspection"
+          : "Inspect what this building does & which folk use it",
+        "top",
+      );
+
+      castleSheet.hidden = !showCastleRoster;
+      if (showCastleRoster) {
         renderMainCastleHub(selected);
       }
-    }
 
-    updateSelectedNpcTrail(selected, stageW, stageH);
+      buildingInspector.hidden = !showBuildingInspect;
+      if (showBuildingInspect) {
+        renderBuildingInspector(selected);
+      }
+    }
   };
 
   const layoutItem = (item: ParchmentItemState, stageW: number, stageH: number): void => {
@@ -6796,16 +8238,17 @@ export function createParchmentLayer({
       stageH,
     );
     item.element.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
+    const rasterZoom = Math.max(1, camera.zoom);
     if (item.lastBoxW !== box.width || item.lastBoxH !== box.height) {
       item.element.style.width = `${box.width}px`;
       item.element.style.height = `${box.height}px`;
       item.lastBoxW = box.width;
       item.lastBoxH = box.height;
       if (!resizeState) {
-        scheduleItemRaster(item, box.width, box.height);
+        scheduleItemRaster(item, box.width * rasterZoom, box.height * rasterZoom);
       }
     } else if (!item.rasterUrl && !resizeState) {
-      scheduleItemRaster(item, box.width, box.height);
+      scheduleItemRaster(item, box.width * rasterZoom, box.height * rasterZoom);
     }
 
     const nextSelected = item.id === selectedId ? "true" : "false";
@@ -6823,21 +8266,40 @@ export function createParchmentLayer({
     if (item.element.dataset["inside"] !== nextInside) {
       item.element.dataset["inside"] = nextInside;
     }
+    const nextHungry = item.isHungry ? "true" : "false";
+    if (item.element.dataset["hungry"] !== nextHungry) {
+      item.element.dataset["hungry"] = nextHungry;
+    }
     const nextMoving =
-      item.npcRuntime?.status === "playing" && item.npcRuntime.phase === "moving"
+      !item.isHungry &&
+      item.npcRuntime?.status === "playing" &&
+      item.npcRuntime.phase === "moving"
         ? "true"
         : "false";
     if (item.element.dataset["moving"] !== nextMoving) {
       item.element.dataset["moving"] = nextMoving;
     }
-    updateNpcBadge(item, box);
-    updateNpcStatusIcons(item, box);
+    const screenBox = worldRectToScreenRect(box, camera, stageW, stageH);
+    updateNpcBadge(item, screenBox);
+    updateNpcStatusIcons(item, screenBox);
   };
 
   const layout = (): void => {
     const { width: stageW, height: stageH } = refreshStageSize();
+    camera = clampCameraToBoundary(camera, targetBoundary);
+    targetCamera = clampCameraToBoundary(targetCamera, targetBoundary);
+    const { tx, ty, zoom } = computeWorldPlaneTransform(camera, stageW, stageH);
+    worldPlane.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, stageW, stageH, {
+      zoom: camera.zoom,
+    });
+    renderRoadsLayer();
     for (const item of items.values()) {
       layoutItem(item, stageW, stageH);
+    }
+    if (pendingRoad) {
+      renderRoadPreviewSvg(pendingRoad.points);
+      positionPendingRoadControls(pendingRoad.points);
     }
     if (pendingRegion && !pendingRegion.generating) {
       const clampedLeft = clamp(
@@ -6879,16 +8341,15 @@ export function createParchmentLayer({
     // Never dismiss an active generation or pending creation area when selecting/inspecting items.
     if (next !== selectedId) {
       const nextItem = next ? items.get(next) : undefined;
-      // Automatically open the stationary inspection sheet for NPCs or the Main Castle hub for the Main Castle.
+      // Auto-open the stationary behavior sheet for NPCs; keep building/castle inspection minimal
+      // so clicking the Main Castle or any building reveals circular ink buttons first.
       npcInspectorOpenItemId = nextItem?.role === "npc" ? next : null;
-      castleHubOpenItemId =
-        nextItem?.role === "structure" && nextItem.isMainBuilding ? next : null;
-      if (nextItem?.role === "npc" || castleHubOpenItemId !== null) {
+      castleHubOpenItemId = null;
+      buildingInspectOpenItemId = null;
+      if (nextItem?.role === "npc") {
         if (catalogOpen) {
           setCatalogOpen(false);
         }
-      }
-      if (nextItem?.role === "npc") {
         npcCompileInput.value =
           nextItem.npcRuntime?.instruction ||
           TOWN_NPC_PRESETS[0]!.defaultRoutine;
@@ -6991,6 +8452,7 @@ export function createParchmentLayer({
       selectedId = null;
       npcInspectorOpenItemId = null;
       castleHubOpenItemId = null;
+      buildingInspectOpenItemId = null;
       editingStepIndex = null;
       addingStepOpen = false;
       ladderPage = 0;
@@ -7018,10 +8480,14 @@ export function createParchmentLayer({
       item.statusElement?.remove();
     }
     items.clear();
+    roads.clear();
+    dismissPendingRoad();
+    renderRoadsLayer();
     invalidateLandmarksCache();
     selectedId = null;
     npcInspectorOpenItemId = null;
     castleHubOpenItemId = null;
+    buildingInspectOpenItemId = null;
     editingStepIndex = null;
     addingStepOpen = false;
     ladderPage = 0;
@@ -7080,6 +8546,7 @@ export function createParchmentLayer({
       item.centerY,
       getLandmarks(),
       autoPlay,
+      resolveNpcRoadPath,
     );
     syncNpcInteriorState(item);
     evaluateFitForNpc(item);
@@ -7110,7 +8577,7 @@ export function createParchmentLayer({
       stopAnimationLoopIfIdle();
       showStatusMessage(`Paused ${item.label}'s behavior loop.`, "info", 2400);
     } else if (rt.status === "completed") {
-      restartNpcRuntime(rt, item.centerX, item.centerY, getLandmarks());
+      restartNpcRuntime(rt, item.centerX, item.centerY, getLandmarks(), resolveNpcRoadPath);
       ensureAnimationLoopRunning();
       showStatusMessage(`Replaying ${item.label}'s behavior loop.`, "info", 2400);
     } else {
@@ -7118,45 +8585,6 @@ export function createParchmentLayer({
       ensureAnimationLoopRunning();
       showStatusMessage(`Resumed ${item.label}'s behavior loop.`, "info", 2400);
     }
-    layout();
-    emitChange();
-  };
-
-  const stepNpcLoop = (id: string): void => {
-    const item = items.get(id);
-    if (!item?.npcRuntime) {
-      return;
-    }
-    const rt = item.npcRuntime;
-    const finishedStep = getCurrentNpcStep(rt);
-    const finishedLandmarkId = rt.matchedLandmarkId;
-    const landmarks = getLandmarks();
-    const { completed, loopWrapped } = stepNpcToNext(
-      rt,
-      item.centerX,
-      item.centerY,
-      landmarks,
-    );
-    awardNpcCompletedStep(item, finishedStep, finishedLandmarkId, loopWrapped);
-    if (!completed) {
-      // Snap smoothly when paused, or animate when playing.
-      if (rt.status !== "playing") {
-        item.centerX = rt.targetX;
-        item.centerY = rt.targetY;
-        rt.phase = "acting";
-        rt.moveElapsedMs = rt.moveDurationMs;
-      }
-      const step = getCurrentNpcStep(rt);
-      showStatusMessage(
-        `${item.label}: Step ${rt.stepIndex + 1}/${rt.loop.steps.length} · ${step.action} @ ${rt.resolvedTargetLabel}`,
-        "info",
-        2800,
-      );
-    } else {
-      stopAnimationLoopIfIdle();
-      showStatusMessage(`${item.label} finished its one-time loop.`, "info", 2800);
-    }
-    syncNpcInteriorState(item);
     layout();
     emitChange();
   };
@@ -7187,7 +8615,13 @@ export function createParchmentLayer({
       }
       if (playing) {
         if (item.npcRuntime.status === "completed") {
-          restartNpcRuntime(item.npcRuntime, item.centerX, item.centerY, landmarks);
+          restartNpcRuntime(
+            item.npcRuntime,
+            item.centerX,
+            item.centerY,
+            landmarks,
+            resolveNpcRoadPath,
+          );
         } else {
           item.npcRuntime.status = "playing";
         }
@@ -7422,7 +8856,7 @@ export function createParchmentLayer({
     setCatalogOpen(false);
 
     const { width: stageW, height: stageH } = getStageSize();
-    const rawBox = computeItemBox(
+    const rawWorldBox = computeItemBox(
       {
         role: item.role,
         centerX: item.centerX,
@@ -7434,6 +8868,7 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
+    const rawBox = worldRectToScreenRect(rawWorldBox, camera, stageW, stageH);
     const clampedW = clamp(Math.round(rawBox.width), 96, Math.max(96, stageW - 24));
     const clampedH = clamp(Math.round(rawBox.height), 96, Math.max(96, stageH - 160));
     const rect: RectBox = {
@@ -7524,7 +8959,7 @@ export function createParchmentLayer({
 
     item.busyAction = "redraw";
     const { width: stageW, height: stageH } = getStageSize();
-    const npcBox = computeItemBox(
+    const npcWorldBox = computeItemBox(
       {
         role: item.role,
         centerX: item.centerX,
@@ -7536,6 +8971,7 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
+    const npcBox = worldRectToScreenRect(npcWorldBox, camera, stageW, stageH);
     activeInkPen.start(npcBox);
     syncPenBusyUi();
     layout();
@@ -7738,7 +9174,12 @@ export function createParchmentLayer({
     const bandW = Math.max(rectW, rightLimit - leftMin);
     const bandH = Math.max(rectH, bottomLimit - topMin);
 
-    const existingBoxes = getExistingBoxes().filter((b) => b.role !== "map");
+    const existingBoxes = getExistingBoxes()
+      .filter((b) => b.role !== "map")
+      .map((b) => ({
+        ...b,
+        rect: worldRectToScreenRect(b.rect, camera, stageW, stageH),
+      }));
     const candidateFractions: ReadonlyArray<{ fx: number; fy: number }> = [
       { fx: 0.5, fy: 0.48 },
       { fx: 0.32, fy: 0.48 },
@@ -7901,15 +9342,16 @@ export function createParchmentLayer({
     const { width: stageW, height: stageH } = getStageSize();
     const safeW = Math.max(stageW, 1);
     const safeH = Math.max(stageH, 1);
+    const worldRect = screenRectToWorldRect(input.rect, camera, safeW, safeH);
     const gen: ActiveGenerationState = {
       id: nextGenerationId++,
       kind: input.kind,
       rect: { ...input.rect },
       normRect: {
-        leftRatio: input.rect.left / safeW,
-        topRatio: input.rect.top / safeH,
-        widthRatio: input.rect.width / safeW,
-        heightRatio: input.rect.height / safeH,
+        leftRatio: worldRect.left / safeW,
+        topRatio: worldRect.top / safeH,
+        widthRatio: worldRect.width / safeW,
+        heightRatio: worldRect.height / safeH,
       },
       statusLabel: input.statusLabel,
       ...(input.redrawItemId !== undefined
@@ -8016,8 +9458,9 @@ export function createParchmentLayer({
         : {}),
     };
     const { width: stageW, height: stageH } = getStageSize();
+    const worldTargetRect = screenRectToWorldRect(targetRect, camera, stageW, stageH);
     const regionAreaRatio =
-      (targetRect.width * targetRect.height) /
+      (worldTargetRect.width * worldTargetRect.height) /
       Math.max(1, stageW * stageH);
 
     // --- Canvas-Based Structure Redraw Path (Gemini delta cost >= 0, no catalog) ---
@@ -8147,18 +9590,13 @@ export function createParchmentLayer({
           monochromeInk: true,
           silhouetteCutout: targetItem.role !== "map",
         });
-        const liveSize = getStageSize();
-        const latestRect = gen.rect;
-        const centerX = clamp(
-          (latestRect.left + latestRect.width * 0.5) / Math.max(liveSize.width, 1),
-          0.04,
-          0.96,
+        const clampedCenter = clampPointToLevelBoundary(
+          gen.normRect.leftRatio + gen.normRect.widthRatio * 0.5,
+          gen.normRect.topRatio + gen.normRect.heightRatio * 0.5,
+          targetBoundary,
         );
-        const centerY = clamp(
-          (latestRect.top + latestRect.height * 0.5) / Math.max(liveSize.height, 1),
-          0.04,
-          0.96,
-        );
+        const centerX = clampedCenter.x;
+        const centerY = clampedCenter.y;
 
         finishActiveGeneration(gen);
         openPreview({
@@ -8176,8 +9614,8 @@ export function createParchmentLayer({
           centerY,
           scale: 1,
           regionBounds: {
-            widthRatio: Math.max(36, latestRect.width) / Math.max(liveSize.width, 1),
-            heightRatio: Math.max(36, latestRect.height) / Math.max(liveSize.height, 1),
+            widthRatio: Math.max(0.03, gen.normRect.widthRatio),
+            heightRatio: Math.max(0.03, gen.normRect.heightRatio),
           },
           regionAreaRatio,
           cost: deltaCost,
@@ -8351,17 +9789,13 @@ export function createParchmentLayer({
           silhouetteCutout: true,
         });
         const liveSize = getStageSize();
-        const latestRect = gen.rect;
-        const centerX = clamp(
-          (latestRect.left + latestRect.width * 0.5) / Math.max(liveSize.width, 1),
-          0.04,
-          0.96,
+        const clampedCenter = clampPointToLevelBoundary(
+          gen.normRect.leftRatio + gen.normRect.widthRatio * 0.5,
+          gen.normRect.topRatio + gen.normRect.heightRatio * 0.5,
+          targetBoundary,
         );
-        const centerY = clamp(
-          (latestRect.top + latestRect.height * 0.5) / Math.max(liveSize.height, 1),
-          0.04,
-          0.96,
-        );
+        const centerX = clampedCenter.x;
+        const centerY = clampedCenter.y;
         const recommendedScale =
           draft.recommendedScale ??
           inferRecommendedScale(`${rawText} ${draft.role}`, "npc");
@@ -8421,7 +9855,7 @@ export function createParchmentLayer({
     // --- Structure / Region Sketch-and-Text Creation Path ---
     const targetRole = defaultRoleForScale(activeScale);
     const fit = validateRegionFit({
-      rect: targetRect,
+      rect: worldTargetRect,
       existingBoxes: getExistingBoxes(),
       prompt: rawText,
       hasReferenceImage,
@@ -8543,9 +9977,16 @@ export function createParchmentLayer({
 
       const resolvedSubject =
         rawText || evaluation.inferredSubject?.trim() || fallbackSubject;
+      const penCategoryHint: RegionCreationCategory | undefined =
+        activePenMode === "nature"
+          ? "nature"
+          : activePenMode === "landmark"
+            ? "landmark"
+            : undefined;
       const resolvedCategory: RegionCreationCategory = isFoundingMainBuilding
         ? "structure"
-        : evaluation.category ?? classifyCreationCategory(resolvedSubject);
+        : evaluation.category ??
+          (rawText ? classifyCreationCategory(resolvedSubject) : penCategoryHint ?? "creative");
       const drawingSubject =
         evaluation.drawingPrompt?.trim() || (rawText || evaluation.inferredSubject?.trim() || "");
 
@@ -8579,17 +10020,19 @@ export function createParchmentLayer({
         silhouetteCutout: targetRole !== "map",
       });
       const liveSize = getStageSize();
-      const latestRect = gen.rect;
-      const centerX = clamp(
-        (latestRect.left + latestRect.width * 0.5) / Math.max(liveSize.width, 1),
-        0.04,
-        0.96,
+      const clampedCenter = clampPointToLevelBoundary(
+        gen.normRect.leftRatio + gen.normRect.widthRatio * 0.5,
+        gen.normRect.topRatio + gen.normRect.heightRatio * 0.5,
+        targetBoundary,
       );
-      const centerY = clamp(
-        (latestRect.top + latestRect.height * 0.5) / Math.max(liveSize.height, 1),
-        0.04,
-        0.96,
-      );
+      const centerX = clampedCenter.x;
+      const centerY = clampedCenter.y;
+      const worldDrawnRect: RectBox = {
+        left: gen.normRect.leftRatio * liveSize.width,
+        top: gen.normRect.topRatio * liveSize.height,
+        width: gen.normRect.widthRatio * liveSize.width,
+        height: gen.normRect.heightRatio * liveSize.height,
+      };
 
       const recommendedScale =
         evaluation.recommendedScale ??
@@ -8600,7 +10043,7 @@ export function createParchmentLayer({
         aspectRatio: prepared.aspectRatio,
         stageWidth: liveSize.width,
         stageHeight: liveSize.height,
-        drawnRect: latestRect,
+        drawnRect: worldDrawnRect,
         promptText: rawText || resolvedSubject,
       });
       const resolvedAnchors =
@@ -8793,11 +10236,17 @@ export function createParchmentLayer({
         return;
       }
       const { width: stageW, height: stageH } = getStageSize();
-      const dx = (event.clientX - dragState.startClientX) / Math.max(stageW, 1);
-      const dy = (event.clientY - dragState.startClientY) / Math.max(stageH, 1);
+      const z = Math.max(0.1, camera.zoom);
+      const dx = (event.clientX - dragState.startClientX) / Math.max(stageW * z, 1);
+      const dy = (event.clientY - dragState.startClientY) / Math.max(stageH * z, 1);
 
-      item.centerX = clamp(dragState.originCenterX + dx, 0.04, 0.96);
-      item.centerY = clamp(dragState.originCenterY + dy, 0.04, 0.96);
+      const clamped = clampPointToLevelBoundary(
+        dragState.originCenterX + dx,
+        dragState.originCenterY + dy,
+        targetBoundary,
+      );
+      item.centerX = clamped.x;
+      item.centerY = clamped.y;
       layoutItem(item, stageW, stageH);
       syncSelectionPosition(item, stageW, stageH);
     });
@@ -8820,7 +10269,13 @@ export function createParchmentLayer({
           item.npcRuntime.fromX = item.centerX;
           item.npcRuntime.fromY = item.centerY;
           item.npcRuntime.moveElapsedMs = 0;
-          retargetNpcRuntime(item.npcRuntime, item.centerX, item.centerY, getLandmarks());
+          retargetNpcRuntime(
+            item.npcRuntime,
+            item.centerX,
+            item.centerY,
+            getLandmarks(),
+            resolveNpcRoadPath,
+          );
           syncNpcInteriorState(item);
           updateSelectionOverlay();
         } else if (item.role === "structure" || item.role === "map") {
@@ -8834,23 +10289,6 @@ export function createParchmentLayer({
 
     element.addEventListener("pointerup", endDrag);
     element.addEventListener("pointercancel", endDrag);
-
-    element.addEventListener(
-      "wheel",
-      (event: WheelEvent) => {
-        if (selectedId !== itemId) {
-          return;
-        }
-        event.preventDefault();
-        const item = items.get(itemId);
-        if (!item) {
-          return;
-        }
-        const factor = event.deltaY < 0 ? 1.08 : 1 / 1.08;
-        scaleItem(itemId, item.scale * factor);
-      },
-      { passive: false },
-    );
   };
 
   for (const corner of ["nw", "ne", "sw", "se"] as const) {
@@ -8864,8 +10302,15 @@ export function createParchmentLayer({
 
       const stageRect = stage.getBoundingClientRect();
       if (pendingPreview) {
-        const centerClientX = stageRect.left + pendingPreview.centerX * stageRect.width;
-        const centerClientY = stageRect.top + pendingPreview.centerY * stageRect.height;
+        const sc = worldNormToScreen(
+          pendingPreview.centerX,
+          pendingPreview.centerY,
+          camera,
+          stageRect.width,
+          stageRect.height,
+        );
+        const centerClientX = stageRect.left + sc.x;
+        const centerClientY = stageRect.top + sc.y;
         const startDist = Math.max(
           16,
           Math.hypot(event.clientX - centerClientX, event.clientY - centerClientY),
@@ -8891,8 +10336,15 @@ export function createParchmentLayer({
       if (!item) {
         return;
       }
-      const centerClientX = stageRect.left + item.centerX * stageRect.width;
-      const centerClientY = stageRect.top + item.centerY * stageRect.height;
+      const sc = worldNormToScreen(
+        item.centerX,
+        item.centerY,
+        camera,
+        stageRect.width,
+        stageRect.height,
+      );
+      const centerClientX = stageRect.left + sc.x;
+      const centerClientY = stageRect.top + sc.y;
       const startDist = Math.max(
         16,
         Math.hypot(event.clientX - centerClientX, event.clientY - centerClientY),
@@ -9002,13 +10454,6 @@ export function createParchmentLayer({
     }
   });
 
-  npcStepBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (selectedId) {
-      stepNpcLoop(selectedId);
-    }
-  });
-
   npcLoopPopoverBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!selectedId) {
@@ -9050,13 +10495,6 @@ export function createParchmentLayer({
     event.stopPropagation();
     if (selectedId) {
       toggleNpcLoopPlayback(selectedId);
-    }
-  });
-
-  npcSheetStepBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (selectedId) {
-      stepNpcLoop(selectedId);
     }
   });
 
@@ -9136,7 +10574,22 @@ export function createParchmentLayer({
     event.stopPropagation();
   });
 
-  castleHubBtn.addEventListener("click", (event) => {
+  castleUpgradeBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const isCityOrHigher = SCALE_RULES[activeScale].order >= SCALE_RULES.city.order;
+    if (isCityOrHigher) {
+      const limits = getActiveLimits(progression);
+      showStatusMessage(
+        `${SCALE_RULES[activeScale].label} Charter active — up to ${limits.maxStructures} structures and ${limits.maxNpcs} folk.`,
+        "info",
+        3400,
+      );
+      return;
+    }
+    unlockScale("city");
+  });
+
+  castleRosterBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!selectedId) {
       return;
@@ -9152,8 +10605,37 @@ export function createParchmentLayer({
         setCatalogOpen(false);
       }
       npcInspectorOpenItemId = null;
+      buildingInspectOpenItemId = null;
       castleHubOpenItemId = selectedId;
     }
+    updateSelectionOverlay();
+  });
+
+  buildingInspectBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    const item = items.get(selectedId);
+    if (!item || item.role !== "structure") {
+      return;
+    }
+    if (buildingInspectOpenItemId === selectedId) {
+      buildingInspectOpenItemId = null;
+    } else {
+      if (catalogOpen) {
+        setCatalogOpen(false);
+      }
+      npcInspectorOpenItemId = null;
+      castleHubOpenItemId = null;
+      buildingInspectOpenItemId = selectedId;
+    }
+    updateSelectionOverlay();
+  });
+
+  buildingCloseBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    buildingInspectOpenItemId = null;
     updateSelectionOverlay();
   });
 
@@ -9161,11 +10643,6 @@ export function createParchmentLayer({
     event.stopPropagation();
     castleHubOpenItemId = null;
     updateSelectionOverlay();
-  });
-
-  castleUpgradeCityBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    unlockScale("city");
   });
 
   castleRecruitNpcBtn.addEventListener("click", (event) => {
@@ -9225,21 +10702,43 @@ export function createParchmentLayer({
     setAllLoopsPlaying(!anyPlaying);
   });
 
-  globalStepBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    for (const item of items.values()) {
-      if (item.npcRuntime) {
-        stepNpcLoop(item.id);
-      }
-    }
-  });
+  const isRectInsideActiveBoundary = (
+    worldRect: Readonly<RectBox>,
+    stageW: number,
+    stageH: number,
+  ): boolean => {
+    const safeW = Math.max(1, stageW);
+    const safeH = Math.max(1, stageH);
+    const minX = worldRect.left / safeW;
+    const maxX = (worldRect.left + worldRect.width) / safeW;
+    const minY = worldRect.top / safeH;
+    const maxY = (worldRect.top + worldRect.height) / safeH;
+    const tol = 0.02;
+    return (
+      minX >= targetBoundary.minX - tol &&
+      maxX <= targetBoundary.maxX + tol &&
+      minY >= targetBoundary.minY - tol &&
+      maxY <= targetBoundary.maxY + tol
+    );
+  };
 
-  // --- Empty parchment pointer handlers: click to deselect, drag in Draw mode to select region ---
+  // --- Empty parchment pointer handlers: click to deselect, drag in Draw mode to select region or trace road ---
   const onArtLayerPointerDown = (event: PointerEvent): void => {
-    if (event.target !== artLayer || event.button !== 0) {
+    if (
+      event.target !== artLayer &&
+      event.target !== worldPlane &&
+      event.target !== roadsSvgLayer &&
+      event.target !== boundarySvgLayer
+    ) {
       return;
     }
-    if (pendingRegion?.generating) {
+    if (event.button !== 0) {
+      return;
+    }
+    if (penSubmenuOpen) {
+      setPenSubmenuOpen(false);
+    }
+    if (pendingRegion?.generating || pendingRoad?.generating) {
       return;
     }
     if (pendingPreview) {
@@ -9257,7 +10756,7 @@ export function createParchmentLayer({
 
     if (isPenBusy()) {
       showStatusMessage(
-        "Ink pen is currently drawing — wait for it to return before selecting a new area.",
+        "Ink pen is currently drawing — wait for it to return before starting a new drawing.",
         "info",
         3000,
       );
@@ -9267,6 +10766,37 @@ export function createParchmentLayer({
     const stageRect = stage.getBoundingClientRect();
     const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
     const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+
+    // Road Pen Mode: trace a smooth curved path directly across the parchment (no box selection).
+    if (activePenMode === "road") {
+      const stageState = getActiveFoundingStage();
+      if (stageState === "need_main_building") {
+        showStatusMessage(
+          "Charter I: Switch pen to Structure and draw your Main Castle first before laying roads.",
+          "warning",
+          4200,
+        );
+        return;
+      }
+      if (stageState === "need_ruler") {
+        showStatusMessage(
+          "Charter II: Crown your King/Ruler first before laying roads.",
+          "warning",
+          4200,
+        );
+        return;
+      }
+      selectItem(null);
+      dismissPendingRoad();
+      const rawWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
+      const normPt = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.015);
+      roadTraceState = {
+        pointerId: event.pointerId,
+        points: [normPt],
+      };
+      artLayer.setPointerCapture(event.pointerId);
+      return;
+    }
 
     regionDragState = {
       pointerId: event.pointerId,
@@ -9280,6 +10810,22 @@ export function createParchmentLayer({
   };
 
   const onArtLayerPointerMove = (event: PointerEvent): void => {
+    if (roadTraceState && roadTraceState.pointerId === event.pointerId) {
+      const stageRect = stage.getBoundingClientRect();
+      const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
+      const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+      const rawWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
+      const clamped = clampPointToLevelBoundary(rawWorld.x, rawWorld.y, targetBoundary, 0.015);
+      const last = roadTraceState.points[roadTraceState.points.length - 1]!;
+      const minStep =
+        6 / Math.max(Math.min(stageRect.width, stageRect.height) * camera.zoom, 1);
+      if (Math.hypot(clamped.x - last.x, clamped.y - last.y) >= minStep) {
+        roadTraceState.points.push(clamped);
+        renderRoadPreviewSvg(roadTraceState.points);
+      }
+      return;
+    }
+
     if (!regionDragState || regionDragState.pointerId !== event.pointerId) {
       return;
     }
@@ -9302,14 +10848,21 @@ export function createParchmentLayer({
     }
 
     const rect = getDraggedRect(regionDragState);
+    const worldRect = screenRectToWorldRect(rect, camera, stageRect.width, stageRect.height);
+    const dimLabel = `${Math.round(worldRect.width)}×${Math.round(worldRect.height)}px`;
+
+    if (!isRectInsideActiveBoundary(worldRect, stageRect.width, stageRect.height)) {
+      renderMarquee(rect, "invalid", `${dimLabel} · Outside ${SCALE_RULES[activeScale].label}`);
+      return;
+    }
+
     const liveFit = validateRegionFit({
-      rect,
+      rect: worldRect,
       existingBoxes: getExistingBoxes(),
       scale: activeScale,
       targetRole: defaultRoleForScale(activeScale),
     });
 
-    const dimLabel = `${Math.round(rect.width)}×${Math.round(rect.height)}px`;
     if (liveFit.valid) {
       renderMarquee(rect, "valid", dimLabel);
       regionWarning.hidden = true;
@@ -9325,6 +10878,38 @@ export function createParchmentLayer({
   };
 
   const endRegionDrag = (event: PointerEvent): void => {
+    if (roadTraceState && roadTraceState.pointerId === event.pointerId) {
+      const finishedRoad = roadTraceState;
+      roadTraceState = undefined;
+      if (artLayer.hasPointerCapture(event.pointerId)) {
+        artLayer.releasePointerCapture(event.pointerId);
+      }
+      const resampled = simplifyAndResampleRoadPath(
+        finishedRoad.points,
+        0.024,
+        targetBoundary,
+      );
+      if (computePolylineLength(resampled) < 0.045) {
+        dismissPendingRoad();
+        selectItem(null);
+        return;
+      }
+      pendingRoad = {
+        points: resampled,
+        generating: false,
+        sketchOpen: false,
+      };
+      renderRoadPreviewSvg(resampled);
+      roadSketchPad?.clear();
+      roadPromptInput.value = "";
+      roadErrorEl.textContent = "";
+      roadErrorEl.hidden = true;
+      roadControlsBar.hidden = false;
+      syncPendingRoadUi();
+      roadPromptInput.focus();
+      return;
+    }
+
     if (!regionDragState || regionDragState.pointerId !== event.pointerId) {
       return;
     }
@@ -9345,6 +10930,9 @@ export function createParchmentLayer({
     }
 
     const rect = getDraggedRect(finished);
+    const { width: stageW, height: stageH } = getStageSize();
+    const worldRect = screenRectToWorldRect(rect, camera, stageW, stageH);
+
     if (getActiveFoundingStage() === "need_ruler") {
       showFitWarningAtRegion(
         rect,
@@ -9353,8 +10941,16 @@ export function createParchmentLayer({
       return;
     }
 
+    if (!isRectInsideActiveBoundary(worldRect, stageW, stageH)) {
+      showFitWarningAtRegion(
+        rect,
+        `Outside your ${SCALE_RULES[activeScale].label} boundary. Draw within the four-corner ink marks or upgrade scale at your Main Castle.`,
+      );
+      return;
+    }
+
     const fit = validateRegionFit({
-      rect,
+      rect: worldRect,
       existingBoxes: getExistingBoxes(),
       scale: activeScale,
       targetRole: defaultRoleForScale(activeScale),
@@ -9368,6 +10964,120 @@ export function createParchmentLayer({
     openRegionPrompt(rect, "structure");
   };
 
+  // --- Hold-Right-Click Smooth Camera Panning & Scroll-Wheel Camera Zoom ---
+  const isCameraBlockedTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+    return Boolean(
+      target.closest(
+        "#dev-api-panel, #dev-api-toggle, .parchment-npc-sheet, .parchment-catalog-sheet, .parchment-tool-dock, .parchment-pen-submenu, .parchment-region-controls, .parchment-region-mode-ring, .parchment-road-controls, .parchment-confirm-card, .parchment-resource-hud, .parchment-founding-banner, .hud-corner, input, textarea, select",
+      ),
+    );
+  };
+
+  const onStagePointerDownCamera = (event: PointerEvent): void => {
+    if (event.button !== 2) {
+      return;
+    }
+    if (isCameraBlockedTarget(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    if (penSubmenuOpen) {
+      setPenSubmenuOpen(false);
+    }
+    suppressNextContextMenu = true;
+    cameraPanState = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      originCamera: { ...camera },
+      moved: false,
+    };
+    stage.dataset["panning"] = "true";
+  };
+
+  const onWindowPointerMoveCamera = (event: PointerEvent): void => {
+    if (!cameraPanState || cameraPanState.pointerId !== event.pointerId) {
+      return;
+    }
+    const dx = event.clientX - cameraPanState.startClientX;
+    const dy = event.clientY - cameraPanState.startClientY;
+    if (!cameraPanState.moved && Math.hypot(dx, dy) >= 2) {
+      cameraPanState.moved = true;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const panned = panCameraByScreenDelta(
+      cameraPanState.originCamera,
+      dx,
+      dy,
+      stageW,
+      stageH,
+      targetBoundary,
+    );
+    camera = panned;
+    targetCamera = { ...panned };
+    applyCameraAndOverlays(stageW, stageH);
+  };
+
+  const endCameraPan = (event: PointerEvent): void => {
+    if (!cameraPanState || cameraPanState.pointerId !== event.pointerId) {
+      return;
+    }
+    cameraPanState = undefined;
+    delete stage.dataset["panning"];
+  };
+
+  const onStageContextMenu = (event: MouseEvent): void => {
+    if (isEditableTarget(event.target)) {
+      return;
+    }
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest("#dev-api-panel")
+    ) {
+      return;
+    }
+    if (suppressNextContextMenu || !isCameraBlockedTarget(event.target)) {
+      event.preventDefault();
+      suppressNextContextMenu = false;
+    }
+  };
+
+  const onStageWheelZoom = (event: WheelEvent): void => {
+    if (isCameraBlockedTarget(event.target)) {
+      return;
+    }
+    if (!Number.isFinite(event.deltaY) || event.deltaY === 0) {
+      return;
+    }
+    event.preventDefault();
+    const stageRect = stage.getBoundingClientRect();
+    const cursorX = clamp(event.clientX - stageRect.left, 0, stageRect.width);
+    const cursorY = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const clampedDelta = clamp(event.deltaY, -180, 180);
+    const zoomFactor = Math.exp(-clampedDelta * 0.0016);
+    targetCamera = zoomCameraAtScreenPoint(
+      targetCamera,
+      zoomFactor,
+      cursorX,
+      cursorY,
+      stageRect.width,
+      stageRect.height,
+      targetBoundary,
+    );
+    ensureCameraLoopRunning();
+    scheduleZoomedRasterRefresh();
+  };
+
+  stage.addEventListener("pointerdown", onStagePointerDownCamera);
+  window.addEventListener("pointermove", onWindowPointerMoveCamera);
+  window.addEventListener("pointerup", endCameraPan);
+  window.addEventListener("pointercancel", endCameraPan);
+  stage.addEventListener("contextmenu", onStageContextMenu);
+  stage.addEventListener("wheel", onStageWheelZoom, { passive: false });
+
   artLayer.addEventListener("pointerdown", onArtLayerPointerDown);
   artLayer.addEventListener("pointermove", onArtLayerPointerMove);
   artLayer.addEventListener("pointerup", endRegionDrag);
@@ -9378,6 +11088,16 @@ export function createParchmentLayer({
     if (event.key === "Escape") {
       const devPanel = document.getElementById("dev-api-panel");
       if (devPanel && devPanel.hidden !== true) {
+        return;
+      }
+      if (penSubmenuOpen) {
+        event.preventDefault();
+        setPenSubmenuOpen(false);
+        return;
+      }
+      if (pendingRoad && !pendingRoad.generating) {
+        event.preventDefault();
+        dismissPendingRoad();
         return;
       }
       if (pendingPreview) {
@@ -9399,6 +11119,12 @@ export function createParchmentLayer({
       if (castleHubOpenItemId) {
         event.preventDefault();
         castleHubOpenItemId = null;
+        updateSelectionOverlay();
+        return;
+      }
+      if (buildingInspectOpenItemId) {
+        event.preventDefault();
+        buildingInspectOpenItemId = null;
         updateSelectionOverlay();
         return;
       }
@@ -9497,22 +11223,42 @@ export function createParchmentLayer({
     const nudgeStep = event.shiftKey ? 0.03 : 0.01;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      item.centerX = clamp(item.centerX - nudgeStep, 0.04, 0.96);
+      const clamped = clampPointToLevelBoundary(
+        item.centerX - nudgeStep,
+        item.centerY,
+        targetBoundary,
+      );
+      item.centerX = clamped.x;
       layout();
       emitChange();
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      item.centerX = clamp(item.centerX + nudgeStep, 0.04, 0.96);
+      const clamped = clampPointToLevelBoundary(
+        item.centerX + nudgeStep,
+        item.centerY,
+        targetBoundary,
+      );
+      item.centerX = clamped.x;
       layout();
       emitChange();
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      item.centerY = clamp(item.centerY - nudgeStep, 0.04, 0.96);
+      const clamped = clampPointToLevelBoundary(
+        item.centerX,
+        item.centerY - nudgeStep,
+        targetBoundary,
+      );
+      item.centerY = clamped.y;
       layout();
       emitChange();
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      item.centerY = clamp(item.centerY + nudgeStep, 0.04, 0.96);
+      const clamped = clampPointToLevelBoundary(
+        item.centerX,
+        item.centerY + nudgeStep,
+        targetBoundary,
+      );
+      item.centerY = clamped.y;
       layout();
       emitChange();
     }
@@ -9538,16 +11284,13 @@ export function createParchmentLayer({
     let regionAreaRatio = input.regionAreaRatio ?? 0.06;
 
     if (input.regionRect) {
-      centerX = clamp(
+      const clampedCenter = clampPointToLevelBoundary(
         (input.regionRect.left + input.regionRect.width * 0.5) / Math.max(stageW, 1),
-        0.04,
-        0.96,
-      );
-      centerY = clamp(
         (input.regionRect.top + input.regionRect.height * 0.5) / Math.max(stageH, 1),
-        0.04,
-        0.96,
+        targetBoundary,
       );
+      centerX = clampedCenter.x;
+      centerY = clampedCenter.y;
       const widthRatio = Math.max(36, input.regionRect.width) / Math.max(stageW, 1);
       const heightRatio = Math.max(36, input.regionRect.height) / Math.max(stageH, 1);
       regionBounds = { widthRatio, heightRatio };
@@ -9555,8 +11298,13 @@ export function createParchmentLayer({
         regionAreaRatio = widthRatio * heightRatio;
       }
     } else if (input.centerX !== undefined && input.centerY !== undefined) {
-      centerX = clamp(input.centerX, 0.06, 0.94);
-      centerY = clamp(input.centerY, 0.1, 0.9);
+      const clampedCenter = clampPointToLevelBoundary(
+        input.centerX,
+        input.centerY,
+        targetBoundary,
+      );
+      centerX = clampedCenter.x;
+      centerY = clampedCenter.y;
     } else {
       const sameRoleCount = Array.from(items.values()).filter(
         (existing) => existing.role === input.role,
@@ -9676,6 +11424,7 @@ export function createParchmentLayer({
             centerY,
             getLandmarks(),
             input.autoPlayLoop ?? true,
+            resolveNpcRoadPath,
           )
         : undefined;
 
@@ -9760,6 +11509,7 @@ export function createParchmentLayer({
     addingStepOpen = false;
     ladderPage = 0;
     lastLadderRenderKey = "";
+    syncNpcHungerStates();
     syncScaleUi();
     syncFoundingBanner();
     layout();
@@ -9798,6 +11548,11 @@ export function createParchmentLayer({
       window.cancelAnimationFrame(animationFrameId);
       animationFrameId = undefined;
     }
+    if (cameraRafId !== undefined) {
+      window.cancelAnimationFrame(cameraRafId);
+      cameraRafId = undefined;
+    }
+    window.clearTimeout(zoomRasterTimer);
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
     clearLocateBeacon();
@@ -9807,6 +11562,7 @@ export function createParchmentLayer({
     unsubscribeCatalog();
     catalogThumbUrlCache.clear();
     sketchPad?.destroy();
+    roadSketchPad?.destroy();
     svgRasterCache.dispose();
     listeners.clear();
     progressionListeners.clear();
@@ -9814,7 +11570,14 @@ export function createParchmentLayer({
     artLayer.removeEventListener("pointermove", onArtLayerPointerMove);
     artLayer.removeEventListener("pointerup", endRegionDrag);
     artLayer.removeEventListener("pointercancel", endRegionDrag);
+    stage.removeEventListener("pointerdown", onStagePointerDownCamera);
+    window.removeEventListener("pointermove", onWindowPointerMoveCamera);
+    window.removeEventListener("pointerup", endCameraPan);
+    window.removeEventListener("pointercancel", endCameraPan);
+    stage.removeEventListener("contextmenu", onStageContextMenu);
+    stage.removeEventListener("wheel", onStageWheelZoom);
     window.removeEventListener("keydown", onKeyDown);
+    delete stage.dataset["panning"];
     artLayer.remove();
     selectionLayer.remove();
     resourceHud.remove();
@@ -9822,6 +11585,7 @@ export function createParchmentLayer({
     dockHost.remove();
     npcInspector.remove();
     castleSheet.remove();
+    buildingInspector.remove();
     catalogSheet.remove();
   };
 
@@ -9838,7 +11602,6 @@ export function createParchmentLayer({
     attachNpcLoop,
     compileLoopForNpc,
     toggleNpcLoopPlayback,
-    stepNpcLoop,
     locateNpc,
     triggerReactionForNpc,
     setAllLoopsPlaying,
@@ -9852,6 +11615,13 @@ export function createParchmentLayer({
     getSelectedId: () => selectedId,
     getTool: () => activeTool,
     setTool,
+    getPenMode: () => activePenMode,
+    setPenMode,
+    getRoads: () => Array.from(roads.values()),
+    removeRoad,
+    getCamera: () => ({ ...camera }),
+    setCamera,
+    getLevelBoundary: () => ({ ...targetBoundary }),
     isPenBusy,
     getItems,
     getScale: () => activeScale,

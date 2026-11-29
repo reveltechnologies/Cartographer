@@ -9,7 +9,20 @@ export type InkIconId =
   | "tool-npc"
   | "tool-scale"
   | "tool-fullscreen-enter"
-  | "tool-fullscreen-exit";
+  | "tool-fullscreen-exit"
+  | "pen-structure"
+  | "pen-road"
+  | "pen-nature"
+  | "pen-landmark"
+  | "action-city-upgrade"
+  | "action-inspect"
+  | "action-locate"
+  | "status-no-work"
+  | "status-no-rest"
+  | "status-hungry"
+  | "badge-crown"
+  | "badge-star"
+  | "badge-playful";
 
 export interface InkIconDefinition {
   id: InkIconId;
@@ -116,6 +129,110 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     assetPath: "./assets/ink-icons/tool-fullscreen-exit.svg",
     prompt: `medieval parchment four inward diagonal corner arrows shrink frame emblem, ${BOLD_ICON_STYLE_SUFFIX}`,
     fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 11.2 Q8.8 11.5 11.1 11.0 Q11.5 8.6 11.2 4.2" stroke-width="2.4"/><path d="M23.8 11.1 Q19.2 11.4 16.9 10.9 Q16.5 8.5 16.8 4.2" stroke-width="2.3"/><path d="M23.8 16.8 Q19.2 16.5 16.9 17.0 Q16.5 19.4 16.8 23.8" stroke-width="2.4"/><path d="M4.2 16.9 Q8.8 16.6 11.1 17.1 Q11.5 19.5 11.2 23.8" stroke-width="2.3"/></svg>`,
+  },
+  {
+    id: "pen-structure",
+    label: "Structure",
+    filename: "pen-structure.svg",
+    assetPath: "./assets/ink-icons/pen-structure.svg",
+    prompt: `small medieval timber cottage house with pitched roof and doorway, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 13.4 L14 4.8 L24.4 13.4" stroke-width="2.35"/><path d="M6.4 12.6 V23.4 H21.6 V12.6" stroke-width="2.15"/><path d="M11.6 23.4 V16.8 Q14 15.2 16.4 16.8 V23.4" stroke-width="1.95"/><path d="M18.6 6.4 V4.2 H21.2 V8.6" stroke-width="1.85"/></svg>`,
+  },
+  {
+    id: "pen-road",
+    label: "Road",
+    filename: "pen-road.svg",
+    assetPath: "./assets/ink-icons/pen-road.svg",
+    prompt: `small winding cobblestone country road path, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 23.2 Q8.8 15.6 14.2 14.2 Q19.6 12.8 22.8 4.8" stroke-width="2.2"/><path d="M9.4 24.0 Q13.4 18.2 18.2 16.8 Q22.4 15.4 25.0 7.8" stroke-width="2.2"/><path d="M7.8 20.6 Q10.6 19.6 11.4 21.4 M13.4 15.4 Q15.8 14.4 17.0 16.0 M19.0 10.6 Q21.0 9.6 22.4 11.0" stroke-width="1.65"/></svg>`,
+  },
+  {
+    id: "pen-nature",
+    label: "Nature",
+    filename: "pen-nature.svg",
+    assetPath: "./assets/ink-icons/pen-nature.svg",
+    prompt: `small leafy medieval oak tree with trunk and roots, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12.4 24.0 Q12.8 19.0 12.6 14.8 M15.6 24.0 Q15.2 19.0 15.4 14.8" stroke-width="2.2"/><path d="M9.6 24.2 Q14 23.4 18.4 24.2" stroke-width="1.8"/><path d="M7.2 15.4 Q4.0 13.6 5.0 9.8 Q6.4 6.6 10.2 6.8 Q12.2 3.6 16.0 4.4 Q19.4 4.8 20.2 7.6 Q23.8 8.4 23.2 12.2 Q22.6 15.6 18.8 15.6 Q14 16.6 7.2 15.4 Z" stroke-width="2.2"/></svg>`,
+  },
+  {
+    id: "pen-landmark",
+    label: "Landmark",
+    filename: "pen-landmark.svg",
+    assetPath: "./assets/ink-icons/pen-landmark.svg",
+    prompt: `small medieval stone archway monument, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 23.4 H23.2" stroke-width="2.1"/><path d="M6.8 23.4 V11.4 Q14 4.8 21.2 11.4 V23.4" stroke-width="2.25"/><path d="M10.4 23.4 V14.6 Q14 11.4 17.6 14.6 V23.4" stroke-width="1.95"/><path d="M14 5.4 V9.2" stroke-width="1.65"/></svg>`,
+  },
+  {
+    id: "action-city-upgrade",
+    label: "Upgrade City",
+    filename: "action-city-upgrade.svg",
+    assetPath: "./assets/ink-icons/action-city-upgrade.svg",
+    prompt: `small medieval stone castle keep with towers and banner, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 23.2 H23.4" stroke-width="2.1"/><path d="M6.2 23.2 V11.4 H9.2 V13.6 H11.6 V9.4 H16.4 V13.6 H18.8 V11.4 H21.8 V23.2" stroke-width="2.15"/><path d="M11.6 23.2 V18.0 Q14 16.0 16.4 18.0 V23.2" stroke-width="1.9"/><path d="M10.4 6.6 L14 3.4 L17.6 6.6" stroke-width="2.0"/></svg>`,
+  },
+  {
+    id: "action-inspect",
+    label: "Inspect",
+    filename: "action-inspect.svg",
+    assetPath: "./assets/ink-icons/action-inspect.svg",
+    prompt: `small rolled parchment scroll with wax seal, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 5.4 H19.2 Q21.6 5.4 21.6 7.8 V20.4 Q21.6 22.8 19.2 22.8 H7.2 Q5.2 22.8 5.2 20.4 V7.8 Q5.2 5.4 7.2 5.4 Z" stroke-width="2.15"/><path d="M9.0 10.2 H17.6 M9.0 14.0 H17.6 M9.0 17.8 H14.4" stroke-width="1.8"/></svg>`,
+  },
+  {
+    id: "action-locate",
+    label: "Locate",
+    filename: "action-locate.svg",
+    assetPath: "./assets/ink-icons/action-locate.svg",
+    prompt: `small antique brass spyglass telescope, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="14" r="7.4" stroke-width="2.15"/><circle cx="14" cy="14" r="2.2" stroke-width="2.0"/><path d="M14 3.4 V7.2 M14 20.8 V24.6 M3.4 14 H7.2 M20.8 14 H24.6" stroke-width="2.0"/></svg>`,
+  },
+  {
+    id: "status-no-work",
+    label: "No Work",
+    filename: "status-no-work.svg",
+    assetPath: "./assets/ink-icons/status-no-work.svg",
+    prompt: `small medieval blacksmith hammer tool, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10.4 7.8 H17.8 L20.2 10.4 L17.8 12.6 H10.4 Z" stroke-width="2.15"/><path d="M13.2 12.6 L13.0 22.4" stroke-width="2.25"/><path d="M5.2 22.8 L22.8 5.2" stroke-width="2.5"/></svg>`,
+  },
+  {
+    id: "status-no-rest",
+    label: "No Rest",
+    filename: "status-no-rest.svg",
+    assetPath: "./assets/ink-icons/status-no-rest.svg",
+    prompt: `small crescent moon with tiny stars, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18.8 17.2 A7.4 7.4 0 1 1 12.4 7.2 A6.0 6.0 0 0 0 18.8 17.2 Z" stroke-width="2.15"/><path d="M5.2 22.8 L22.8 5.2" stroke-width="2.5"/></svg>`,
+  },
+  {
+    id: "status-hungry",
+    label: "Hungry",
+    filename: "status-hungry.svg",
+    assetPath: "./assets/ink-icons/status-hungry.svg",
+    prompt: `small empty wooden food bowl with spoon, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 13.8 H22.6 Q21.4 21.8 14 22.2 Q6.6 21.8 5.4 13.8 Z" stroke-width="2.2"/><path d="M9.6 22.2 H18.4" stroke-width="2.0"/><path d="M11.6 10.6 Q14 7.4 16.4 10.6" stroke-width="1.8"/><path d="M5.4 22.6 L22.6 5.4" stroke-width="2.35"/></svg>`,
+  },
+  {
+    id: "badge-crown",
+    label: "Crown",
+    filename: "badge-crown.svg",
+    assetPath: "./assets/ink-icons/badge-crown.svg",
+    prompt: `small medieval royal gold crown, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 20.6 L6.2 9.4 L11.2 14.2 L14 7.4 L16.8 14.2 L21.8 9.4 L23.4 20.6 Z" stroke-width="2.2"/><path d="M5.6 22.8 H22.4" stroke-width="2.0"/></svg>`,
+  },
+  {
+    id: "badge-star",
+    label: "Star",
+    filename: "badge-star.svg",
+    assetPath: "./assets/ink-icons/badge-star.svg",
+    prompt: `small five-point heraldic star wax seal, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.2 L16.9 10.4 L23.6 11.2 L18.6 15.8 L19.9 22.6 L14 19.2 L8.1 22.6 L9.4 15.8 L4.4 11.2 L11.1 10.4 Z" stroke-width="2.15"/></svg>`,
+  },
+  {
+    id: "badge-playful",
+    label: "Playful",
+    filename: "badge-playful.svg",
+    assetPath: "./assets/ink-icons/badge-playful.svg",
+    prompt: `small medieval wooden lute musical instrument, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M11.6 19.6 V7.4 L21.4 5.2 V17.4" stroke-width="2.2"/><ellipse cx="9.0" cy="20.2" rx="3.2" ry="2.4" stroke-width="2.1"/><ellipse cx="18.8" cy="18.0" rx="3.2" ry="2.4" stroke-width="2.1"/></svg>`,
   },
 ];
 

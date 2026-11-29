@@ -21,6 +21,19 @@ test("INK_UI_ICONS defines resource, fullscreen, and bottom dock tool icons with
     "tool-scale",
     "tool-fullscreen-enter",
     "tool-fullscreen-exit",
+    "pen-structure",
+    "pen-road",
+    "pen-nature",
+    "pen-landmark",
+    "action-city-upgrade",
+    "action-inspect",
+    "action-locate",
+    "status-no-work",
+    "status-no-rest",
+    "status-hungry",
+    "badge-crown",
+    "badge-star",
+    "badge-playful",
   ];
   for (const id of requiredIds) {
     const def = getInkIconDefinition(id);

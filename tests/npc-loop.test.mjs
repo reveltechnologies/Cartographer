@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { buildInkPrompt, TOWN_NPC_PRESETS } from "../src/inkStyle.ts";
+import {
+  buildRoadInkDetails,
+  computeRoadCost,
+  findRoadFollowingPath,
+  inferRoadStyleKind,
+  simplifyAndResampleRoadPath,
+} from "../src/roadNetwork.ts";
 import {
   addNpcLoopStep,
   advanceNpcRuntime,
@@ -498,4 +508,194 @@ test("resolveStepTargetPosition routes NPCs directly to Gemini-defined structura
   assert.ok(Math.abs(gardenPos.x - 0.47) < 1e-6);
   assert.ok(Math.abs(gardenPos.y - 0.58) < 1e-6);
 });
+
+test("out-of-food hunger state makes NPCs stand still without progressing productive steps until fed", () => {
+  const landmarks = [
+    {
+      id: "tavern",
+      subject: "tavern",
+      label: "Tavern",
+      role: "structure",
+      centerX: 0.22,
+      centerY: 0.32,
+    },
+    {
+      id: "well",
+      subject: "stone well",
+      label: "Stone Well",
+      role: "structure",
+      centerX: 0.8,
+      centerY: 0.7,
+    },
+  ];
+  const rt = createNpcRuntime(makeSampleLoop("repeat"), "test", 0.5, 0.5, landmarks, true);
+  assert.equal(rt.phase, "moving");
+
+  // While starving (isHungry: true), NPC stands still and never advances or completes steps.
+  let x = 0.5;
+  let y = 0.5;
+  for (let i = 0; i < 25; i += 1) {
+    const res = advanceNpcRuntime(rt, 250, x, y, landmarks, { isHungry: true });
+    assert.equal(res.x, 0.5);
+    assert.equal(res.y, 0.5);
+    assert.equal(res.stepChanged, false);
+    assert.equal(res.completedStep, undefined);
+  }
+  assert.equal(rt.stepIndex, 0);
+  assert.equal(rt.moveElapsedMs, 0);
+
+  // Once food recovers (isHungry: false), NPC resumes walking smoothly.
+  const resumed = advanceNpcRuntime(rt, 300, x, y, landmarks, { isHungry: false });
+  assert.notEqual(resumed.x, 0.5);
+  assert.notEqual(resumed.y, 0.5);
+});
+
+test("road network infers styles, builds smooth ink geometry, and routes NPCs along curved & intersecting roads", () => {
+  assert.equal(inferRoadStyleKind("dirty road"), "dirt");
+  assert.equal(inferRoadStyleKind("cobblestone road"), "cobblestone");
+  assert.equal(inferRoadStyleKind("red carpet road"), "royal_carpet");
+  assert.equal(inferRoadStyleKind("timber boardwalk"), "plank");
+  assert.equal(inferRoadStyleKind("flagstone lane"), "stone");
+  assert.equal(inferRoadStyleKind("enchanted moss mosaic"), "custom");
+
+  // Curved arc road connecting left (0.2, 0.5) to right (0.8, 0.5) by arching up to y=0.2
+  const rawArc = [
+    { x: 0.2, y: 0.5 },
+    { x: 0.35, y: 0.25 },
+    { x: 0.5, y: 0.2 },
+    { x: 0.65, y: 0.25 },
+    { x: 0.8, y: 0.5 },
+  ];
+  const resampled = simplifyAndResampleRoadPath(rawArc, 0.05);
+  assert.ok(resampled.length >= 6);
+  assert.ok(Math.abs(resampled[0].x - 0.2) < 1e-6);
+  assert.ok(Math.abs(resampled[resampled.length - 1].x - 0.8) < 1e-6);
+
+  const costDirt = computeRoadCost(resampled, "dirt");
+  const costCarpet = computeRoadCost(resampled, "royal_carpet");
+  assert.ok(costDirt.ink > 0);
+  assert.ok(costCarpet.coins > costDirt.coins);
+
+  const details = buildRoadInkDetails(
+    {
+      id: "r-1",
+      label: "Red Carpet Road",
+      prompt: "red carpet road",
+      styleKind: "royal_carpet",
+      points: resampled,
+      widthRatio: 0.028,
+      cost: costCarpet,
+      summary: "Royal carpet",
+      createdAt: 0,
+    },
+    1000,
+    700,
+  );
+  assert.ok(details.centerD.includes("Q "));
+  assert.ok(details.leftRailD.length > 0 && details.rightRailD.length > 0);
+  assert.ok(details.innerLeftD && details.innerRightD);
+  assert.ok(details.texturePaths.length > 0);
+
+  // NPC pathfinding follows the curved road instead of walking straight across y=0.5!
+  const routed = findRoadFollowingPath({ x: 0.2, y: 0.52 }, { x: 0.8, y: 0.52 }, [
+    { points: resampled },
+  ]);
+  assert.equal(routed.usedRoad, true);
+  assert.ok(routed.waypoints.length >= 4);
+  const minY = Math.min(...routed.waypoints.map((p) => p.y));
+  assert.ok(minY < 0.32, `Expected NPC road route to curve upward along road, got minY=${minY}`);
+
+  // Intersecting roads bridge across junctions cleanly
+  const verticalRoad = simplifyAndResampleRoadPath([
+    { x: 0.5, y: 0.15 },
+    { x: 0.5, y: 0.82 },
+  ]);
+  const crossRoute = findRoadFollowingPath({ x: 0.2, y: 0.5 }, { x: 0.5, y: 0.8 }, [
+    { points: resampled },
+    { points: verticalRoad },
+  ]);
+  assert.equal(crossRoute.usedRoad, true);
+  assert.ok(crossRoute.waypoints.length >= 4);
+
+  // Fallback to direct path when no roads exist
+  const direct = findRoadFollowingPath({ x: 0.2, y: 0.5 }, { x: 0.8, y: 0.5 }, []);
+  assert.equal(direct.usedRoad, false);
+  assert.equal(direct.waypoints.length, 2);
+
+  // Integration with advanceNpcRuntime: NPC follows the curved road waypoints mid-journey
+  const landmarks = [
+    {
+      id: "east-tavern",
+      subject: "tavern",
+      label: "Tavern",
+      role: "structure",
+      centerX: 0.8,
+      centerY: 0.5,
+      widthRatio: 0.1,
+      heightRatio: 0.1,
+      anchors: { door: { x: 0.5, y: 0.5 } },
+    },
+  ];
+  const roadResolver = (from, target) =>
+    findRoadFollowingPath(from, target, [{ points: resampled }]).waypoints;
+  const rt = createNpcRuntime(
+    {
+      npcName: "Maren",
+      role: "baker",
+      summary: "Walks road to tavern",
+      loopMode: "repeat",
+      tickScale: "game_minutes",
+      steps: [
+        { id: "s1", order: 1, action: "trade", target: "Tavern", summary: "Deliver bread", durationTicks: 5 },
+      ],
+      reactions: [],
+      drawingPromptSuggestion: "medieval baker",
+    },
+    "Walks road",
+    0.2,
+    0.5,
+    landmarks,
+    true,
+    roadResolver,
+  );
+  assert.ok(rt.waypoints.length >= 4);
+  let curX = 0.2;
+  let curY = 0.5;
+  while (rt.moveElapsedMs < rt.moveDurationMs * 0.5 && rt.phase === "moving") {
+    const step = advanceNpcRuntime(rt, 100, curX, curY, landmarks, {
+      resolvePath: roadResolver,
+    });
+    curX = step.x;
+    curY = step.y;
+  }
+  assert.ok(curY < 0.34, `Expected NPC midpoint along curved road (y < 0.34), got y=${curY}`);
+});
+
+test("Cartographer UI contract: removes tactical NPC trails & step-skip exploit, exposes circular castle/pen controls", () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const layerSrc = fs.readFileSync(path.resolve(__dirname, "../src/parchmentLayer.ts"), "utf8");
+  const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/style.css"), "utf8");
+
+  // 1. No NPC navigation line / destination circle markers
+  assert.equal(layerSrc.includes("npcTrailSvg"), false);
+  assert.equal(cssSrc.includes("parchment-npc-trail"), false);
+
+  // 2. No manual step-skipping exploit (Pause/Play retained)
+  assert.equal(layerSrc.includes("stepNpcLoop"), false);
+  assert.equal(layerSrc.includes("globalStepBtn"), false);
+  assert.equal(layerSrc.includes("npcStepBtn"), false);
+  assert.ok(layerSrc.includes("toggleNpcLoopPlayback"));
+
+  // 4. Circular Main Castle buttons + lightweight building inspection
+  assert.ok(layerSrc.includes('castleUpgradeBtn.dataset["action"] = "castle-upgrade"'));
+  assert.ok(layerSrc.includes('castleRosterBtn.dataset["action"] = "castle-roster"'));
+  assert.ok(layerSrc.includes('buildingInspectBtn.dataset["action"] = "building-inspect"'));
+  assert.ok(layerSrc.includes("parchment-building-sheet"));
+
+  // 5. Ink pen circular sub-menu (Structure default, Road, Nature, Landmark)
+  assert.ok(layerSrc.includes("parchment-pen-submenu"));
+  assert.ok(layerSrc.includes("parchment-road-controls"));
+  assert.ok(layerSrc.includes("parchment-roads-layer"));
+});
+
 

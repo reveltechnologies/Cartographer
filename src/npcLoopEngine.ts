@@ -56,6 +56,16 @@ export interface NpcReactionState {
   remainingMs: number;
 }
 
+export interface NpcPathPoint {
+  x: number;
+  y: number;
+}
+
+export type NpcPathResolver = (
+  from: NpcPathPoint,
+  target: NpcPathPoint,
+) => ReadonlyArray<NpcPathPoint>;
+
 export interface NpcRuntimeState {
   loop: CompiledNpcLoop;
   instruction: string;
@@ -69,6 +79,8 @@ export interface NpcRuntimeState {
   fromY: number;
   targetX: number;
   targetY: number;
+  /** Polyline waypoints from (fromX, fromY) to (targetX, targetY) — follows drawn roads when connected. */
+  waypoints: ReadonlyArray<NpcPathPoint>;
   moveElapsedMs: number;
   moveDurationMs: number;
   stepElapsedMs: number;
@@ -347,8 +359,8 @@ function resolveAnchorToStage(
   const ax = clamp(anchor.x, 0.05, 0.95);
   const ay = clamp(anchor.y, 0.05, 0.98);
   return {
-    x: clamp(landmark.centerX + (ax - 0.5) * w, 0.05, 0.95),
-    y: clamp(landmark.centerY + (ay - 0.5) * h, 0.08, 0.94),
+    x: landmark.centerX + (ax - 0.5) * w,
+    y: landmark.centerY + (ay - 0.5) * h,
   };
 }
 
@@ -421,8 +433,8 @@ export function resolveStepTargetPosition(
       // Position visibly outside/in the garden beside the building.
       const side = hashString(`${bestLandmark.id}:garden:${stepIndex}`) % 2 === 0 ? 1 : -1;
       return {
-        x: clamp(bestLandmark.centerX + side * 0.068, 0.08, 0.92),
-        y: clamp(bestLandmark.centerY + 0.062, 0.14, 0.88),
+        x: bestLandmark.centerX + side * 0.068,
+        y: bestLandmark.centerY + 0.062,
         resolvedLabel: targetName.trim() || resolvedLabel,
         matchedLandmarkId: bestLandmark.id,
       };
@@ -459,8 +471,8 @@ export function resolveStepTargetPosition(
     const offsetX = Math.cos(radians) * 0.036;
     const offsetY = 0.036 + Math.sin(radians) * 0.02;
     return {
-      x: clamp(bestLandmark.centerX + offsetX, 0.08, 0.92),
-      y: clamp(bestLandmark.centerY + offsetY, 0.14, 0.86),
+      x: bestLandmark.centerX + offsetX,
+      y: bestLandmark.centerY + offsetY,
       resolvedLabel,
       matchedLandmarkId: bestLandmark.id,
     };
@@ -487,17 +499,90 @@ export function computeStepDurationMs(durationTicks: number): number {
   return Math.round(clamp(1400 + safeTicks * 110, 1600, 4600));
 }
 
+function computeWaypointsLength(points: ReadonlyArray<NpcPathPoint>): number {
+  if (points.length < 2) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    total += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return total;
+}
+
+function sampleWaypoints(
+  points: ReadonlyArray<NpcPathPoint>,
+  t: number,
+): NpcPathPoint {
+  if (points.length === 0) {
+    return { x: 0.5, y: 0.5 };
+  }
+  if (points.length === 1 || t <= 0) {
+    return { x: points[0]!.x, y: points[0]!.y };
+  }
+  if (t >= 1) {
+    const last = points[points.length - 1]!;
+    return { x: last.x, y: last.y };
+  }
+  const total = computeWaypointsLength(points);
+  if (total <= 1e-6) {
+    return { x: points[0]!.x, y: points[0]!.y };
+  }
+  const targetDist = t * total;
+  let acc = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (acc + segLen >= targetDist && segLen > 1e-6) {
+      const local = (targetDist - acc) / segLen;
+      return {
+        x: a.x + (b.x - a.x) * local,
+        y: a.y + (b.y - a.y) * local,
+      };
+    }
+    acc += segLen;
+  }
+  const last = points[points.length - 1]!;
+  return { x: last.x, y: last.y };
+}
+
+function buildMoveWaypoints(
+  fromX: number,
+  fromY: number,
+  targetX: number,
+  targetY: number,
+  resolvePath?: NpcPathResolver,
+): ReadonlyArray<NpcPathPoint> {
+  if (resolvePath) {
+    const resolved = resolvePath({ x: fromX, y: fromY }, { x: targetX, y: targetY });
+    if (resolved.length >= 2) {
+      return resolved;
+    }
+  }
+  return [
+    { x: fromX, y: fromY },
+    { x: targetX, y: targetY },
+  ];
+}
+
 export function computeMoveDurationMs(
   fromX: number,
   fromY: number,
   targetX: number,
   targetY: number,
+  pathLength?: number,
 ): number {
-  const dist = Math.hypot(targetX - fromX, targetY - fromY);
+  const dist =
+    pathLength !== undefined && Number.isFinite(pathLength)
+      ? pathLength
+      : Math.hypot(targetX - fromX, targetY - fromY);
   if (dist < 0.008) {
     return 0;
   }
-  return Math.round(clamp(dist * 5200, 650, 2600));
+  return Math.round(clamp(dist * 5200, 650, 3800));
 }
 
 function easeInOutCubic(t: number): number {
@@ -516,6 +601,7 @@ export function createNpcRuntime(
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
   autoPlay = true,
+  resolvePath?: NpcPathResolver,
 ): NpcRuntimeState {
   const firstStep = loop.steps[0]!;
   const resolved = resolveStepTargetPosition(
@@ -526,11 +612,19 @@ export function createNpcRuntime(
     landmarks,
     firstStep.action,
   );
+  const waypoints = buildMoveWaypoints(
+    currentX,
+    currentY,
+    resolved.x,
+    resolved.y,
+    resolvePath,
+  );
   const moveDurationMs = computeMoveDurationMs(
     currentX,
     currentY,
     resolved.x,
     resolved.y,
+    computeWaypointsLength(waypoints),
   );
 
   return {
@@ -546,6 +640,7 @@ export function createNpcRuntime(
     fromY: currentY,
     targetX: resolved.x,
     targetY: resolved.y,
+    waypoints,
     moveElapsedMs: 0,
     moveDurationMs,
     stepElapsedMs: 0,
@@ -561,6 +656,7 @@ function assignRuntimeTarget(
   fromX: number,
   fromY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  resolvePath?: NpcPathResolver,
 ): void {
   const step = getCurrentNpcStep(runtime);
   const resolved = resolveStepTargetPosition(
@@ -571,12 +667,26 @@ function assignRuntimeTarget(
     landmarks,
     step.action,
   );
-  const moveDurationMs = computeMoveDurationMs(fromX, fromY, resolved.x, resolved.y);
+  const waypoints = buildMoveWaypoints(
+    fromX,
+    fromY,
+    resolved.x,
+    resolved.y,
+    resolvePath,
+  );
+  const moveDurationMs = computeMoveDurationMs(
+    fromX,
+    fromY,
+    resolved.x,
+    resolved.y,
+    computeWaypointsLength(waypoints),
+  );
 
   runtime.fromX = fromX;
   runtime.fromY = fromY;
   runtime.targetX = resolved.x;
   runtime.targetY = resolved.y;
+  runtime.waypoints = waypoints;
   runtime.moveElapsedMs = 0;
   runtime.moveDurationMs = moveDurationMs;
   runtime.stepElapsedMs = 0;
@@ -591,6 +701,7 @@ export function retargetNpcRuntime(
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  resolvePath?: NpcPathResolver,
 ): void {
   const step = getCurrentNpcStep(runtime);
   const resolved = resolveStepTargetPosition(
@@ -606,17 +717,26 @@ export function retargetNpcRuntime(
   runtime.resolvedTargetLabel = resolved.resolvedLabel;
   runtime.matchedLandmarkId = resolved.matchedLandmarkId;
 
-  if (targetMoved) {
+  if (targetMoved || (resolvePath && runtime.phase === "moving")) {
+    const waypoints = buildMoveWaypoints(
+      currentX,
+      currentY,
+      resolved.x,
+      resolved.y,
+      resolvePath,
+    );
     const moveDurationMs = computeMoveDurationMs(
       currentX,
       currentY,
       resolved.x,
       resolved.y,
+      computeWaypointsLength(waypoints),
     );
     runtime.fromX = currentX;
     runtime.fromY = currentY;
     runtime.targetX = resolved.x;
     runtime.targetY = resolved.y;
+    runtime.waypoints = waypoints;
     runtime.moveElapsedMs = 0;
     runtime.moveDurationMs = moveDurationMs;
     if (moveDurationMs > 0) {
@@ -630,6 +750,7 @@ export function stepNpcToNext(
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  resolvePath?: NpcPathResolver,
 ): { completed: boolean; loopWrapped: boolean } {
   const count = runtime.loop.steps.length;
   if (count <= 1) {
@@ -637,7 +758,7 @@ export function stepNpcToNext(
       runtime.status = "completed";
       return { completed: true, loopWrapped: true };
     }
-    assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+    assignRuntimeTarget(runtime, currentX, currentY, landmarks, resolvePath);
     return { completed: false, loopWrapped: true };
   }
 
@@ -669,7 +790,7 @@ export function stepNpcToNext(
   }
 
   runtime.stepIndex = nextIndex;
-  assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+  assignRuntimeTarget(runtime, currentX, currentY, landmarks, resolvePath);
   return { completed: false, loopWrapped };
 }
 
@@ -678,12 +799,13 @@ export function restartNpcRuntime(
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  resolvePath?: NpcPathResolver,
 ): void {
   runtime.stepIndex = 0;
   runtime.direction = 1;
   runtime.status = "playing";
   runtime.activeReaction = undefined;
-  assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+  assignRuntimeTarget(runtime, currentX, currentY, landmarks, resolvePath);
 }
 
 export function triggerNpcReaction(
@@ -704,17 +826,37 @@ export function triggerNpcReaction(
   return reaction;
 }
 
+export interface AdvanceNpcRuntimeOptions {
+  /** When true, the NPC is starving (out of food) and stands still without progressing productive steps. */
+  isHungry?: boolean;
+  /** Optional road-following path resolver for smooth road travel between structures. */
+  resolvePath?: NpcPathResolver;
+}
+
 export function advanceNpcRuntime(
   runtime: NpcRuntimeState,
   dtMs: number,
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  options?: AdvanceNpcRuntimeOptions,
 ): NpcAdvanceResult {
   const safeDt = Math.max(0, Math.min(dtMs, 500));
   let stepChanged = false;
   let statusChanged = false;
   let reactionChanged = false;
+
+  // Out-of-food hunger state: NPC stands still (or remains at their current home/spot)
+  // rather than continuing normal productive loop progression while starving.
+  if (options?.isHungry) {
+    return {
+      x: currentX,
+      y: currentY,
+      stepChanged: false,
+      statusChanged: false,
+      reactionChanged: false,
+    };
+  }
 
   if (runtime.activeReaction) {
     runtime.activeReaction.remainingMs -= safeDt;
@@ -758,6 +900,16 @@ export function advanceNpcRuntime(
     }
 
     const eased = easeInOutCubic(runtime.moveElapsedMs / runtime.moveDurationMs);
+    if (runtime.waypoints.length >= 2) {
+      const pt = sampleWaypoints(runtime.waypoints, eased);
+      return {
+        x: pt.x,
+        y: pt.y,
+        stepChanged,
+        statusChanged,
+        reactionChanged,
+      };
+    }
     return {
       x: runtime.fromX + (runtime.targetX - runtime.fromX) * eased,
       y: runtime.fromY + (runtime.targetY - runtime.fromY) * eased,
@@ -789,6 +941,7 @@ export function advanceNpcRuntime(
       stayX,
       stayY,
       landmarks,
+      options?.resolvePath,
     );
     completedStep = {
       step: finishedStep,
@@ -828,6 +981,7 @@ export function updateNpcLoopStep(
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  resolvePath?: NpcPathResolver,
 ): boolean {
   if (stepIndex < 0 || stepIndex >= runtime.loop.steps.length) {
     return false;
@@ -846,7 +1000,7 @@ export function updateNpcLoopStep(
   };
 
   if (stepIndex === runtime.stepIndex) {
-    assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+    assignRuntimeTarget(runtime, currentX, currentY, landmarks, resolvePath);
   }
   return true;
 }
@@ -882,6 +1036,7 @@ export function removeNpcLoopStep(
   currentX: number,
   currentY: number,
   landmarks: ReadonlyArray<ParchmentLandmark>,
+  resolvePath?: NpcPathResolver,
 ): boolean {
   if (
     runtime.loop.steps.length <= 1 ||
@@ -903,7 +1058,7 @@ export function removeNpcLoopStep(
     runtime.stepIndex -= 1;
   } else if (stepIndex === runtime.stepIndex) {
     runtime.stepIndex = Math.min(runtime.stepIndex, nextSteps.length - 1);
-    assignRuntimeTarget(runtime, currentX, currentY, landmarks);
+    assignRuntimeTarget(runtime, currentX, currentY, landmarks, resolvePath);
   }
   return true;
 }
