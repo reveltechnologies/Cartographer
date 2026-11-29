@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { computeTooltipPlacement } from "../src/floatingTooltip.ts";
 import {
   applyCapitalOrWorldUpgrade,
   applyTownSizeUpgrade,
@@ -14,6 +15,7 @@ import {
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
   DEFAULT_CAPITAL_TOWN_NAME,
+  deleteContinentFromState,
   evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
@@ -463,4 +465,73 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
     [existingCont],
   );
   assert.equal(inlandTown.valid, true);
+
+  // Deleting a continent removes it and all towns inside it, and promotes a remaining town if Capital was inside
+  const delState = createInitialRealmState();
+  delState.worldStage = "wooden_table";
+  delState.continents.push(
+    existingCont,
+    {
+      id: "cont-b",
+      name: "Aurelia",
+      points: disjointRes.points,
+      centroid: disjointRes.centroid,
+      bounds: disjointRes.bounds,
+      createdAt: 2,
+    },
+  );
+  delState.activeContinentId = existingCont.id;
+  delState.towns[0].continentId = existingCont.id;
+  delState.towns[0].capitalTier = 3;
+  delState.towns.push({
+    id: "town-aurelia",
+    name: "Eastbrook",
+    centerX: 3.7,
+    centerY: 0.5,
+    sizeTier: 0,
+    isCapital: false,
+    capitalTier: 0,
+    continentId: "cont-b",
+    createdAt: 3,
+  });
+
+  const delRes = deleteContinentFromState(delState, existingCont.id);
+  assert.equal(delRes.ok, true);
+  assert.equal(delRes.deletedCapital, true);
+  assert.equal(delRes.deletedTowns.length, 1);
+  assert.equal(delRes.promotedCapitalTown?.id, "town-aurelia");
+  assert.equal(delState.continents.length, 1);
+  assert.equal(delState.continents[0]?.id, "cont-b");
+  assert.equal(delState.activeContinentId, "cont-b");
+  assert.equal(delState.towns.length, 1);
+  assert.equal(delState.towns[0]?.isCapital, true);
+  assert.equal(delState.towns[0]?.capitalTier, 3);
+
+  // Continent delete warning UI & cascade deletion wiring exist
+  assert.ok(layerSrc.includes("continentDockDeleteBtn"));
+  assert.ok(layerSrc.includes("openContinentDeleteWarning"));
+  assert.ok(layerSrc.includes("executeDeleteContinent"));
+  assert.ok(cssSrc.includes(".parchment-continent-delete-confirm"));
+
+  // Floating tooltip portal replaces glitchy CSS ::after tooltips, flips near edges, and clamps inside viewport
+  assert.equal(cssSrc.includes("[data-tooltip]::after"), false);
+  assert.ok(cssSrc.includes(".parchment-floating-tooltip"));
+  assert.ok(cssSrc.includes("background-color: #f6ecd2;"));
+  const topEdgeTip = computeTooltipPlacement({
+    anchorRect: { left: 1220, top: 12, right: 1260, bottom: 48, width: 40, height: 36 },
+    tipWidth: 220,
+    tipHeight: 36,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    preferredPos: "top",
+  });
+  assert.equal(topEdgeTip.resolvedSide, "bottom");
+  assert.ok(topEdgeTip.left >= 8 && topEdgeTip.left + 220 <= 1280 - 8);
+  assert.ok(topEdgeTip.top >= 48);
+
+  // Continent & town borders stay bold and clearly visible at World/Continent zoom
+  assert.ok(cssSrc.includes('[data-map-lod="world"] .parchment-continent-outline'));
+  assert.ok(cssSrc.includes("stroke-width: 4.8px;"));
+  assert.ok(cssSrc.includes('[data-map-lod="world"] .parchment-town-border'));
+  assert.ok(cssSrc.includes("stroke-width: 2.2px;"));
 });

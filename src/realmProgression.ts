@@ -713,6 +713,83 @@ export function getNextTownSizeUpgrade(
  * Returns `null` once the world reaches `"wooden_table"` (max-size cap) so all world upgrade
  * buttons are cleanly removed while town/continent creation continues.
  */
+export interface DeleteContinentResult {
+  ok: boolean;
+  continent?: ContinentRecord;
+  deletedTowns: TownRecord[];
+  deletedTownBounds: WorldRect[];
+  deletedCapital: boolean;
+  promotedCapitalTown?: TownRecord;
+}
+
+export function deleteContinentFromState(
+  state: RealmProgressionState,
+  continentId: string,
+): DeleteContinentResult {
+  const idx = state.continents.findIndex((c) => c.id === continentId);
+  if (idx < 0) {
+    return {
+      ok: false,
+      deletedTowns: [],
+      deletedTownBounds: [],
+      deletedCapital: false,
+    };
+  }
+  const continent = state.continents[idx]!;
+  state.continents.splice(idx, 1);
+
+  const deletedTowns: TownRecord[] = [];
+  const deletedTownBounds: WorldRect[] = [];
+  const remainingTowns: TownRecord[] = [];
+  let deletedCapital = false;
+  let inheritedCapitalTier: CapitalUpgradeTier = 0;
+
+  for (const town of state.towns) {
+    const inside =
+      town.continentId === continent.id ||
+      isPointInsideContinent(town.centerX, town.centerY, continent);
+    if (inside) {
+      deletedTowns.push(town);
+      deletedTownBounds.push(getTownBounds(town));
+      if (town.isCapital) {
+        deletedCapital = true;
+        inheritedCapitalTier = town.capitalTier;
+      }
+    } else {
+      remainingTowns.push(town);
+    }
+  }
+
+  state.towns = remainingTowns;
+
+  let promotedCapitalTown: TownRecord | undefined;
+  if (
+    deletedCapital &&
+    state.towns.length > 0 &&
+    !state.towns.some((t) => t.isCapital)
+  ) {
+    promotedCapitalTown = state.towns[0]!;
+    promotedCapitalTown.isCapital = true;
+    promotedCapitalTown.capitalTier = Math.max(
+      promotedCapitalTown.capitalTier,
+      inheritedCapitalTier,
+    ) as CapitalUpgradeTier;
+  }
+
+  if (state.activeContinentId === continent.id) {
+    state.activeContinentId = state.continents[0]?.id ?? null;
+  }
+
+  return {
+    ok: true,
+    continent,
+    deletedTowns,
+    deletedTownBounds,
+    deletedCapital,
+    ...(promotedCapitalTown ? { promotedCapitalTown } : {}),
+  };
+}
+
 export function getNextCapitalOrWorldUpgrade(
   state: Readonly<RealmProgressionState>,
 ): RealmUpgradeAction | null {
@@ -720,10 +797,10 @@ export function getNextCapitalOrWorldUpgrade(
     return null;
   }
 
-  const capital = getCapitalTown(state);
+  const capital = state.towns.find((t) => t.isCapital) ?? state.towns[0];
 
   // Stage 1: First two cheap size upgrades on the starting town.
-  if (capital.sizeTier < 2) {
+  if (capital && capital.sizeTier < 2) {
     return getNextTownSizeUpgrade(capital);
   }
 
@@ -731,7 +808,7 @@ export function getNextCapitalOrWorldUpgrade(
   if (state.worldStage === "town_2" || state.worldStage === "town_0" || state.worldStage === "town_1") {
     return {
       kind: "wilderness_5x",
-      targetTownId: capital.id,
+      ...(capital ? { targetTownId: capital.id } : {}),
       label: "Expand Realm 5× (Wilderness)",
       shortLabel: "5× Wilderness",
       description:
@@ -742,7 +819,7 @@ export function getNextCapitalOrWorldUpgrade(
 
   // Stage 3: 3 higher-cost late-game Capital upgrades + 4th Continent Charter upgrade.
   if (state.worldStage === "wilderness_5x") {
-    if (capital.capitalTier < 3) {
+    if (capital && capital.capitalTier < 3) {
       const nextTier = (capital.capitalTier + 1) as 1 | 2 | 3;
       const spec = CAPITAL_UPGRADE_TIERS[nextTier];
       return {
@@ -757,7 +834,7 @@ export function getNextCapitalOrWorldUpgrade(
 
     return {
       kind: "unlock_continents",
-      targetTownId: capital.id,
+      ...(capital ? { targetTownId: capital.id } : {}),
       label: "Capital Upgrade IV · Continent Charter",
       shortLabel: "Unlock Continents",
       description:
@@ -842,9 +919,12 @@ export function applyCapitalOrWorldUpgrade(
     return { ok: false, boundaryExpanded: false, reason: next.blockedReason };
   }
 
-  const capital = getCapitalTown(state);
+  const capital = state.towns.find((t) => t.isCapital) ?? state.towns[0];
   switch (next.kind) {
     case "town_size": {
+      if (!capital) {
+        return { ok: false, boundaryExpanded: false, reason: "No town to expand." };
+      }
       const res = applyTownSizeUpgrade(state, capital.id);
       return { ok: res.ok, applied: next, boundaryExpanded: res.stageChanged };
     }
@@ -852,7 +932,9 @@ export function applyCapitalOrWorldUpgrade(
       state.worldStage = "wilderness_5x";
       return { ok: true, applied: next, boundaryExpanded: true };
     case "capital_tier":
-      capital.capitalTier = Math.min(3, capital.capitalTier + 1) as CapitalUpgradeTier;
+      if (capital) {
+        capital.capitalTier = Math.min(3, capital.capitalTier + 1) as CapitalUpgradeTier;
+      }
       return { ok: true, applied: next, boundaryExpanded: false };
     case "unlock_continents":
       state.worldStage = "continents";

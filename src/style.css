@@ -108,12 +108,10 @@ body {
 
 .fullscreen-notice {
   max-width: 260px;
-  padding: 4px 8px;
-  border: none;
-  border-top: 1px solid rgba(36, 22, 11, 0.4);
-  border-bottom: 1px solid rgba(36, 22, 11, 0.4);
-  background: rgba(238, 227, 199, 0.88);
-  color: #26160a;
+  padding: 5px 9px;
+  border: 1px solid rgba(36, 22, 11, 0.56);
+  background: #f5ebd2;
+  color: #1c1006;
   font-size: 11.5px;
   font-style: italic;
   line-height: 1.35;
@@ -291,100 +289,48 @@ body {
   outline-offset: 2px;
 }
 
-/* Instant Hand-Inked Parchment Hover Tooltips ([data-tooltip]) */
-[data-tooltip] {
-  position: relative;
-}
-
-[data-tooltip]::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 9px);
-  transform: translateX(-50%) translateY(3px);
-  z-index: 40;
-  max-width: min(290px, 75vw);
+/* Single Top-Level Fixed Opaque Hand-Inked Parchment Tooltip Portal (zero overflow clipping, zero bleed-through, zero GPU trail glitches) */
+.parchment-floating-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 99999;
+  max-width: min(300px, calc(100vw - 20px));
   width: max-content;
-  padding: 4px 8px;
+  padding: 6px 10px;
   border-radius: 0;
-  border: 1px solid rgba(36, 22, 11, 0.55);
-  border-bottom: 1.5px solid rgba(36, 22, 11, 0.78);
-  background: rgba(242, 231, 204, 0.96);
-  color: #1f1208;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.22);
+  outline-offset: -3.5px;
+  background-color: #f6ecd2;
+  color: #160c04;
   font-family: "Georgia", "Palatino Linotype", "Book Antiqua", serif;
-  font-size: 11px;
+  font-size: 11.5px;
   font-style: italic;
-  font-weight: 400;
+  font-weight: 600;
   letter-spacing: 0.01em;
-  line-height: 1.3;
+  line-height: 1.35;
   text-align: center;
   white-space: normal;
-  box-shadow: 1.5px 1.5px 0 rgba(36, 22, 11, 0.16);
+  overflow-wrap: break-word;
+  box-shadow:
+    0 4px 14px rgba(18, 10, 4, 0.28),
+    1.5px 2px 0 rgba(36, 22, 11, 0.24);
   pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity 120ms ease,
-    transform 120ms ease,
-    visibility 120ms ease;
-}
-
-[data-tooltip]:hover::after,
-[data-tooltip]:focus-visible::after {
   opacity: 1;
-  visibility: visible;
-  transform: translateX(-50%) translateY(0);
+  user-select: none;
 }
 
-[data-tooltip][data-tooltip-pos="bottom"]::after {
-  bottom: auto;
-  top: calc(100% + 8px);
-  transform: translateX(-50%) translateY(-3px);
+.parchment-floating-tooltip[hidden] {
+  display: none !important;
 }
 
-[data-tooltip][data-tooltip-pos="bottom"]:hover::after,
-[data-tooltip][data-tooltip-pos="bottom"]:focus-visible::after {
-  transform: translateX(-50%) translateY(0);
-}
-
-[data-tooltip][data-tooltip-pos="bottom-left"]::after {
-  left: 0;
-  bottom: auto;
-  top: calc(100% + 8px);
-  transform: translateY(-3px);
+.parchment-floating-tooltip[data-align="left"] {
   text-align: left;
 }
 
-[data-tooltip][data-tooltip-pos="bottom-left"]:hover::after,
-[data-tooltip][data-tooltip-pos="bottom-left"]:focus-visible::after {
-  transform: translateY(0);
-}
-
-[data-tooltip][data-tooltip-pos="bottom-right"]::after {
-  left: auto;
-  right: 0;
-  bottom: auto;
-  top: calc(100% + 8px);
-  transform: translateY(-3px);
+.parchment-floating-tooltip[data-align="right"] {
   text-align: right;
-}
-
-[data-tooltip][data-tooltip-pos="bottom-right"]:hover::after,
-[data-tooltip][data-tooltip-pos="bottom-right"]:focus-visible::after {
-  transform: translateY(0);
-}
-
-[data-tooltip][data-tooltip-pos="top-right"]::after {
-  left: auto;
-  right: 0;
-  bottom: calc(100% + 8px);
-  transform: translateY(3px);
-  text-align: right;
-}
-
-[data-tooltip][data-tooltip-pos="top-right"]:hover::after,
-[data-tooltip][data-tooltip-pos="top-right"]:focus-visible::after {
-  transform: translateY(0);
 }
 
 .parchment-item[data-dragging="true"] {
@@ -715,12 +661,12 @@ body {
 .parchment-status-toast {
   max-width: min(520px, calc(100vw - 100px));
   padding: 6px 16px;
-  border: 1.5px solid rgba(36, 22, 11, 0.72);
-  outline: 1px solid rgba(36, 22, 11, 0.18);
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.22);
   outline-offset: -3px;
-  background: rgba(247, 239, 218, 0.95);
-  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.2);
-  color: #1a0e05;
+  background: #f6ecd2;
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.24);
+  color: #160c04;
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
@@ -734,9 +680,9 @@ body {
 }
 
 .parchment-status-toast[data-tone="warning"] {
-  border-color: rgba(124, 34, 16, 0.78);
-  background: rgba(248, 231, 212, 0.97);
-  color: #721d0c;
+  border-color: #7c2210;
+  background: #f8e5d0;
+  color: #6b1909;
   font-weight: 700;
 }
 
@@ -1919,10 +1865,11 @@ body {
 
 .parchment-action-caption {
   pointer-events: auto;
-  padding: 1px 8px;
-  border-bottom: 1px solid rgba(36, 22, 11, 0.36);
-  background: rgba(239, 228, 200, 0.86);
-  color: #211308;
+  padding: 2px 9px;
+  border: 1px solid rgba(36, 22, 11, 0.48);
+  border-bottom: 1.5px solid rgba(36, 22, 11, 0.72);
+  background: #f5ebd0;
+  color: #1a0e05;
   font-size: 11.5px;
   font-style: italic;
   font-weight: 700;
@@ -1930,6 +1877,7 @@ body {
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
+  box-shadow: 1px 1.5px 0 rgba(36, 22, 11, 0.18);
   cursor: help;
 }
 
@@ -2260,21 +2208,31 @@ body {
   top: 68px;
   z-index: 18;
   pointer-events: auto;
-  width: min(312px, calc(100vw - 36px));
-  overflow: hidden;
-  padding: 9px 11px;
-  border: 1px solid rgba(36, 22, 11, 0.6);
-  outline: 1px solid rgba(36, 22, 11, 0.16);
-  outline-offset: -3px;
-  background: rgba(242, 231, 203, 0.96);
-  color: #211308;
-  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.18);
+  width: min(316px, calc(100vw - 36px));
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding: 10px 12px;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.18);
+  outline-offset: -3.5px;
+  background: #f4e8ca;
+  color: #1c1006;
+  box-shadow:
+    0 5px 18px rgba(24, 14, 6, 0.24),
+    2px 3px 0 rgba(36, 22, 11, 0.2);
   display: flex;
   flex-direction: column;
   gap: 6px;
   white-space: normal;
   user-select: text;
   -webkit-user-select: text;
+}
+
+.parchment-npc-inspector::-webkit-scrollbar,
+.parchment-npc-sheet::-webkit-scrollbar {
+  display: none;
 }
 
 .parchment-npc-inspector[hidden] {
@@ -3070,7 +3028,8 @@ body {
   cursor: default;
 }
 
-[data-map-lod="world"][data-tool="select"] .parchment-continent-group {
+[data-map-lod="world"][data-tool="select"] .parchment-continent-group,
+[data-map-lod="world"][data-tool="erase"] .parchment-continent-group {
   pointer-events: auto;
   cursor: pointer;
 }
@@ -3081,39 +3040,51 @@ body {
 }
 
 .parchment-continent-outline {
-  stroke: #1f1208;
-  stroke-width: 2.6px;
+  stroke: #190d04;
+  stroke-width: 3.6px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.95;
+  opacity: 0.97;
   transition: stroke-width 180ms ease, stroke 180ms ease;
+}
+
+[data-map-lod="world"] .parchment-continent-outline {
+  stroke: #140a03;
+  stroke-width: 4.8px;
+  opacity: 1;
 }
 
 .parchment-continent-group[data-active="true"] .parchment-continent-outline,
 .parchment-continent-group[data-selected="true"] .parchment-continent-outline {
-  stroke: #120903;
-  stroke-width: 3.4px;
+  stroke: #0e0602;
+  stroke-width: 5.0px;
+}
+
+[data-map-lod="world"] .parchment-continent-group[data-active="true"] .parchment-continent-outline,
+[data-map-lod="world"] .parchment-continent-group[data-selected="true"] .parchment-continent-outline {
+  stroke: #0e0602;
+  stroke-width: 6.0px;
 }
 
 .parchment-continent-ripples {
-  stroke: #341e0d;
-  stroke-width: 1.15px;
+  stroke: #2e1a0a;
+  stroke-width: 1.55px;
   stroke-linecap: round;
-  opacity: 0.52;
+  opacity: 0.64;
 }
 
 .parchment-continent-ripples-outer {
-  stroke: #462a14;
-  stroke-width: 0.9px;
+  stroke: #3f2511;
+  stroke-width: 1.15px;
   stroke-linecap: round;
-  opacity: 0.32;
+  opacity: 0.42;
 }
 
 .parchment-continent-inner-hatch {
-  stroke: #26160a;
-  stroke-width: 1.05px;
+  stroke: #211308;
+  stroke-width: 1.4px;
   stroke-linecap: round;
-  opacity: 0.44;
+  opacity: 0.56;
 }
 
 .parchment-continent-label {
@@ -3179,56 +3150,60 @@ body {
 }
 
 .parchment-town-border {
-  stroke: #24160b;
-  stroke-width: 1.5px;
+  stroke: #201207;
+  stroke-width: 1.9px;
   stroke-linecap: round;
-  opacity: 0.56;
+  opacity: 0.68;
   transition: opacity 220ms ease, stroke-width 220ms ease;
 }
 
 .parchment-town-corners {
-  stroke: #24160b;
-  stroke-width: 2.0px;
+  stroke: #1c0f06;
+  stroke-width: 2.5px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.78;
+  opacity: 0.88;
   transition: opacity 220ms ease, stroke-width 220ms ease;
 }
 
 .parchment-town-group[data-capital="true"] .parchment-town-border,
 .parchment-town-group[data-capital="true"] .parchment-town-corners {
-  stroke: #1a0e05;
+  stroke: #140a03;
 }
 
 [data-map-lod="overview"] .parchment-town-border {
-  opacity: 0.88;
-  stroke-width: 1.8px;
+  opacity: 0.94;
+  stroke-width: 2.4px;
 }
 
 [data-map-lod="overview"] .parchment-town-corners {
-  opacity: 0.98;
-  stroke-width: 2.3px;
+  opacity: 1;
+  stroke-width: 3.0px;
 }
 
-/* At grand World-Map zoom, fade out boxy town borders and showcase iconic medieval settlement emblems & bold names! */
-[data-map-lod="world"] .parchment-town-border,
+/* At grand World-Map / Continent zoom, keep town perimeters clearly legible alongside the bolder continent coastlines */
+[data-map-lod="world"] .parchment-town-border {
+  opacity: 0.64;
+  stroke-width: 2.2px;
+}
+
 [data-map-lod="world"] .parchment-town-corners {
-  opacity: 0.12;
-  stroke-width: 1.1px;
+  opacity: 0.78;
+  stroke-width: 2.8px;
 }
 
 [data-map-lod="world"] .parchment-town-group[data-selected="true"] .parchment-town-border,
 [data-map-lod="world"] .parchment-town-group[data-selected="true"] .parchment-town-corners,
 [data-map-lod="world"][data-tool="select"] .parchment-town-group:hover .parchment-town-border {
-  opacity: 0.58;
-  stroke-width: 1.6px;
+  opacity: 0.92;
+  stroke-width: 2.8px;
 }
 
 .parchment-town-group[data-selected="true"] .parchment-town-border,
 .parchment-town-group[data-selected="true"] .parchment-town-corners {
   opacity: 1;
-  stroke: #140a04;
-  stroke-width: 2.5px;
+  stroke: #120802;
+  stroke-width: 3.2px;
 }
 
 .parchment-town-banner-label {
@@ -3629,6 +3604,77 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* Continent Delete Warning Confirmation Box (warns player everything inside will be deleted) */
+.parchment-continent-delete-confirm {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 4px;
+  max-width: 268px;
+  padding: 9px 11px;
+  background: rgba(250, 232, 220, 0.98);
+  border: 1.5px solid #8a1f14;
+  outline: 1px solid rgba(138, 31, 20, 0.22);
+  outline-offset: -3px;
+  box-shadow: 2px 3px 0 rgba(78, 18, 12, 0.24);
+}
+
+.parchment-continent-delete-confirm[hidden] {
+  display: none !important;
+}
+
+.parchment-continent-delete-warning {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.38;
+  color: #6e170e;
+  text-align: center;
+}
+
+.parchment-continent-delete-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.parchment-continent-delete-confirm-btn,
+.parchment-continent-delete-cancel-btn {
+  padding: 4px 10px;
+  border: 1.4px solid #24160b;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 120ms ease;
+}
+
+.parchment-continent-delete-confirm-btn {
+  background: #8f2218;
+  border-color: #5b120b;
+  color: #fbf3e4;
+}
+
+.parchment-continent-delete-confirm-btn:hover,
+.parchment-continent-delete-confirm-btn:focus-visible {
+  background: #a9281c;
+  transform: translateY(-1px);
+}
+
+.parchment-continent-delete-cancel-btn {
+  background: rgba(246, 236, 212, 0.96);
+  color: #1f1208;
+}
+
+.parchment-continent-delete-cancel-btn:hover,
+.parchment-continent-delete-cancel-btn:focus-visible {
+  background: #f8eed8;
+  transform: translateY(-1px);
 }
 
 .parchment-realm-dock {
@@ -4425,11 +4471,12 @@ body {
 
 /* Stationary Main Castle Management Hub (matches NPC inspection folio, zero horizontal scrollbar) */
 .parchment-castle-sheet {
-  max-height: calc(100vh - 148px);
+  max-height: calc(100vh - 140px);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .parchment-castle-npc-section {

@@ -11,6 +11,7 @@ import {
   normalizeNpcStep,
 } from "./apiClient";
 import { setupDevTestPanel } from "./devTestPanel";
+import { installFloatingTooltip } from "./floatingTooltip";
 import { setupFullscreenControl } from "./fullscreen";
 import { buildInkPrompt } from "./inkStyle";
 import { renderParchment } from "./parchment";
@@ -90,6 +91,7 @@ function boot(): void {
   });
 
   setupDevTestPanel({ stage, parchmentLayer });
+  installFloatingTooltip(document);
 }
 
 boot();

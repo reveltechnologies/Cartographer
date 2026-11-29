@@ -177,6 +177,7 @@ import {
   computeRealmCapacityBonus,
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
+  deleteContinentFromState,
   evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
@@ -194,6 +195,8 @@ import {
   getWorldStageBoundary,
   getWorldStageLabel,
   hashTownSeed,
+  isPointInsideContinent,
+  isPointInsideRect,
   isPointInOpenSea,
   isPointInWilderness,
   isRectFullyInsideAnyTown,
@@ -2389,6 +2392,15 @@ export function createParchmentLayer({
   );
   continentDockZoomBtn.dataset["realmAction"] = "continent-zoom";
 
+  const continentDockDeleteBtn = createActionCircleButton(
+    ACTION_GLYPHS.erase,
+    "Delete Continent",
+    "Delete this continent and everything inside it",
+    "danger",
+  );
+  continentDockDeleteBtn.classList.add("parchment-circle-btn--sm");
+  continentDockDeleteBtn.dataset["realmAction"] = "continent-delete";
+
   const continentDockCloseBtn = createActionCircleButton(
     ACTION_GLYPHS.cancel,
     "Close continent selection",
@@ -2400,10 +2412,40 @@ export function createParchmentLayer({
 
   const continentRenameUi = createInlineRenameForm("Rename continent…", "Rename selected continent");
 
+  const continentDeleteConfirmBox = document.createElement("div");
+  continentDeleteConfirmBox.className = "parchment-continent-delete-confirm";
+  continentDeleteConfirmBox.setAttribute("role", "alertdialog");
+  continentDeleteConfirmBox.setAttribute("aria-label", "Confirm continent deletion");
+  continentDeleteConfirmBox.hidden = true;
+  continentDeleteConfirmBox.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  continentDeleteConfirmBox.addEventListener("click", (ev) => ev.stopPropagation());
+
+  const continentDeleteWarnText = document.createElement("div");
+  continentDeleteWarnText.className = "parchment-continent-delete-warning";
+
+  const continentDeleteBtns = document.createElement("div");
+  continentDeleteBtns.className = "parchment-continent-delete-actions";
+
+  const continentDeleteConfirmBtn = document.createElement("button");
+  continentDeleteConfirmBtn.type = "button";
+  continentDeleteConfirmBtn.className = "parchment-continent-delete-confirm-btn";
+  continentDeleteConfirmBtn.dataset["realmAction"] = "continent-delete-confirm";
+  continentDeleteConfirmBtn.textContent = "Delete Everything";
+
+  const continentDeleteCancelBtn = document.createElement("button");
+  continentDeleteCancelBtn.type = "button";
+  continentDeleteCancelBtn.className = "parchment-continent-delete-cancel-btn";
+  continentDeleteCancelBtn.dataset["realmAction"] = "continent-delete-cancel";
+  continentDeleteCancelBtn.textContent = "Cancel";
+
+  continentDeleteBtns.append(continentDeleteConfirmBtn, continentDeleteCancelBtn);
+  continentDeleteConfirmBox.append(continentDeleteWarnText, continentDeleteBtns);
+
   continentDockRing.append(
     continentDockUpgradeBtn,
     continentDockRenameBtn,
     continentDockZoomBtn,
+    continentDockDeleteBtn,
     continentDockCloseBtn,
   );
   continentActionDock.append(
@@ -2411,6 +2453,7 @@ export function createParchmentLayer({
     continentDockMeta,
     continentDockRing,
     continentRenameUi.form,
+    continentDeleteConfirmBox,
   );
 
   // --- Inline Confirm Card for Founding a New Level-1 Town in Wilderness ---
@@ -3995,7 +4038,7 @@ export function createParchmentLayer({
     if (!castle) {
       return;
     }
-    const capitalTier = getCapitalTown(realmState).capitalTier;
+    const capitalTier = realmState.towns.length > 0 ? getCapitalTown(realmState).capitalTier : 0;
     const passiveYield = computeMainCastlePassiveYield(activeScale, capitalTier);
     grantResources(progression, passiveYield, 0);
     const rewardText = formatRewardShort(passiveYield);
@@ -6531,16 +6574,19 @@ export function createParchmentLayer({
       group.appendChild(labelPin);
 
       group.addEventListener("pointerdown", (ev) => {
-        if (ev.button !== 0 || activeTool !== "select") {
+        if (ev.button !== 0 || (activeTool !== "select" && activeTool !== "erase")) {
           return;
         }
-        // Only select continents when actually zoomed out to World-Map / Continent zoom!
-        // When continents are clickable at World zoom, clicking anywhere inside the continent
-        // (including over a town inside it) opens the Continent UI.
+        // Only interact with continents when actually zoomed out to World-Map / Continent zoom!
         if (getMapZoomTier(camera.zoom, realmState.worldStage) !== "world") {
           return;
         }
         ev.stopPropagation();
+        if (activeTool === "erase") {
+          selectContinent(continent.id);
+          openContinentDeleteWarning(continent);
+          return;
+        }
         selectContinent(continent.id);
       });
 
@@ -6945,11 +6991,182 @@ export function createParchmentLayer({
     }
     if (next !== selectedContinentId) {
       continentRenameUi.form.hidden = true;
+      continentDeleteConfirmBox.hidden = true;
     }
     selectedContinentId = next;
     renderContinentsLayer();
     renderTownsLayer();
     updateRealmSelectionOverlays();
+  };
+
+  const collectContinentContents = (continent: Readonly<ContinentRecord>) => {
+    const townsInside: TownRecord[] = [];
+    const townBoundsInside: Array<ReturnType<typeof getTownBounds>> = [];
+    let capitalTown: TownRecord | undefined;
+    for (const town of realmState.towns) {
+      if (
+        town.continentId === continent.id ||
+        isPointInsideContinent(town.centerX, town.centerY, continent)
+      ) {
+        townsInside.push(town);
+        townBoundsInside.push(getTownBounds(town));
+        if (town.isCapital) {
+          capitalTown = town;
+        }
+      }
+    }
+
+    const itemsInside: ParchmentItemState[] = [];
+    let structureCount = 0;
+    let npcCount = 0;
+    for (const item of items.values()) {
+      const inCont =
+        isPointInsideContinent(item.centerX, item.centerY, continent) ||
+        townBoundsInside.some((b) => isPointInsideRect(item.centerX, item.centerY, b));
+      if (inCont) {
+        itemsInside.push(item);
+        if (item.role === "npc") {
+          npcCount += 1;
+        } else {
+          structureCount += 1;
+        }
+      }
+    }
+
+    const roadsInside: ParchmentRoad[] = [];
+    for (const road of roads.values()) {
+      const inCont = road.points.some(
+        (pt) =>
+          isPointInsideContinent(pt.x, pt.y, continent) ||
+          townBoundsInside.some((b) => isPointInsideRect(pt.x, pt.y, b)),
+      );
+      if (inCont) {
+        roadsInside.push(road);
+      }
+    }
+
+    return {
+      townsInside,
+      itemsInside,
+      structureCount,
+      npcCount,
+      roadsInside,
+      capitalTown,
+    };
+  };
+
+  const openContinentDeleteWarning = (continent: Readonly<ContinentRecord>): void => {
+    continentRenameUi.form.hidden = true;
+    const contents = collectContinentContents(continent);
+    const parts: string[] = [];
+    if (contents.townsInside.length > 0) {
+      parts.push(
+        `${contents.townsInside.length} ${contents.townsInside.length === 1 ? "town" : "towns"}`,
+      );
+    }
+    if (contents.structureCount > 0) {
+      parts.push(
+        `${contents.structureCount} ${contents.structureCount === 1 ? "structure" : "structures"}`,
+      );
+    }
+    if (contents.npcCount > 0) {
+      parts.push(`${contents.npcCount} ${contents.npcCount === 1 ? "NPC" : "NPCs"}`);
+    }
+    if (contents.roadsInside.length > 0) {
+      parts.push(
+        `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
+      );
+    }
+    const capitalNote = contents.capitalTown
+      ? ` This includes your Capital (${contents.capitalTown.name})!`
+      : "";
+    continentDeleteWarnText.textContent =
+      parts.length > 0
+        ? `Warning: Deleting "${continent.name}" will permanently delete everything inside it (${parts.join(", ")}).${capitalNote} This cannot be undone.`
+        : `Warning: Deleting "${continent.name}" will permanently erase this continent and everything inside it. This cannot be undone.`;
+    continentDeleteConfirmBox.hidden = false;
+    updateRealmSelectionOverlays();
+  };
+
+  const executeDeleteContinent = (continentId: string): boolean => {
+    const continent = realmState.continents.find((c) => c.id === continentId);
+    if (!continent) {
+      return false;
+    }
+    const contents = collectContinentContents(continent);
+    const itemIdsToDelete = contents.itemsInside.map((i) => i.id);
+    for (const itemId of itemIdsToDelete) {
+      removeItem(itemId);
+    }
+    for (const road of contents.roadsInside) {
+      if (selectedRoadId === road.id) {
+        selectedRoadId = null;
+        roadSelectionDock.hidden = true;
+      }
+      roads.delete(road.id);
+    }
+
+    const res = deleteContinentFromState(realmState, continent.id);
+    if (!res.ok) {
+      return false;
+    }
+
+    selectedContinentId = null;
+    if (selectedTownId && res.deletedTowns.some((t) => t.id === selectedTownId)) {
+      selectedTownId = null;
+    }
+    continentDeleteConfirmBox.hidden = true;
+    continentRenameUi.form.hidden = true;
+    dismissPendingTownFound();
+    dismissPendingContinent();
+
+    renderContinentsLayer();
+    renderTownsLayer();
+    renderRoadsLayer();
+    invalidateLandmarksCache();
+    retargetAllNpcRuntimes();
+    syncMainCastlePassiveTimer();
+    syncNpcHungerStates();
+    syncPenModeUi();
+    syncScaleUi();
+    syncFoundingBanner();
+    updateSelectionOverlay();
+    updateRealmSelectionOverlays();
+    const { width: stageW, height: stageH } = getStageSize();
+    applyCameraAndOverlays(stageW, stageH);
+    emitProgressionChange();
+    emitChange();
+
+    const erasedParts: string[] = [];
+    if (res.deletedTowns.length > 0) {
+      erasedParts.push(
+        `${res.deletedTowns.length} ${res.deletedTowns.length === 1 ? "town" : "towns"}`,
+      );
+    }
+    if (contents.structureCount > 0) {
+      erasedParts.push(
+        `${contents.structureCount} ${contents.structureCount === 1 ? "structure" : "structures"}`,
+      );
+    }
+    if (contents.npcCount > 0) {
+      erasedParts.push(`${contents.npcCount} ${contents.npcCount === 1 ? "NPC" : "NPCs"}`);
+    }
+    if (contents.roadsInside.length > 0) {
+      erasedParts.push(
+        `${contents.roadsInside.length} ${contents.roadsInside.length === 1 ? "road" : "roads"}`,
+      );
+    }
+    const promotedNote = res.promotedCapitalTown
+      ? ` ${res.promotedCapitalTown.name} is now your Capital.`
+      : "";
+    showStatusMessage(
+      erasedParts.length > 0
+        ? `Deleted "${continent.name}" along with ${erasedParts.join(", ")}.${promotedNote}`
+        : `Deleted continent "${continent.name}".${promotedNote}`,
+      "warning",
+      4600,
+    );
+    return true;
   };
 
   const dismissPendingTownFound = (): void => {
@@ -6999,18 +7216,18 @@ export function createParchmentLayer({
   const executeTownOrWorldUpgrade = (targetTownId?: string): boolean => {
     const town = targetTownId
       ? realmState.towns.find((t) => t.id === targetTownId)
-      : getCapitalTown(realmState);
-    if (!town) {
-      return false;
-    }
+      : realmState.towns.length > 0
+        ? getCapitalTown(realmState)
+        : undefined;
 
-    const action: RealmUpgradeAction | null = town.isCapital
-      ? getNextCapitalOrWorldUpgrade(realmState)
-      : getNextTownSizeUpgrade(town);
+    const action: RealmUpgradeAction | null =
+      !town || town.isCapital
+        ? getNextCapitalOrWorldUpgrade(realmState)
+        : getNextTownSizeUpgrade(town);
 
     if (!action) {
       showStatusMessage(
-        town.isCapital
+        !town || town.isCapital
           ? "Your map has reached its maximum size on the Wooden Table — keep building towns, roads, and continents!"
           : `${town.name} is already at Max Town Size.`,
         "info",
@@ -7031,7 +7248,7 @@ export function createParchmentLayer({
     }
 
     let boundaryExpanded = false;
-    if (action.kind === "town_size" && !town.isCapital) {
+    if (action.kind === "town_size" && town && !town.isCapital) {
       const res = applyTownSizeUpgrade(realmState, town.id);
       if (!res.ok) {
         refundResources(progression, action.cost);
@@ -7055,10 +7272,12 @@ export function createParchmentLayer({
     }
     activeScale = nextMapScale;
 
+    const fxX = town?.centerX ?? camera.centerX;
+    const fxY = town?.centerY ?? camera.centerY;
     if (!progression.sandboxMode) {
-      animateResourceBundleToLedger(town.centerX, town.centerY, action.cost, "spend");
+      animateResourceBundleToLedger(fxX, fxY, action.cost, "spend");
     }
-    spawnFloatingReward(town.centerX, town.centerY, action.shortLabel);
+    spawnFloatingReward(fxX, fxY, action.shortLabel);
 
     if (action.kind === "wooden_table") {
       questTableDone = true;
@@ -7090,7 +7309,9 @@ export function createParchmentLayer({
     emitProgressionChange();
 
     const msgByKind: Record<RealmUpgradeAction["kind"], string> = {
-      town_size: `${town.name} expanded to ${TOWN_TIER_DIMENSIONS[town.sizeTier].label}!`,
+      town_size: town
+        ? `${town.name} expanded to ${TOWN_TIER_DIMENSIONS[town.sizeTier].label}!`
+        : "Town expanded!",
       wilderness_5x:
         "5× Wilderness Expansion complete! Zooming out to reveal open wild lands — place Nature, connect Roads, and found new Towns!",
       capital_tier: `${action.label} achieved! Capital tribute and realm capacity increased.`,
@@ -7158,12 +7379,15 @@ export function createParchmentLayer({
 
   continentDockUpgradeBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    executeTownOrWorldUpgrade(getCapitalTown(realmState).id);
+    executeTownOrWorldUpgrade(
+      realmState.towns.length > 0 ? getCapitalTown(realmState).id : undefined,
+    );
   });
   continentDockRenameBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     const continent = realmState.continents.find((c) => c.id === selectedContinentId);
     if (!continent) return;
+    continentDeleteConfirmBox.hidden = true;
     const opening = continentRenameUi.form.hidden;
     continentRenameUi.form.hidden = !opening;
     if (opening) {
@@ -7171,6 +7395,25 @@ export function createParchmentLayer({
       continentRenameUi.input.focus();
       continentRenameUi.input.select();
     }
+  });
+  continentDockDeleteBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const continent = realmState.continents.find((c) => c.id === selectedContinentId);
+    if (!continent) return;
+    if (continentDeleteConfirmBox.hidden) {
+      openContinentDeleteWarning(continent);
+    } else {
+      continentDeleteConfirmBox.hidden = true;
+    }
+  });
+  continentDeleteCancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    continentDeleteConfirmBox.hidden = true;
+  });
+  continentDeleteConfirmBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!selectedContinentId) return;
+    executeDeleteContinent(selectedContinentId);
   });
   continentRenameUi.cancelBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -9135,7 +9378,7 @@ export function createParchmentLayer({
       return containing;
     }
     // NPCs always belong to a town and cannot be dragged out into open wilderness/sea.
-    if (item.role === "npc") {
+    if (item.role === "npc" && realmState.towns.length > 0) {
       return getCapitalTown(realmState);
     }
     return undefined;
@@ -14542,8 +14785,9 @@ export function createParchmentLayer({
       const clickZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
       // At World-Map ("world") zoom where continents are clickable:
       // Clicking ANYWHERE inside a charted continent (even over a town inside it!) opens the Continent UI!
+      // In Erase mode, clicking a continent opens the Continent delete warning confirmation instead of silently deleting.
       if (
-        activeTool === "select" &&
+        (activeTool === "select" || activeTool === "erase") &&
         !isCameraTutorialActive() &&
         clickZoomTier === "world" &&
         realmState.continents.length > 0
@@ -14555,6 +14799,9 @@ export function createParchmentLayer({
         );
         if (hitContinent) {
           selectContinent(hitContinent.id);
+          if (activeTool === "erase") {
+            openContinentDeleteWarning(hitContinent);
+          }
           return;
         }
       }
@@ -15237,6 +15484,11 @@ export function createParchmentLayer({
       if (!townRenameUi.form.hidden) {
         event.preventDefault();
         townRenameUi.form.hidden = true;
+        return;
+      }
+      if (!continentDeleteConfirmBox.hidden) {
+        event.preventDefault();
+        continentDeleteConfirmBox.hidden = true;
         return;
       }
       if (!continentRenameUi.form.hidden) {
