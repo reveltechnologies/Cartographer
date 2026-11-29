@@ -1,9 +1,17 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, ipcMain, Menu } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, session } from "electron";
 import { CartographerApiService } from "./api/apiService.js";
 import { loadServerConfig } from "./api/env.js";
 import { startApiHttpServer, type ApiHttpServerHandle } from "./api/httpServer.js";
+import {
+  deleteModeSnapshotFromDisk,
+  isValidSessionSaveMode,
+  listSavedModesOnDisk,
+  loadModeSnapshotFromDisk,
+  purgeAllSessionSaves,
+  saveModeSnapshotToDisk,
+} from "./sessionSaveManager.js";
 import type {
   CategorizeBlueprintRequest,
   CompileNpcLoopRequest,
@@ -30,6 +38,24 @@ const PROJECT_ROOT = path.resolve(__dirname, "../..");
 const FULLSCREEN_CHANGED_CHANNEL = "window:fullscreen-changed";
 
 let httpServerHandle: ApiHttpServerHandle | undefined;
+let quitCleanupCompleted = false;
+let quitCleanupInProgress = false;
+
+function getSessionSaveDir(): string {
+  return path.join(app.getPath("userData"), "session-saves");
+}
+
+async function clearElectronSessionData(): Promise<void> {
+  purgeAllSessionSaves(getSessionSaveDir());
+  try {
+    await session.defaultSession.clearStorageData({
+      storages: ["localstorage", "indexdb"],
+    });
+    session.defaultSession.flushStorageData();
+  } catch {
+    // ignore storage errors during shutdown
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -60,6 +86,36 @@ function registerIpcHandlers(service: CartographerApiService): void {
     const nextState = !win.isFullScreen();
     win.setFullScreen(nextState);
     return nextState;
+  });
+
+  ipcMain.handle("save:write-mode", (_event, mode: unknown, rawJson: unknown) => {
+    if (!isValidSessionSaveMode(mode) || typeof rawJson !== "string") {
+      return false;
+    }
+    return saveModeSnapshotToDisk(getSessionSaveDir(), mode, rawJson);
+  });
+
+  ipcMain.handle("save:read-mode", (_event, mode: unknown) => {
+    if (!isValidSessionSaveMode(mode)) {
+      return null;
+    }
+    return loadModeSnapshotFromDisk(getSessionSaveDir(), mode);
+  });
+
+  ipcMain.handle("save:list-modes", () => {
+    return listSavedModesOnDisk(getSessionSaveDir());
+  });
+
+  ipcMain.handle("save:delete-mode", (_event, mode: unknown) => {
+    if (!isValidSessionSaveMode(mode)) {
+      return false;
+    }
+    return deleteModeSnapshotFromDisk(getSessionSaveDir(), mode);
+  });
+
+  ipcMain.handle("save:clear-all", async () => {
+    await clearElectronSessionData();
+    return true;
   });
 
   ipcMain.handle("api:status", () => {
@@ -587,6 +643,8 @@ function createMainWindow(): BrowserWindow {
 
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  // Start every Electron launch clean (also covers recovery from unexpected termination).
+  await clearElectronSessionData();
   const { service, port } = initializeApiLayer();
   registerIpcHandlers(service);
 
@@ -616,12 +674,30 @@ void app.whenReady().then(async () => {
   });
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (quitCleanupCompleted) {
+    return;
+  }
+  event.preventDefault();
+  if (quitCleanupInProgress) {
+    return;
+  }
+  quitCleanupInProgress = true;
   const handle = httpServerHandle;
   httpServerHandle = undefined;
-  if (handle) {
-    void handle.close();
-  }
+  void (async () => {
+    try {
+      if (handle) {
+        await handle.close();
+      }
+    } catch {
+      // ignore close errors
+    }
+    // Delete all session-saved game modes and remembered builds when Electron closes.
+    await clearElectronSessionData();
+    quitCleanupCompleted = true;
+    app.quit();
+  })();
 });
 
 app.on("window-all-closed", () => {

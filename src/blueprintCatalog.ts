@@ -29,6 +29,25 @@ export function isStarterUniqueBlueprint(entry: {
   return Boolean(entry.isMainBuilding || entry.isRuler);
 }
 
+export type FoundingBlockStage = "need_main_building" | "need_ruler" | "founded";
+
+/**
+ * Remembered builds/NPCs must never be opened or applied while placing the
+ * founding Main Building or crowning the starting Ruler.
+ */
+export function isRememberedCatalogBlockedForFounding(
+  kind: BlueprintKind,
+  foundingStage: FoundingBlockStage,
+): boolean {
+  if (kind === "structure" && foundingStage === "need_main_building") {
+    return true;
+  }
+  if (kind === "npc" && foundingStage === "need_ruler") {
+    return true;
+  }
+  return false;
+}
+
 const MAX_DEFAULT_ENTRIES = 60;
 
 export interface BlueprintEntry {

@@ -22,6 +22,8 @@ import {
   PREBUILT_NPCS,
   PREBUILT_ROADS,
   PREBUILT_STRUCTURES,
+  SOUND_OFF_ICON_SVG,
+  SOUND_ON_ICON_SVG,
   type MainMenuMode,
   type MenuNpcSpec,
 } from "./mainMenuData";
@@ -38,6 +40,9 @@ export {
 export interface MainMenuOptions {
   stage: HTMLElement;
   onSelectMode: (mode: MainMenuMode) => void;
+  initialMuted?: boolean;
+  onMutedChange?: (muted: boolean) => void;
+  savedModes?: ReadonlySet<MainMenuMode>;
 }
 
 export interface MainMenuController {
@@ -55,9 +60,6 @@ interface LiveMenuNpc {
   bubbleEl: HTMLDivElement;
   bubbleTimer: number | undefined;
 }
-
-const SOUND_ON_ICON_SVG = `<svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.2 L10.2 11.2 L15.8 6.4 L15.8 21.6 L10.2 16.8 L5 16.8 Z" fill="#140b05" fill-opacity="0.12"/><path d="M19.4 10.2 Q22.2 14 19.4 17.8"/><path d="M22.3 7.4 Q26.6 14 22.3 20.6"/></svg>`;
-const SOUND_OFF_ICON_SVG = `<svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.2 L10.2 11.2 L15.8 6.4 L15.8 21.6 L10.2 16.8 L5 16.8 Z" fill="#140b05" fill-opacity="0.12"/><path d="M19.5 10.5 L25.2 17.5"/><path d="M25.2 10.5 L19.5 17.5"/></svg>`;
 
 function buildFrontCutoutFilterSvg(): SVGSVGElement {
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -87,6 +89,9 @@ function buildFrontCutoutFilterSvg(): SVGSVGElement {
 export function createMainMenu({
   stage,
   onSelectMode,
+  initialMuted = false,
+  onMutedChange,
+  savedModes,
 }: MainMenuOptions): MainMenuController {
   stage.dataset["mainMenu"] = "true";
 
@@ -281,7 +286,13 @@ export function createMainMenu({
     btn.type = "button";
     btn.className = "main-menu-btn";
     btn.dataset["menuMode"] = mode.id;
-    btn.dataset["tooltip"] = mode.tooltip;
+    const hasSavedProgress = Boolean(savedModes?.has(mode.id));
+    if (hasSavedProgress) {
+      btn.dataset["hasSave"] = "true";
+    }
+    btn.dataset["tooltip"] = hasSavedProgress
+      ? `${mode.tooltip} (Saved progress ready to continue)`
+      : mode.tooltip;
     btn.dataset["tooltipPos"] = "top";
     btn.textContent = mode.label;
     btn.addEventListener("click", (ev) => {
@@ -299,14 +310,20 @@ export function createMainMenu({
   }
 
   // Subtle ambient town voice toggle in bottom-right corner of main menu
+  let menuMuted = Boolean(initialMuted);
   const soundBtn = document.createElement("button");
   soundBtn.type = "button";
   soundBtn.className = "main-menu-sound-btn";
-  soundBtn.innerHTML = SOUND_ON_ICON_SVG;
-  soundBtn.dataset["muted"] = "false";
-  soundBtn.dataset["tooltip"] = "Town ambient voices — click to mute";
+  soundBtn.innerHTML = menuMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+  soundBtn.dataset["muted"] = menuMuted ? "true" : "false";
+  soundBtn.dataset["tooltip"] = menuMuted
+    ? "Town ambient voices muted — click to unmute"
+    : "Town ambient voices — click to mute";
   soundBtn.dataset["tooltipPos"] = "top-right";
-  soundBtn.setAttribute("aria-label", "Toggle town ambient voices");
+  soundBtn.setAttribute(
+    "aria-label",
+    menuMuted ? "Unmute town ambient voices" : "Mute town ambient voices",
+  );
 
   inkLayer.append(dioramaLayer, titleEl, navEl, soundBtn);
 
@@ -321,7 +338,6 @@ export function createMainMenu({
 
   // --- Prebuilt Gradium WAV Ambient Voice Playback ---
   let audioCtx: AudioContext | null = null;
-  let menuMuted = false;
   let destroyed = false;
   const decodedVoiceCache = new Map<string, AudioBuffer>();
   const activeSources = new Set<AudioBufferSourceNode>();
@@ -350,8 +366,13 @@ export function createMainMenu({
     ev.stopPropagation();
     unlockAudio();
     menuMuted = !menuMuted;
+    onMutedChange?.(menuMuted);
     soundBtn.dataset["muted"] = menuMuted ? "true" : "false";
     soundBtn.innerHTML = menuMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+    soundBtn.setAttribute(
+      "aria-label",
+      menuMuted ? "Unmute town ambient voices" : "Mute town ambient voices",
+    );
     soundBtn.dataset["tooltip"] = menuMuted
       ? "Town ambient voices muted — click to unmute"
       : "Town ambient voices — click to mute";

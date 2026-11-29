@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import {
+  isRememberedCatalogBlockedForFounding,
+} from "../src/blueprintCatalog.ts";
+import {
+  createGameSaveStore,
+  deserializeGameSave,
+  GAME_SAVE_VERSION,
+  serializeGameSave,
+} from "../src/gameSaveStore.ts";
 import {
   MAIN_MENU_MODES,
   MAIN_MENU_TITLE_TEXT,
@@ -24,6 +34,13 @@ import {
   getNextCapitalOrWorldUpgrade,
   isWorldSizeMaxed,
 } from "../src/realmProgression.ts";
+import {
+  deleteModeSnapshotFromDisk,
+  listSavedModesOnDisk,
+  loadModeSnapshotFromDisk,
+  purgeAllSessionSaves,
+  saveModeSnapshotToDisk,
+} from "../build/electron/sessionSaveManager.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, "..");
@@ -189,4 +206,134 @@ test("Campaign removes API Test cheat panel from boot entry point", () => {
   const mainTs = fs.readFileSync(path.join(projectRoot, "src", "main.ts"), "utf8");
   assert.doesNotMatch(mainTs, /setupDevTestPanel/);
   assert.doesNotMatch(mainTs, /devTestPanel/);
+});
+
+test("Remembered builds are blocked when placing the founding Main Building or crowning the Ruler", () => {
+  assert.equal(isRememberedCatalogBlockedForFounding("structure", "need_main_building"), true);
+  assert.equal(isRememberedCatalogBlockedForFounding("structure", "need_ruler"), false);
+  assert.equal(isRememberedCatalogBlockedForFounding("structure", "founded"), false);
+
+  assert.equal(isRememberedCatalogBlockedForFounding("npc", "need_main_building"), false);
+  assert.equal(isRememberedCatalogBlockedForFounding("npc", "need_ruler"), true);
+  assert.equal(isRememberedCatalogBlockedForFounding("npc", "founded"), false);
+
+  const layerTs = fs.readFileSync(path.join(projectRoot, "src", "parchmentLayer.ts"), "utf8");
+  assert.match(layerTs, /isRememberedCatalogBlockedForFounding\(entry\.kind,\s*getActiveFoundingStage\(\)\)/);
+  assert.doesNotMatch(
+    layerTs,
+    /isCatalogFoundingMain/,
+    "Catalog placement must never promote a remembered structure into the founding Main Building",
+  );
+});
+
+test("Per-mode game save store and Electron session save manager persist all 3 modes and purge completely on close", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cartographer-save-test-"));
+  try {
+    const makeSampleSave = (mode, ink) => ({
+      version: GAME_SAVE_VERSION,
+      mode,
+      savedAt: Date.now(),
+      activeScale: "town",
+      activeTool: "draw",
+      activePenMode: "structure",
+      nextIdCounter: 3,
+      nextOrderCounter: 3,
+      nextRoadIdCounter: 1,
+      progression: {
+        resources: { ink, coins: 20, supplies: 10 },
+        renown: 5,
+        unlockedScales: ["town"],
+        stepsCompleted: 2,
+        sandboxMode: mode === "sandbox",
+      },
+      realmState: mode === "sandbox" ? createSandboxRealmState() : createInitialRealmState(),
+      camera: { centerX: 0.5, centerY: 0.5, zoom: 1.0 },
+      quests: {
+        displayedQuestChapter: mode === "sandbox" ? "hidden" : "founding",
+        questPanDone: true,
+        questPanRewardClaimed: true,
+        questZoomDone: true,
+        questZoomRewardClaimed: true,
+        questCastleRewardClaimed: false,
+        questTownNameDone: false,
+        questTownNameRewardClaimed: false,
+        quest2RewardClaimed: false,
+        questInspectDone: false,
+        questPenModesDone: false,
+        questCraftDone: false,
+        quest3RewardClaimed: false,
+        questWildNatureDone: false,
+        questWildRoadDone: false,
+        questWildTownDone: false,
+        questWildRewardClaimed: false,
+        questContinentDone: false,
+        questTableDone: false,
+        questEmpireRewardClaimed: false,
+        lastQuestStage: mode === "sandbox" ? "founded" : "need_main_building",
+      },
+      roads: [],
+      items: [],
+    });
+
+    const electronBridge = {
+      saveMode: async (mode, rawJson) => saveModeSnapshotToDisk(tmpDir, mode, rawJson),
+      loadMode: async (mode) => loadModeSnapshotFromDisk(tmpDir, mode),
+      listSavedModes: async () => listSavedModesOnDisk(tmpDir),
+      deleteMode: async (mode) => deleteModeSnapshotFromDisk(tmpDir, mode),
+      clearAll: async () => purgeAllSessionSaves(tmpDir),
+    };
+
+    const store = createGameSaveStore({ storage: null, electronBridge });
+    await store.saveMode("campaign", makeSampleSave("campaign", 42));
+    await store.saveMode("sandbox", makeSampleSave("sandbox", 0));
+    await store.saveMode("quick-demo", makeSampleSave("quick-demo", 25));
+
+    const savedModes = await store.listSavedModes();
+    assert.deepEqual(savedModes, ["campaign", "sandbox", "quick-demo"]);
+
+    // Fresh store instance reads directly from Electron session save files on disk
+    const freshStore = createGameSaveStore({ storage: null, electronBridge });
+    const loadedCampaign = await freshStore.loadMode("campaign");
+    const loadedDemo = await freshStore.loadMode("quick-demo");
+    const loadedSandbox = await freshStore.loadMode("sandbox");
+    assert.equal(loadedCampaign?.progression.resources.ink, 42);
+    assert.equal(loadedDemo?.progression.resources.ink, 25);
+    assert.equal(loadedSandbox?.realmState.worldStage, "wooden_table");
+
+    // Reject path traversal or invalid mode names and wrong-mode deserialization
+    assert.equal(saveModeSnapshotToDisk(tmpDir, "../evil", "{}"), false);
+    assert.equal(
+      deserializeGameSave(serializeGameSave(makeSampleSave("campaign", 10)), "sandbox"),
+      undefined,
+    );
+
+    // Electron close purges the entire session-saves directory
+    assert.equal(purgeAllSessionSaves(tmpDir), true);
+    assert.equal(fs.existsSync(tmpDir), false);
+    assert.deepEqual(listSavedModesOnDisk(tmpDir), []);
+
+    // Verify Electron main process purges saved games + localStorage (remembered builds) on startup and before-quit
+    const electronMainTs = fs.readFileSync(
+      path.join(projectRoot, "electron", "main.ts"),
+      "utf8",
+    );
+    assert.match(electronMainTs, /purgeAllSessionSaves\(getSessionSaveDir\(\)\)/);
+    assert.match(electronMainTs, /clearStorageData\(\{\s*storages:\s*\["localstorage",\s*"indexdb"\]/s);
+    assert.match(electronMainTs, /app\.on\("before-quit"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("All game modes expose Exit to Main Menu and Main-Menu-style Voice Mute controls", () => {
+  const layerTs = fs.readFileSync(path.join(projectRoot, "src", "parchmentLayer.ts"), "utf8");
+  const mainTs = fs.readFileSync(path.join(projectRoot, "src", "main.ts"), "utf8");
+  const css = fs.readFileSync(path.join(projectRoot, "src", "style.css"), "utf8");
+
+  assert.match(layerTs, /parchment-exit-menu-btn/);
+  assert.match(layerTs, /parchment-corner-sound-btn/);
+  assert.match(layerTs, /onExitToMainMenu\?\.\(\)/);
+  assert.match(mainTs, /exitToMainMenu/);
+  assert.match(mainTs, /onVoiceMutedChange:\s*setVoiceMuted/);
+  assert.match(css, /\.parchment-corner-actions\s*\{[^}]*right:\s*18px[^}]*bottom:\s*16px/s);
 });

@@ -68,9 +68,18 @@ export interface CartographerApiBridge {
   ): Promise<ApiResult<ScriptNpcVoicesResult>>;
 }
 
+export interface CartographerSaveBridge {
+  saveMode(mode: "campaign" | "sandbox" | "quick-demo", rawJson: string): Promise<boolean>;
+  loadMode(mode: "campaign" | "sandbox" | "quick-demo"): Promise<string | null>;
+  listSavedModes(): Promise<Array<"campaign" | "sandbox" | "quick-demo">>;
+  deleteMode(mode: "campaign" | "sandbox" | "quick-demo"): Promise<boolean>;
+  clearAll(): Promise<boolean>;
+}
+
 declare global {
   interface Window {
     cartographerWindow?: CartographerWindowApi;
     cartographerApi?: CartographerApiBridge;
+    cartographerSave?: CartographerSaveBridge;
   }
 }

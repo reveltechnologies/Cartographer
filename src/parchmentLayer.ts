@@ -60,11 +60,22 @@ import {
   createBlueprintCatalogStore,
   FALLBACK_CATALOG_CATEGORY,
   filterBlueprints,
+  isRememberedCatalogBlockedForFounding,
   isStarterUniqueBlueprint,
   type BlueprintEntry,
   type BlueprintKind,
   type RememberBlueprintInput,
 } from "./blueprintCatalog";
+import {
+  GAME_SAVE_VERSION,
+  type GameModeSaveSnapshot,
+  type SerializedParchmentItem,
+} from "./gameSaveStore";
+import {
+  EXIT_MENU_ICON_SVG,
+  SOUND_OFF_ICON_SVG,
+  SOUND_ON_ICON_SVG,
+} from "./mainMenuData";
 import {
   classifyCreationCategory,
   formatStructureLabel,
@@ -602,6 +613,11 @@ export interface ParchmentLayerOptions {
   getGradiumVoices?: ParchmentVoicesFetcher;
   initialScale?: MapScale;
   gameMode?: "campaign" | "sandbox" | "quick-demo";
+  initialSave?: GameModeSaveSnapshot;
+  onSaveStateChange?: (snapshot: GameModeSaveSnapshot) => void;
+  onExitToMainMenu?: () => void;
+  initialVoiceMuted?: boolean;
+  onVoiceMutedChange?: (muted: boolean) => void;
   onChange?: ParchmentChangeListener;
 }
 
@@ -655,6 +671,7 @@ export interface ParchmentLayerController {
   bringForward(id: string): void;
   sendBackward(id: string): void;
   clear(): void;
+  exportSaveSnapshot(): GameModeSaveSnapshot;
   layout(): void;
   subscribe(listener: ParchmentChangeListener): () => void;
   destroy(): void;
@@ -1188,6 +1205,11 @@ export function createParchmentLayer({
   getGradiumVoices,
   initialScale = "town",
   gameMode = "campaign",
+  initialSave,
+  onSaveStateChange,
+  onExitToMainMenu,
+  initialVoiceMuted = false,
+  onVoiceMutedChange,
   onChange,
 }: ParchmentLayerOptions): ParchmentLayerController {
   const isSandboxModeStart = gameMode === "sandbox";
@@ -1521,14 +1543,58 @@ export function createParchmentLayer({
   const globalVoiceMuteBtn = document.createElement("button");
   globalVoiceMuteBtn.type = "button";
   globalVoiceMuteBtn.className = "parchment-dock-btn parchment-dock-glyph-btn parchment-voice-mute-btn";
-  globalVoiceMuteBtn.dataset["muted"] = "false";
-  globalVoiceMuteBtn.textContent = "🔊";
-  globalVoiceMuteBtn.setAttribute("aria-label", "Mute NPC voices");
-  setInkTooltip(globalVoiceMuteBtn, "NPC Voices ON (Gradium spatial audio) — click to mute", "top");
+  globalVoiceMuteBtn.dataset["muted"] = initialVoiceMuted ? "true" : "false";
+  globalVoiceMuteBtn.innerHTML = initialVoiceMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+  globalVoiceMuteBtn.setAttribute(
+    "aria-label",
+    initialVoiceMuted ? "Unmute NPC voices" : "Mute NPC voices",
+  );
+  setInkTooltip(
+    globalVoiceMuteBtn,
+    initialVoiceMuted
+      ? "NPC Voices MUTED — click to unmute Gradium spatial voices"
+      : "NPC Voices ON (Gradium spatial audio) — click to mute",
+    "top",
+  );
 
   globalLoopGroup.append(loopDivider, globalPlayBtn, globalVoiceMuteBtn);
 
   toolDock.append(toolRadioGroup, globalLoopGroup);
+
+  // Bottom-right hand-inked game controls (Exit to Main Menu + Voice Mute toggle matching Main Menu)
+  const cornerActions = document.createElement("div");
+  cornerActions.className = "parchment-corner-actions";
+  cornerActions.setAttribute("aria-label", "Game menu and audio controls");
+
+  const exitMenuBtn = document.createElement("button");
+  exitMenuBtn.type = "button";
+  exitMenuBtn.className = "parchment-corner-btn parchment-exit-menu-btn";
+  exitMenuBtn.innerHTML = `${EXIT_MENU_ICON_SVG}<span class="parchment-corner-btn-label">Menu</span>`;
+  exitMenuBtn.setAttribute("aria-label", "Exit to Main Menu");
+  setInkTooltip(
+    exitMenuBtn,
+    "Exit to Main Menu — saves your progress for this game mode",
+    "top",
+  );
+
+  const cornerVoiceMuteBtn = document.createElement("button");
+  cornerVoiceMuteBtn.type = "button";
+  cornerVoiceMuteBtn.className = "parchment-corner-btn parchment-corner-sound-btn";
+  cornerVoiceMuteBtn.dataset["muted"] = initialVoiceMuted ? "true" : "false";
+  cornerVoiceMuteBtn.innerHTML = initialVoiceMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+  cornerVoiceMuteBtn.setAttribute(
+    "aria-label",
+    initialVoiceMuted ? "Unmute town voices" : "Mute town voices",
+  );
+  setInkTooltip(
+    cornerVoiceMuteBtn,
+    initialVoiceMuted
+      ? "Town voices muted — click to unmute"
+      : "Town voices — click to mute",
+    "top",
+  );
+
+  cornerActions.append(exitMenuBtn, cornerVoiceMuteBtn);
 
   // Quiet background-free scale caption above the dock when zoomed into Regional or World-Map scale.
   const zoomTierCaption = document.createElement("div");
@@ -3241,6 +3307,7 @@ export function createParchmentLayer({
     stage.insertBefore(castleSheet, npcInspector.nextSibling);
     stage.insertBefore(buildingInspector, castleSheet.nextSibling);
     stage.insertBefore(catalogSheet, buildingInspector.nextSibling);
+    stage.insertBefore(cornerActions, catalogSheet.nextSibling);
   } else {
     stage.append(
       artLayer,
@@ -3252,6 +3319,7 @@ export function createParchmentLayer({
       castleSheet,
       buildingInspector,
       catalogSheet,
+      cornerActions,
     );
   }
 
@@ -3667,6 +3735,7 @@ export function createParchmentLayer({
   };
 
   const spatialVoiceEngine = createSpatialVoiceEngine({ maxConcurrentVoices: 3 });
+  spatialVoiceEngine.setMuted(Boolean(initialVoiceMuted));
   const sharedVoiceAudioCache = new Map<
     string,
     { audioDataUrl: string; cacheKey: string }
@@ -4018,13 +4087,12 @@ export function createParchmentLayer({
     }
   };
 
-  globalVoiceMuteBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    spatialVoiceEngine.unlock();
-    const nextMuted = !spatialVoiceEngine.isMuted();
+  const applyVoicesMutedUi = (nextMuted: boolean): void => {
     spatialVoiceEngine.setMuted(nextMuted);
+    const iconSvg = nextMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+
     globalVoiceMuteBtn.dataset["muted"] = nextMuted ? "true" : "false";
-    globalVoiceMuteBtn.textContent = nextMuted ? "🔇" : "🔊";
+    globalVoiceMuteBtn.innerHTML = iconSvg;
     globalVoiceMuteBtn.setAttribute(
       "aria-label",
       nextMuted ? "Unmute NPC voices" : "Mute NPC voices",
@@ -4036,7 +4104,32 @@ export function createParchmentLayer({
         : "NPC Voices ON (Gradium spatial audio) — click to mute",
       "top",
     );
-  });
+
+    cornerVoiceMuteBtn.dataset["muted"] = nextMuted ? "true" : "false";
+    cornerVoiceMuteBtn.innerHTML = iconSvg;
+    cornerVoiceMuteBtn.setAttribute(
+      "aria-label",
+      nextMuted ? "Unmute town voices" : "Mute town voices",
+    );
+    setInkTooltip(
+      cornerVoiceMuteBtn,
+      nextMuted
+        ? "Town voices muted — click to unmute"
+        : "Town voices — click to mute",
+      "top",
+    );
+
+    onVoiceMutedChange?.(nextMuted);
+  };
+
+  const onToggleVoicesMute = (ev: MouseEvent): void => {
+    ev.stopPropagation();
+    spatialVoiceEngine.unlock();
+    applyVoicesMutedUi(!spatialVoiceEngine.isMuted());
+  };
+
+  globalVoiceMuteBtn.addEventListener("click", onToggleVoicesMute);
+  cornerVoiceMuteBtn.addEventListener("click", onToggleVoicesMute);
 
   npcVoiceSelect.addEventListener("change", (ev) => {
     ev.stopPropagation();
@@ -4610,6 +4703,33 @@ export function createParchmentLayer({
     }, 1500);
   };
 
+  let isInitializingLayer = true;
+  let saveDebounceTimer: number | undefined;
+  let flushSaveStateRef: (() => void) | undefined;
+
+  const scheduleAutoSave = (): void => {
+    if (isInitializingLayer || !onSaveStateChange) {
+      return;
+    }
+    if (saveDebounceTimer !== undefined) {
+      window.clearTimeout(saveDebounceTimer);
+    }
+    saveDebounceTimer = window.setTimeout(() => {
+      saveDebounceTimer = undefined;
+      flushSaveStateRef?.();
+    }, 450);
+  };
+
+  exitMenuBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (saveDebounceTimer !== undefined) {
+      window.clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = undefined;
+    }
+    flushSaveStateRef?.();
+    onExitToMainMenu?.();
+  });
+
   const emitProgressionChange = (): void => {
     const snapshot = getProgression();
     const unlimited = snapshot.sandboxMode;
@@ -4706,6 +4826,7 @@ export function createParchmentLayer({
     for (const listener of progressionListeners) {
       listener(snapshot);
     }
+    scheduleAutoSave();
   };
 
   const buildNpcFitRequest = (item: ParchmentItemState): EvaluateNpcFitRequest => {
@@ -6627,7 +6748,12 @@ export function createParchmentLayer({
   const getCatalogEntriesForCurrentMode = (
     kind: BlueprintKind,
   ): ReadonlyArray<BlueprintEntry> => {
-    const allForKind = blueprintCatalog.getByKind(kind);
+    if (isRememberedCatalogBlockedForFounding(kind, getActiveFoundingStage())) {
+      return [];
+    }
+    const allForKind = blueprintCatalog
+      .getByKind(kind)
+      .filter((entry) => !isStarterUniqueBlueprint(entry));
     if (kind !== "structure") {
       return allForKind;
     }
@@ -7064,8 +7190,11 @@ export function createParchmentLayer({
     }
 
     const targetKind = kind ?? catalogKind;
-    // Never open an empty contextual catalog.
-    if (blueprintCatalog.getByKind(targetKind).length === 0) {
+    // Never open remembered builds during founding Main Building or Ruler creation, or when empty.
+    if (
+      isRememberedCatalogBlockedForFounding(targetKind, getActiveFoundingStage()) ||
+      getCatalogEntriesForCurrentMode(targetKind).length === 0
+    ) {
       catalogOpen = false;
       catalogSheet.hidden = true;
       return;
@@ -7215,6 +7344,21 @@ export function createParchmentLayer({
       return false;
     }
 
+    if (
+      isStarterUniqueBlueprint(entry) ||
+      isRememberedCatalogBlockedForFounding(entry.kind, getActiveFoundingStage())
+    ) {
+      setCatalogOpen(false);
+      showStatusMessage(
+        entry.kind === "npc"
+          ? "Draw a unique Ruler — remembered NPCs cannot be used for your Ruler."
+          : "Draw a unique Main Building — remembered builds cannot be used for your Main Building.",
+        "warning",
+        4200,
+      );
+      return false;
+    }
+
     if (!isScaleUnlocked(progression, entry.scaleLevel)) {
       showStatusMessage(
         `Unlock ${SCALE_RULES[entry.scaleLevel].label} scale before placing "${entry.label}" (or enable Dev Sandbox).`,
@@ -7291,11 +7435,8 @@ export function createParchmentLayer({
       regionBounds = entry.regionBounds ? { ...entry.regionBounds } : undefined;
     }
 
-    const isCatalogFoundingMain =
-      entry.kind === "structure" && getActiveFoundingStage() === "need_main_building";
     const isCatalogOutsideTown =
       entry.kind === "structure" &&
-      !isCatalogFoundingMain &&
       !entry.isMainBuilding &&
       realmState.towns.length > 0 &&
       findTownContainingPoint(centerX, centerY, realmState.towns) === undefined;
@@ -7350,30 +7491,6 @@ export function createParchmentLayer({
         ? { recommendedScale: entry.recommendedScale }
         : {}),
       ...(entry.anchors !== undefined ? { anchors: entry.anchors } : {}),
-      ...(isCatalogFoundingMain
-        ? {
-            isMainBuilding: true,
-            housingSlots: Math.max(2, entry.housingSlots),
-            supportsRest: true,
-            visitYield: {
-              ink: Math.max(1, entry.visitYield?.ink ?? 2),
-              coins: Math.max(1, entry.visitYield?.coins ?? 3),
-              supplies: Math.max(1, entry.visitYield?.supplies ?? 2),
-            },
-          }
-        : entry.isMainBuilding
-          ? { isMainBuilding: true }
-          : {}),
-      ...(entry.kind === "npc" && getActiveFoundingStage() === "need_ruler"
-        ? {
-            isRuler: true,
-            canWork: true,
-            grantsWorkYield: true,
-            foodUpkeep: 1,
-          }
-        : entry.isRuler
-          ? { isRuler: true }
-          : {}),
       ...(entry.creationCategory !== undefined
         ? { creationCategory: entry.creationCategory }
         : {}),
@@ -11090,6 +11207,7 @@ export function createParchmentLayer({
   };
 
   const emitChange = (): void => {
+    scheduleAutoSave();
     if (listeners.size === 0) {
       return;
     }
@@ -15013,7 +15131,9 @@ export function createParchmentLayer({
     }
     discardPendingPreview(true);
     selectItem(null);
-    const hasRememberedNpcs = blueprintCatalog.getByKind("npc").length > 0;
+    const hasRememberedNpcs =
+      !isRememberedCatalogBlockedForFounding("npc", getActiveFoundingStage()) &&
+      blueprintCatalog.getByKind("npc").length > 0;
     const rect = pickInitialNpcCreationRect(hasRememberedNpcs);
     openRegionPrompt(rect, "npc");
   };
@@ -18308,7 +18428,369 @@ export function createParchmentLayer({
     };
   };
 
+  const exportSaveSnapshot = (): GameModeSaveSnapshot => {
+    const serializedItems: SerializedParchmentItem[] = sortItemsForRender(
+      Array.from(items.values()),
+    ).map((item) => ({
+      id: item.id,
+      subject: item.subject,
+      label: item.label,
+      ...(item.npcRole !== undefined ? { npcRole: item.npcRole } : {}),
+      role: item.role,
+      scaleLevel: item.scaleLevel,
+      scaleTier: item.scaleTier,
+      tier: item.tier,
+      ...(item.cacheKey !== undefined ? { cacheKey: item.cacheKey } : {}),
+      monochromeInk: item.monochromeInk,
+      rawSvg: item.rawSvg,
+      centerX: item.centerX,
+      centerY: item.centerY,
+      scale: item.scale,
+      ...(item.regionBounds !== undefined
+        ? { regionBounds: { ...item.regionBounds } }
+        : {}),
+      order: item.order,
+      cost: { ...item.cost },
+      housingSlots: item.housingSlots,
+      housingCost: item.housingCost,
+      foodUpkeep: item.foodUpkeep,
+      isHungry: item.isHungry,
+      ...(item.visitYield !== undefined ? { visitYield: { ...item.visitYield } } : {}),
+      ...(item.conversion !== undefined
+        ? {
+            conversion: {
+              input: { ...item.conversion.input },
+              output: { ...item.conversion.output },
+              trigger: item.conversion.trigger,
+              description: item.conversion.description,
+            },
+          }
+        : {}),
+      workRoles: [...item.workRoles],
+      supportsRest: item.supportsRest,
+      ...(item.sizeCategory !== undefined ? { sizeCategory: item.sizeCategory } : {}),
+      ...(item.recommendedScale !== undefined
+        ? { recommendedScale: item.recommendedScale }
+        : {}),
+      ...(item.anchors !== undefined
+        ? { anchors: JSON.parse(JSON.stringify(item.anchors)) as StructureAnchors }
+        : {}),
+      isMainBuilding: item.isMainBuilding,
+      isRuler: item.isRuler,
+      creationCategory: item.creationCategory,
+      ...(item.drawingPrompt !== undefined ? { drawingPrompt: item.drawingPrompt } : {}),
+      concealsInside: item.concealsInside,
+      canWork: item.canWork,
+      grantsWorkYield: item.grantsWorkYield,
+      ...(item.economySummary !== undefined ? { economySummary: item.economySummary } : {}),
+      regionAreaRatio: item.regionAreaRatio,
+      ...(item.npcRuntime !== undefined
+        ? {
+            loop: JSON.parse(JSON.stringify(item.npcRuntime.loop)) as CompiledNpcLoop,
+            loopInstruction: item.npcRuntime.instruction,
+            loopStatus: item.npcRuntime.status,
+          }
+        : {}),
+      ...(item.voiceId !== undefined ? { voiceId: item.voiceId } : {}),
+      ...(item.voiceName !== undefined ? { voiceName: item.voiceName } : {}),
+      ...(item.voiceLines !== undefined
+        ? { voiceLines: { ...item.voiceLines } }
+        : {}),
+    }));
+
+    return {
+      version: GAME_SAVE_VERSION,
+      mode: gameMode,
+      savedAt: Date.now(),
+      activeScale,
+      activeTool,
+      activePenMode,
+      nextIdCounter,
+      nextOrderCounter,
+      nextRoadIdCounter,
+      progression: {
+        resources: { ...progression.resources },
+        renown: progression.renown,
+        unlockedScales: [...progression.unlockedScales],
+        stepsCompleted: progression.stepsCompleted,
+        sandboxMode: progression.sandboxMode,
+      },
+      realmState: JSON.parse(JSON.stringify(realmState)) as RealmProgressionState,
+      camera: { ...camera },
+      quests: {
+        displayedQuestChapter,
+        questPanDone,
+        questPanRewardClaimed,
+        questZoomDone,
+        questZoomRewardClaimed,
+        questCastleRewardClaimed,
+        questTownNameDone,
+        questTownNameRewardClaimed,
+        quest2RewardClaimed,
+        questInspectDone,
+        questPenModesDone,
+        questCraftDone,
+        quest3RewardClaimed,
+        questWildNatureDone,
+        questWildRoadDone,
+        questWildTownDone,
+        questWildRewardClaimed,
+        questContinentDone,
+        questTableDone,
+        questEmpireRewardClaimed,
+        lastQuestStage,
+      },
+      roads: Array.from(roads.values()).map((r) => ({
+        ...r,
+        points: r.points.map((p) => ({ ...p })),
+        cost: { ...r.cost },
+      })),
+      items: serializedItems,
+    };
+  };
+
+  flushSaveStateRef = (): void => {
+    if (!onSaveStateChange) {
+      return;
+    }
+    try {
+      onSaveStateChange(exportSaveSnapshot());
+    } catch {
+      // ignore save errors
+    }
+  };
+
+  const restoreFromSave = (saved: GameModeSaveSnapshot): void => {
+    progression.resources = { ...saved.progression.resources };
+    progression.renown = saved.progression.renown;
+    progression.unlockedScales = [...saved.progression.unlockedScales];
+    progression.stepsCompleted = saved.progression.stepsCompleted ?? 0;
+    progression.sandboxMode = isSandboxModeStart ? true : Boolean(saved.progression.sandboxMode);
+
+    realmState = JSON.parse(JSON.stringify(saved.realmState)) as RealmProgressionState;
+    activeScale = saved.activeScale;
+    activeTool = saved.activeTool;
+    activePenMode = saved.activePenMode;
+    nextIdCounter = Math.max(1, Math.round(saved.nextIdCounter));
+    nextOrderCounter = Math.max(1, Math.round(saved.nextOrderCounter));
+    nextRoadIdCounter = Math.max(1, Math.round(saved.nextRoadIdCounter));
+
+    const q = saved.quests;
+    displayedQuestChapter = isSandboxModeStart ? "hidden" : q.displayedQuestChapter;
+    pendingQuestChapter = null;
+    questPanDone = isSandboxModeStart ? true : Boolean(q.questPanDone);
+    questPanRewardClaimed = isSandboxModeStart ? true : Boolean(q.questPanRewardClaimed);
+    questZoomDone = isSandboxModeStart ? true : Boolean(q.questZoomDone);
+    questZoomRewardClaimed = isSandboxModeStart ? true : Boolean(q.questZoomRewardClaimed);
+    questCastleRewardClaimed = isSandboxModeStart ? true : Boolean(q.questCastleRewardClaimed);
+    questTownNameDone = isSandboxModeStart ? true : Boolean(q.questTownNameDone);
+    questTownNameRewardClaimed = isSandboxModeStart ? true : Boolean(q.questTownNameRewardClaimed);
+    quest2RewardClaimed = isSandboxModeStart ? true : Boolean(q.quest2RewardClaimed);
+    questInspectDone = isSandboxModeStart ? true : Boolean(q.questInspectDone);
+    questPenModesDone = isSandboxModeStart ? true : Boolean(q.questPenModesDone);
+    questCraftDone = isSandboxModeStart ? true : Boolean(q.questCraftDone);
+    quest3RewardClaimed = isSandboxModeStart ? true : Boolean(q.quest3RewardClaimed);
+    questWildNatureDone = isSandboxModeStart ? true : Boolean(q.questWildNatureDone);
+    questWildRoadDone = isSandboxModeStart ? true : Boolean(q.questWildRoadDone);
+    questWildTownDone = isSandboxModeStart ? true : Boolean(q.questWildTownDone);
+    questWildRewardClaimed = isSandboxModeStart ? true : Boolean(q.questWildRewardClaimed);
+    questContinentDone = isSandboxModeStart ? true : Boolean(q.questContinentDone);
+    questTableDone = isSandboxModeStart ? true : Boolean(q.questTableDone);
+    questEmpireRewardClaimed = isSandboxModeStart ? true : Boolean(q.questEmpireRewardClaimed);
+    lastQuestStage = isSandboxModeStart ? "founded" : q.lastQuestStage;
+
+    stage.dataset["worldStage"] = realmState.worldStage;
+    stage.dataset["surfaceMode"] = getParchmentSurfaceMode(realmState.worldStage);
+    stage.dataset["worldMaxed"] = isWorldSizeMaxed(realmState.worldStage) ? "true" : "false";
+    stage.dataset["hasContinents"] = realmState.continents.length > 0 ? "true" : "false";
+
+    const nextBound = getWorldStageBoundary(realmState.worldStage);
+    targetBoundary = { ...nextBound };
+    renderedBoundary = { ...nextBound };
+    camera = clampCameraToBoundary(saved.camera, targetBoundary);
+    targetCamera = { ...camera };
+
+    roads.clear();
+    for (const savedRoad of saved.roads) {
+      roads.set(savedRoad.id, {
+        ...savedRoad,
+        points: savedRoad.points.map((p) => ({ ...p })),
+        cost: { ...savedRoad.cost },
+      });
+    }
+    renderRoadsLayer();
+    renderTownsLayer();
+    renderContinentsLayer();
+
+    // Restore non-NPCs first so NPCs resolve landmarks and road paths immediately.
+    const sortedSaved = [...saved.items].sort((a, b) => {
+      const rankA = a.role === "npc" ? 1 : 0;
+      const rankB = b.role === "npc" ? 1 : 0;
+      return rankA - rankB || a.order - b.order;
+    });
+
+    let hasPlayingNpc = false;
+    for (const entry of sortedSaved) {
+      let sanitized: SanitizedSvg;
+      try {
+        sanitized = prepareSvgForParchment(entry.rawSvg, {
+          monochromeInk: entry.monochromeInk,
+          silhouetteCutout: entry.role !== "map",
+        });
+      } catch {
+        continue;
+      }
+
+      const element = document.createElement("div");
+      element.className = "parchment-item";
+      element.dataset["itemId"] = entry.id;
+      element.dataset["role"] = entry.role;
+      element.setAttribute("role", "button");
+
+      const img = document.createElement("img");
+      img.className = "parchment-item-img";
+      img.src = sanitized.dataUrl;
+      img.alt = entry.label;
+      img.draggable = false;
+      element.appendChild(img);
+
+      const npcRuntime =
+        entry.loop !== undefined
+          ? createNpcRuntime(
+              JSON.parse(JSON.stringify(entry.loop)) as CompiledNpcLoop,
+              entry.loopInstruction?.trim() || entry.loop.summary,
+              entry.centerX,
+              entry.centerY,
+              getLandmarks(),
+              entry.loopStatus !== "paused",
+              resolveNpcRoadPath,
+            )
+          : undefined;
+      if (npcRuntime && entry.loopStatus === "paused") {
+        npcRuntime.status = "paused";
+      }
+      if (npcRuntime?.status === "playing") {
+        hasPlayingNpc = true;
+      }
+
+      const state: ParchmentItemState = {
+        id: entry.id,
+        subject: entry.subject,
+        label: entry.label,
+        npcRole: entry.npcRole,
+        role: entry.role,
+        scaleLevel: entry.scaleLevel,
+        scaleTier: entry.scaleTier,
+        tier: entry.tier,
+        cacheKey: entry.cacheKey,
+        monochromeInk: entry.monochromeInk,
+        rawSvg: entry.rawSvg,
+        sanitized,
+        centerX: entry.centerX,
+        centerY: entry.centerY,
+        scale: clamp(entry.scale, MIN_SCALE, MAX_SCALE),
+        regionBounds: entry.regionBounds ? { ...entry.regionBounds } : undefined,
+        order: entry.order,
+        cost: { ...entry.cost },
+        housingSlots: entry.housingSlots,
+        housingCost: entry.housingCost,
+        foodUpkeep: entry.foodUpkeep,
+        isHungry: Boolean(entry.isHungry),
+        visitYield: entry.visitYield ? { ...entry.visitYield } : undefined,
+        conversion: entry.conversion
+          ? {
+              input: { ...entry.conversion.input },
+              output: { ...entry.conversion.output },
+              trigger: entry.conversion.trigger,
+              description: entry.conversion.description,
+            }
+          : undefined,
+        workRoles: [...entry.workRoles],
+        supportsRest: entry.supportsRest,
+        sizeCategory: entry.sizeCategory,
+        recommendedScale: entry.recommendedScale,
+        anchors: entry.anchors
+          ? (JSON.parse(JSON.stringify(entry.anchors)) as StructureAnchors)
+          : undefined,
+        isMainBuilding: Boolean(entry.isMainBuilding),
+        isRuler: Boolean(entry.isRuler),
+        creationCategory: entry.creationCategory,
+        drawingPrompt: entry.drawingPrompt,
+        concealsInside: entry.concealsInside,
+        canWork: entry.canWork,
+        grantsWorkYield: entry.grantsWorkYield,
+        insideStructureId: undefined,
+        economySummary: entry.economySummary,
+        regionAreaRatio: entry.regionAreaRatio,
+        busyAction: undefined,
+        npcRuntime,
+        fitResult: undefined,
+        fitKey: "",
+        badgeElement: undefined,
+        statusElement: undefined,
+        element,
+        imgElement: img,
+        rasterUrl: undefined,
+        rasterWidth: 0,
+        rasterHeight: 0,
+        rasterToken: 0,
+        lastBoxW: 0,
+        lastBoxH: 0,
+        lastBadgeText: "",
+        lastBadgeStatus: "",
+        lastBadgeHidden: undefined,
+        lastStatusKey: "",
+        ...(entry.voiceId !== undefined ? { voiceId: entry.voiceId } : {}),
+        ...(entry.voiceName !== undefined ? { voiceName: entry.voiceName } : {}),
+        ...(entry.voiceLines !== undefined
+          ? { voiceLines: { ...entry.voiceLines } }
+          : {}),
+      };
+      element.setAttribute("aria-label", `${roleBadgeText(state)}: ${entry.label}`);
+      items.set(entry.id, state);
+      invalidateLandmarksCache();
+      attachItemPointerHandlers(element, entry.id);
+    }
+
+    syncDomOrder();
+    retargetAllNpcRuntimes();
+    for (const item of items.values()) {
+      if (item.role === "npc") {
+        syncNpcInteriorState(item);
+        evaluateFitForNpc(item);
+        if (!item.voiceLines) {
+          void hydrateNpcVoicePack(item);
+        }
+      }
+    }
+    syncNpcHungerStates();
+    syncToolUi();
+    syncScaleUi();
+    syncFoundingBanner();
+    syncMainCastlePassiveTimer();
+    syncGlobalLoopHud();
+    emitProgressionChange();
+    layout();
+    if (hasPlayingNpc) {
+      ensureAnimationLoopRunning();
+    }
+    showStatusMessage(
+      `Restored saved ${gameMode === "quick-demo" ? "Quick Demo" : gameMode === "sandbox" ? "Sandbox" : "Campaign"} progress.`,
+      "info",
+      3200,
+    );
+  };
+
+  if (initialSave && initialSave.mode === gameMode) {
+    restoreFromSave(initialSave);
+  }
+  isInitializingLayer = false;
+
   const destroy = (): void => {
+    if (saveDebounceTimer !== undefined) {
+      window.clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = undefined;
+    }
     if (animationFrameId !== undefined) {
       window.cancelAnimationFrame(animationFrameId);
       animationFrameId = undefined;
@@ -18371,6 +18853,15 @@ export function createParchmentLayer({
     window.removeEventListener("keydown", onKeyDown);
     delete stage.dataset["panning"];
     delete stage.dataset["draggingRoad"];
+    delete stage.dataset["gameMode"];
+    delete stage.dataset["worldStage"];
+    delete stage.dataset["surfaceMode"];
+    delete stage.dataset["worldMaxed"];
+    delete stage.dataset["hasContinents"];
+    delete stage.dataset["tool"];
+    delete stage.dataset["penMode"];
+    delete stage.dataset["penBusy"];
+    delete stage.dataset["penPhase"];
     artLayer.remove();
     selectionLayer.remove();
     resourceHud.remove();
@@ -18380,6 +18871,7 @@ export function createParchmentLayer({
     castleSheet.remove();
     buildingInspector.remove();
     catalogSheet.remove();
+    cornerActions.remove();
   };
 
   return {
@@ -18426,6 +18918,7 @@ export function createParchmentLayer({
     bringForward,
     sendBackward,
     clear,
+    exportSaveSnapshot,
     layout,
     subscribe,
     destroy,

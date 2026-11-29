@@ -49,6 +49,28 @@ contextBridge.exposeInMainWorld("cartographerWindow", {
   },
 });
 
+contextBridge.exposeInMainWorld("cartographerSave", {
+  saveMode(mode: "campaign" | "sandbox" | "quick-demo", rawJson: string): Promise<boolean> {
+    return ipcRenderer.invoke("save:write-mode", mode, rawJson);
+  },
+
+  loadMode(mode: "campaign" | "sandbox" | "quick-demo"): Promise<string | null> {
+    return ipcRenderer.invoke("save:read-mode", mode);
+  },
+
+  listSavedModes(): Promise<Array<"campaign" | "sandbox" | "quick-demo">> {
+    return ipcRenderer.invoke("save:list-modes");
+  },
+
+  deleteMode(mode: "campaign" | "sandbox" | "quick-demo"): Promise<boolean> {
+    return ipcRenderer.invoke("save:delete-mode", mode);
+  },
+
+  clearAll(): Promise<boolean> {
+    return ipcRenderer.invoke("save:clear-all");
+  },
+});
+
 contextBridge.exposeInMainWorld("cartographerApi", {
   getStatus(): Promise<ApiResult<ApiStatusResult>> {
     return ipcRenderer.invoke("api:status");
