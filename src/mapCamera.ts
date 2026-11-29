@@ -685,11 +685,15 @@ export function renderLevelBoundaryCorners(
   boundary: Readonly<LevelBoundary>,
   stageWidth: number,
   stageHeight: number,
-  options: { zoom?: number; seed?: number } = {},
+  options: { zoom?: number; seed?: number; skipRebuildIfPopulated?: boolean } = {},
 ): void {
+  if (options.skipRebuildIfPopulated && svgEl.childElementCount > 0) {
+    return;
+  }
   const safeW = Math.max(1, Math.round(stageWidth));
   const safeH = Math.max(1, Math.round(stageHeight));
-  const zoomBucket = Math.round((options.zoom ?? 1) * 10);
+  // Coarse zoom bucketing prevents tearing down & rebuilding SVG paths on every wheel step.
+  const zoomBucket = Math.round((options.zoom ?? 1) * 2);
   const seed = options.seed ?? 4099;
   const key = `${boundary.minX.toFixed(3)}:${boundary.maxX.toFixed(3)}:${boundary.minY.toFixed(3)}:${boundary.maxY.toFixed(3)}:${safeW}x${safeH}:z${zoomBucket}:${seed}`;
 

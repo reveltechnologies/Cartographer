@@ -126,7 +126,6 @@ import {
   clampBoxCenterToLevelBoundary,
   clampCameraToBoundary,
   clampPointToLevelBoundary,
-  clampScreenPointToLevelBoundary,
   computeWorldPlaneTransform,
   createInitialCameraState,
   getLevelBoundary,
@@ -134,7 +133,6 @@ import {
   isPointInsideLevelBoundary,
   panCameraByScreenDelta,
   renderLevelBoundaryCorners,
-  screenRectToWorldRect,
   screenToWorldNorm,
   worldNormToScreen,
   worldRectToScreenRect,
@@ -1067,10 +1065,15 @@ export function createParchmentLayer({
   roadsSvgLayer.setAttribute("aria-label", "Drawn medieval roads");
   worldPlane.appendChild(roadsSvgLayer);
 
-  // Normal-blend overlay layer for crisp selection outline, handles, badges, road tracing preview, region marquee, and action menus.
+  // Normal-blend overlay layer: holds screen-space fly tokens & active ink pen,
+  // plus `worldOverlayPlane` which moves & scales 1:1 with the parchment world plane.
   const selectionLayer = document.createElement("div");
   selectionLayer.id = "parchment-selection-layer";
   selectionLayer.className = "parchment-selection-layer";
+
+  const worldOverlayPlane = document.createElement("div");
+  worldOverlayPlane.id = "parchment-world-overlay";
+  worldOverlayPlane.className = "parchment-world-plane parchment-world-overlay";
 
   // Live traced road preview SVG (only visible while tracing/confirming a Road path — zero tactical NPC trails).
   const roadPreviewSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -2017,13 +2020,14 @@ export function createParchmentLayer({
   locateBeaconTag.className = "parchment-locate-tag";
   locateBeacon.append(locateRingOuter, locateRingInner, locateBeaconTag);
 
-  selectionLayer.append(
+  // All map-bound overlays live inside `worldOverlayPlane` so they stay anchored to parchment coordinates
+  // and pan/scale naturally with the map; only flying ledger tokens & the active ink pen stay in screen space.
+  worldOverlayPlane.append(
     roadPreviewSvg,
     npcBadgesLayer,
     npcStatusLayer,
     locateBeacon,
     rewardPopupsLayer,
-    resourceFlyLayer,
     regionMarquee,
     activeGenFrame,
     regionWarning,
@@ -2033,6 +2037,7 @@ export function createParchmentLayer({
     previewConfirmCard,
     selectionBox,
   );
+  selectionLayer.append(worldOverlayPlane, resourceFlyLayer);
 
   // --- Stationary Compact Settlement Folk Roster Sheet (opened via Main Castle's circular Folk button) ---
   const castleSheet = document.createElement("aside");
@@ -2436,7 +2441,11 @@ export function createParchmentLayer({
   let invalidMarqueeTimer: number | undefined;
   let locateResetTimer: number | undefined;
   let questDismissTimer: number | undefined;
+  let questFadeSwapTimer: number | undefined;
   let castlePassiveTimerId: number | undefined;
+  type QuestChapterId = "camera" | "founding" | "mastery" | "hidden";
+  let displayedQuestChapter: QuestChapterId = "camera";
+  let pendingQuestChapter: QuestChapterId | null = null;
   let questPanDone = false;
   let questZoomDone = false;
   let quest2RewardClaimed = false;
@@ -2459,8 +2468,13 @@ export function createParchmentLayer({
   let lastFrameTimestamp: number | undefined;
   const RUNGS_PER_PAGE = 4;
   const svgRasterCache = createSvgRasterCache();
+  let cachedStageLeft = 0;
+  let cachedStageTop = 0;
   let cachedStageWidth = 0;
   let cachedStageHeight = 0;
+  let lastSelectionBoxW = -1;
+  let lastSelectionBoxH = -1;
+  let panSyncRafId: number | undefined;
   let landmarksCache: ParchmentLandmark[] = [];
   let landmarksDirty = true;
   let lastNpcPlayGlyph: "play" | "pause" | undefined;
@@ -2597,15 +2611,10 @@ export function createParchmentLayer({
       width: Math.max(24, activeGeneration.normRect.widthRatio * safeW),
       height: Math.max(24, activeGeneration.normRect.heightRatio * safeH),
     };
-    const screenRect = worldRectToScreenRect(worldRect, camera, safeW, safeH);
-    activeGeneration.rect = {
-      left: screenRect.left,
-      top: screenRect.top,
-      width: Math.max(24, screenRect.width),
-      height: Math.max(24, screenRect.height),
-    };
+    activeGeneration.rect = worldRect;
     renderActiveGenerationFrame();
-    activeInkPen.updateTargetRect(activeGeneration.rect);
+    const screenRect = worldRectToScreenRect(worldRect, camera, safeW, safeH);
+    activeInkPen.updateTargetRect(screenRect);
   };
 
   const updateActiveGenerationLabel = (
@@ -2655,6 +2664,8 @@ export function createParchmentLayer({
 
   const refreshStageSize = (): { width: number; height: number } => {
     const rect = stage.getBoundingClientRect();
+    cachedStageLeft = rect.left;
+    cachedStageTop = rect.top;
     cachedStageWidth = rect.width || window.innerWidth;
     cachedStageHeight = rect.height || window.innerHeight;
     return {
@@ -2961,12 +2972,11 @@ export function createParchmentLayer({
       return;
     }
     const { width: stageW, height: stageH } = getStageSize();
-    const screenPt = worldNormToScreen(centerX, centerY, camera, stageW, stageH);
     const el = document.createElement("div");
     el.className = "parchment-reward-popup";
     el.textContent = text;
-    el.style.left = `${screenPt.x}px`;
-    el.style.top = `${Math.max(24, screenPt.y - 28)}px`;
+    el.style.left = `${centerX * stageW}px`;
+    el.style.top = `${centerY * stageH - 28}px`;
     rewardPopupsLayer.appendChild(el);
     window.setTimeout(() => {
       el.remove();
@@ -3493,113 +3503,172 @@ export function createParchmentLayer({
       claimQuest3MasteryReward();
     }
 
-    // Hide all rows first, then display only the active chapter's 2–3 quests cleanly.
-    questPanRow.item.hidden = true;
-    questZoomRow.item.hidden = true;
-    questCastleRow.item.hidden = true;
-    questRulerRow.item.hidden = true;
-    questInspectRow.item.hidden = true;
-    questPenModesRow.item.hidden = true;
-    questCraftRow.item.hidden = true;
+    const QUEST_TRANSITION_DELAY_MS = 1900;
+    const QUEST_FADE_MS = 440;
 
-    window.clearTimeout(questDismissTimer);
+    const renderQuestChapterDom = (chapter: QuestChapterId): void => {
+      questPanRow.item.hidden = true;
+      questZoomRow.item.hidden = true;
+      questCastleRow.item.hidden = true;
+      questRulerRow.item.hidden = true;
+      questInspectRow.item.hidden = true;
+      questPenModesRow.item.hidden = true;
+      questCraftRow.item.hidden = true;
 
+      if (chapter === "hidden") {
+        delete drawToolBtn.dataset["foundingHighlight"];
+        questPanel.hidden = true;
+        return;
+      }
+
+      questPanel.hidden = false;
+
+      if (chapter === "camera") {
+        delete drawToolBtn.dataset["foundingHighlight"];
+        setElementWithInkIcon(questHeader, "badge-star", "Map Controls", 14);
+        questPanRow.item.hidden = false;
+        questPanRow.item.dataset["state"] = questPanDone ? "done" : "active";
+        questPanRow.check.textContent = questPanDone ? "✓" : "1";
+        questPanRow.hintEl.hidden = questPanDone;
+
+        questZoomRow.item.hidden = false;
+        questZoomRow.item.dataset["state"] = questZoomDone ? "done" : "active";
+        questZoomRow.check.textContent = questZoomDone ? "✓" : "2";
+        questZoomRow.hintEl.hidden = questZoomDone;
+        return;
+      }
+
+      if (chapter === "founding") {
+        setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
+        const hasCastle = getMainBuildingItem() !== undefined;
+        const hasRuler = stageState === "founded";
+
+        questCastleRow.item.hidden = false;
+        questCastleRow.item.dataset["state"] = hasCastle ? "done" : "active";
+        questCastleRow.check.textContent = hasCastle ? "✓" : "1";
+        questCastleRow.hintEl.hidden = hasCastle;
+
+        questRulerRow.item.hidden = false;
+        questRulerRow.item.dataset["state"] = hasRuler
+          ? "done"
+          : hasCastle
+            ? "active"
+            : "locked";
+        questRulerRow.check.textContent = hasRuler ? "✓" : "2";
+        questRulerRow.hintEl.hidden = !hasCastle || hasRuler;
+        quest2ActionBtn.hidden = !hasCastle || hasRuler;
+
+        if (!hasCastle) {
+          drawToolBtn.dataset["foundingHighlight"] = "true";
+        } else {
+          delete drawToolBtn.dataset["foundingHighlight"];
+        }
+        return;
+      }
+
+      // chapter === "mastery"
+      delete drawToolBtn.dataset["foundingHighlight"];
+      setElementWithInkIcon(questHeader, "badge-star", "Cartographer Controls", 14);
+
+      questInspectRow.item.hidden = false;
+      questInspectRow.item.dataset["state"] = questInspectDone ? "done" : "active";
+      questInspectRow.check.textContent = questInspectDone ? "✓" : "1";
+      questInspectRow.hintEl.hidden = questInspectDone;
+
+      questPenModesRow.item.hidden = false;
+      questPenModesRow.item.dataset["state"] = questPenModesDone ? "done" : "active";
+      questPenModesRow.check.textContent = questPenModesDone ? "✓" : "2";
+      questPenModesRow.hintEl.hidden = questPenModesDone;
+
+      questCraftRow.item.hidden = false;
+      questCraftRow.item.dataset["state"] = questCraftDone ? "done" : "active";
+      questCraftRow.check.textContent = questCraftDone ? "✓" : "3";
+      questCraftRow.hintEl.hidden = questCraftDone;
+    };
+
+    const desiredChapter: QuestChapterId = progression.sandboxMode
+      ? "hidden"
+      : cameraIntro
+        ? "camera"
+        : stageState !== "founded"
+          ? "founding"
+          : masteryAllDone
+            ? "hidden"
+            : "mastery";
+
+    // Sandbox immediately hides quests without waiting on tutorial timers.
     if (progression.sandboxMode) {
-      delete drawToolBtn.dataset["foundingHighlight"];
-      questPanel.hidden = true;
+      window.clearTimeout(questDismissTimer);
+      window.clearTimeout(questFadeSwapTimer);
+      pendingQuestChapter = null;
+      displayedQuestChapter = "hidden";
+      delete questPanel.dataset["transition"];
+      renderQuestChapterDom("hidden");
       return;
     }
 
-    if (cameraIntro) {
-      delete drawToolBtn.dataset["foundingHighlight"];
-      setElementWithInkIcon(questHeader, "badge-star", "Map Controls", 14);
-      questPanel.hidden = false;
-      delete questPanel.dataset["fading"];
+    // Update the currently displayed chapter live (so checkmarks appear right away on completion!).
+    renderQuestChapterDom(displayedQuestChapter);
 
-      questPanRow.item.hidden = false;
-      questPanRow.item.dataset["state"] = questPanDone ? "done" : "active";
-      questPanRow.check.textContent = questPanDone ? "✓" : "1";
-      questPanRow.hintEl.hidden = questPanDone;
-
-      questZoomRow.item.hidden = false;
-      questZoomRow.item.dataset["state"] = questZoomDone ? "done" : "active";
-      questZoomRow.check.textContent = questZoomDone ? "✓" : "2";
-      questZoomRow.hintEl.hidden = questZoomDone;
+    if (desiredChapter === displayedQuestChapter) {
+      if (pendingQuestChapter !== null) {
+        window.clearTimeout(questDismissTimer);
+        window.clearTimeout(questFadeSwapTimer);
+        pendingQuestChapter = null;
+        delete questPanel.dataset["transition"];
+      }
       return;
     }
 
-    if (stageState === "need_main_building") {
-      setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
-      questPanel.hidden = false;
-      delete questPanel.dataset["fading"];
-
-      questCastleRow.item.hidden = false;
-      questCastleRow.item.dataset["state"] = "active";
-      questCastleRow.check.textContent = "1";
-      questCastleRow.hintEl.hidden = false;
-
-      questRulerRow.item.hidden = false;
-      questRulerRow.item.dataset["state"] = "locked";
-      questRulerRow.check.textContent = "2";
-      questRulerRow.hintEl.hidden = true;
-      quest2ActionBtn.hidden = true;
-      drawToolBtn.dataset["foundingHighlight"] = "true";
+    // If panel was hidden and a chapter becomes active (e.g. after clear() or leaving Sandbox), fade in smoothly.
+    if (displayedQuestChapter === "hidden") {
+      window.clearTimeout(questDismissTimer);
+      window.clearTimeout(questFadeSwapTimer);
+      pendingQuestChapter = null;
+      displayedQuestChapter = desiredChapter;
+      questPanel.dataset["transition"] = "in-prep";
+      renderQuestChapterDom(displayedQuestChapter);
+      window.requestAnimationFrame(() => {
+        if (displayedQuestChapter === desiredChapter) {
+          delete questPanel.dataset["transition"];
+        }
+      });
       return;
     }
 
-    if (stageState === "need_ruler") {
-      delete drawToolBtn.dataset["foundingHighlight"];
-      setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
-      questPanel.hidden = false;
-      delete questPanel.dataset["fading"];
-
-      questCastleRow.item.hidden = false;
-      questCastleRow.item.dataset["state"] = "done";
-      questCastleRow.check.textContent = "✓";
-      questCastleRow.hintEl.hidden = true;
-
-      questRulerRow.item.hidden = false;
-      questRulerRow.item.dataset["state"] = "active";
-      questRulerRow.check.textContent = "2";
-      questRulerRow.hintEl.hidden = false;
-      quest2ActionBtn.hidden = false;
+    // Chapter completed -> hold checkmarks for a 1.9s beat, then smoothly fade out & fade in next chapter!
+    if (pendingQuestChapter === desiredChapter) {
       return;
     }
+    window.clearTimeout(questDismissTimer);
+    window.clearTimeout(questFadeSwapTimer);
+    pendingQuestChapter = desiredChapter;
 
-    // Chapter III: Post-object must-know controls (Inspect, Pen Sub-Modes, Road / Redraw)
-    delete drawToolBtn.dataset["foundingHighlight"];
-    setElementWithInkIcon(questHeader, "badge-star", "Cartographer Controls", 14);
-
-    questInspectRow.item.hidden = false;
-    questInspectRow.item.dataset["state"] = questInspectDone ? "done" : "active";
-    questInspectRow.check.textContent = questInspectDone ? "✓" : "1";
-    questInspectRow.hintEl.hidden = questInspectDone;
-
-    questPenModesRow.item.hidden = false;
-    questPenModesRow.item.dataset["state"] = questPenModesDone ? "done" : "active";
-    questPenModesRow.check.textContent = questPenModesDone ? "✓" : "2";
-    questPenModesRow.hintEl.hidden = questPenModesDone;
-
-    questCraftRow.item.hidden = false;
-    questCraftRow.item.dataset["state"] = questCraftDone ? "done" : "active";
-    questCraftRow.check.textContent = questCraftDone ? "✓" : "3";
-    questCraftRow.hintEl.hidden = questCraftDone;
-
-    if (!masteryAllDone) {
-      questPanel.hidden = false;
-      delete questPanel.dataset["fading"];
-    } else if (!questPanel.hidden) {
-      // Show completed Chapter III checkmarks briefly, then fade away cleanly.
-      questDismissTimer = window.setTimeout(() => {
-        questPanel.dataset["fading"] = "true";
-        questDismissTimer = window.setTimeout(() => {
-          if (questInspectDone && questPenModesDone && questCraftDone) {
-            questPanel.hidden = true;
-            delete questPanel.dataset["fading"];
+    questDismissTimer = window.setTimeout(() => {
+      if (pendingQuestChapter !== desiredChapter) {
+        return;
+      }
+      questPanel.dataset["transition"] = "out";
+      questFadeSwapTimer = window.setTimeout(() => {
+        if (pendingQuestChapter !== desiredChapter) {
+          return;
+        }
+        pendingQuestChapter = null;
+        displayedQuestChapter = desiredChapter;
+        if (desiredChapter === "hidden") {
+          renderQuestChapterDom("hidden");
+          delete questPanel.dataset["transition"];
+          return;
+        }
+        questPanel.dataset["transition"] = "in-prep";
+        renderQuestChapterDom(desiredChapter);
+        window.requestAnimationFrame(() => {
+          if (displayedQuestChapter === desiredChapter) {
+            delete questPanel.dataset["transition"];
           }
-        }, 420);
-      }, 2600);
-    }
+        });
+      }, QUEST_FADE_MS);
+    }, QUEST_TRANSITION_DELAY_MS);
   };
 
   const renderSvgUrlToWhitePng = async (
@@ -3852,6 +3921,7 @@ export function createParchmentLayer({
       // Hand-inked surface details (cobbles, ruts, planks, carpet lattice)
       for (const texD of details.texturePaths) {
         const tex = document.createElementNS(SVG_NS, "path");
+        tex.setAttribute("class", "parchment-road-tex");
         tex.setAttribute("d", texD);
         tex.setAttribute("fill", "none");
         tex.setAttribute("stroke", details.accentStroke);
@@ -3996,7 +4066,7 @@ export function createParchmentLayer({
     let targetX: number;
     let targetY: number;
     if (insideBuilding) {
-      const bWorldBox = computeItemBox(
+      const bBox = computeItemBox(
         {
           role: insideBuilding.role,
           centerX: insideBuilding.centerX,
@@ -4008,7 +4078,6 @@ export function createParchmentLayer({
         stageW,
         stageH,
       );
-      const bBox = worldRectToScreenRect(bWorldBox, camera, stageW, stageH);
       targetX = bBox.left + bBox.width * 0.5;
       targetY = bBox.top + bBox.height * 0.48;
       locateBeacon.dataset["inside"] = "true";
@@ -4027,7 +4096,7 @@ export function createParchmentLayer({
         locatePulseStructureId = insideBuilding.id;
       }
     } else {
-      const nWorldBox = computeItemBox(
+      const nBox = computeItemBox(
         {
           role: npc.role,
           centerX: npc.centerX,
@@ -4039,7 +4108,6 @@ export function createParchmentLayer({
         stageW,
         stageH,
       );
-      const nBox = worldRectToScreenRect(nWorldBox, camera, stageW, stageH);
       targetX = nBox.left + nBox.width * 0.5;
       targetY = nBox.top + nBox.height * 0.5;
       locateBeacon.dataset["inside"] = "false";
@@ -5045,20 +5113,19 @@ export function createParchmentLayer({
     let regionAreaRatio = entry.regionAreaRatio;
 
     if (placementRect) {
-      const worldPlacement = screenRectToWorldRect(placementRect, camera, stageW, stageH);
       const clampedCenter = clampPointToLevelBoundary(
-        (worldPlacement.left + worldPlacement.width * 0.5) / Math.max(stageW, 1),
-        (worldPlacement.top + worldPlacement.height * 0.5) / Math.max(stageH, 1),
+        (placementRect.left + placementRect.width * 0.5) / Math.max(stageW, 1),
+        (placementRect.top + placementRect.height * 0.5) / Math.max(stageH, 1),
         targetBoundary,
       );
       centerX = clampedCenter.x;
       centerY = clampedCenter.y;
       regionBounds = {
-        widthRatio: Math.max(36, worldPlacement.width) / Math.max(stageW, 1),
-        heightRatio: Math.max(36, worldPlacement.height) / Math.max(stageH, 1),
+        widthRatio: Math.max(36, placementRect.width) / Math.max(stageW, 1),
+        heightRatio: Math.max(36, placementRect.height) / Math.max(stageH, 1),
       };
       regionAreaRatio =
-        (worldPlacement.width * worldPlacement.height) /
+        (placementRect.width * placementRect.height) /
         Math.max(1, stageW * stageH);
     } else {
       const center = pickOpenCatalogPreviewCenter(entry.role);
@@ -5937,13 +6004,8 @@ export function createParchmentLayer({
     roadPreviewSvg.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
     roadPreviewSvg.replaceChildren();
 
-    const screenPts = points.map((p) => {
-      const sp = worldNormToScreen(p.x, p.y, camera, safeW, safeH);
-      return { x: sp.x / safeW, y: sp.y / safeH };
-    });
-
     const SVG_NS = "http://www.w3.org/2000/svg";
-    const d = buildSmoothRoadPathD(screenPts, safeW, safeH);
+    const d = buildSmoothRoadPathD(points, safeW, safeH);
     if (!d) {
       return;
     }
@@ -5960,8 +6022,8 @@ export function createParchmentLayer({
     center.setAttribute("fill", "none");
     roadPreviewSvg.appendChild(center);
 
-    const first = screenPts[0]!;
-    const last = screenPts[screenPts.length - 1]!;
+    const first = points[0]!;
+    const last = points[points.length - 1]!;
     for (const pt of [first, last]) {
       const dot = document.createElementNS(SVG_NS, "circle");
       dot.setAttribute("class", "parchment-road-preview-end");
@@ -5992,20 +6054,18 @@ export function createParchmentLayer({
     }
     const { width: stageW, height: stageH } = getStageSize();
     const mid = samplePolylineAtFraction(points, 0.5);
-    const midScreen = worldNormToScreen(mid.x, mid.y, camera, stageW, stageH);
     const controlsW = Math.min(352, stageW - 24);
     const controlsH = pendingRoad?.sketchOpen ? 234 : 138;
-    const left = clamp(
-      midScreen.x - controlsW * 0.5,
-      12,
-      Math.max(12, stageW - controlsW - 12),
-    );
-    const preferredTop = midScreen.y + 22;
-    const bottomLimit = Math.max(12, stageH - controlsH - 78);
+    const minLeft = targetBoundary.minX * stageW + 8;
+    const maxLeft = Math.max(minLeft, targetBoundary.maxX * stageW - controlsW - 8);
+    const left = clamp(mid.x * stageW - controlsW * 0.5, minLeft, maxLeft);
+    const preferredTop = mid.y * stageH + 22;
+    const maxTop = targetBoundary.maxY * stageH - controlsH - 10;
+    const minTop = targetBoundary.minY * stageH + 8;
     const top =
-      preferredTop <= bottomLimit
-        ? preferredTop
-        : Math.max(66, midScreen.y - controlsH - 22);
+      preferredTop <= maxTop
+        ? Math.max(minTop, preferredTop)
+        : Math.max(minTop, mid.y * stageH - controlsH - 22);
     roadControlsBar.style.left = `${Math.round(left)}px`;
     roadControlsBar.style.top = `${Math.round(top)}px`;
   };
@@ -6070,19 +6130,19 @@ export function createParchmentLayer({
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
     for (const p of points) {
-      const sp = worldNormToScreen(p.x, p.y, camera, stageW, stageH);
-      minX = Math.min(minX, sp.x);
-      minY = Math.min(minY, sp.y);
-      maxX = Math.max(maxX, sp.x);
-      maxY = Math.max(maxY, sp.y);
+      minX = Math.min(minX, p.x * stageW);
+      minY = Math.min(minY, p.y * stageH);
+      maxX = Math.max(maxX, p.x * stageW);
+      maxY = Math.max(maxY, p.y * stageH);
     }
     const pad = 16;
-    return {
-      left: clamp(minX - pad, 8, Math.max(8, stageW - 60)),
-      top: clamp(minY - pad, 8, Math.max(8, stageH - 60)),
+    const worldRect: RectBox = {
+      left: minX - pad,
+      top: minY - pad,
       width: Math.max(48, maxX - minX + pad * 2),
       height: Math.max(48, maxY - minY + pad * 2),
     };
+    return worldRectToScreenRect(worldRect, camera, stageW, stageH);
   };
 
   const submitPendingRoad = async (): Promise<void> => {
@@ -6510,22 +6570,21 @@ export function createParchmentLayer({
     estimatedHeight: number,
   ): void => {
     const { width: stageW, height: stageH } = getStageSize();
-    const margin = 12;
+    const minLeft = targetBoundary.minX * stageW + 8;
+    const maxLeft = Math.max(minLeft, targetBoundary.maxX * stageW - estimatedWidth - 8);
     const preferredLeft = rect.left + rect.width * 0.5 - estimatedWidth * 0.5;
-    const clampedLeft = clamp(
-      preferredLeft,
-      margin,
-      Math.max(margin, stageW - estimatedWidth - margin),
-    );
+    const clampedLeft = clamp(preferredLeft, minLeft, maxLeft);
 
-    const spaceBelow = stageH - (rect.top + rect.height);
+    const minTop = targetBoundary.minY * stageH + 8;
+    const maxTop = Math.max(minTop, targetBoundary.maxY * stageH - estimatedHeight - 8);
+    const spaceBelow = targetBoundary.maxY * stageH - (rect.top + rect.height);
     const preferredTop =
-      spaceBelow >= estimatedHeight + margin
+      spaceBelow >= estimatedHeight + 10
         ? rect.top + rect.height + 10
-        : Math.max(margin, rect.top - estimatedHeight - 10);
+        : rect.top - estimatedHeight - 10;
 
     floatingEl.style.left = `${clampedLeft}px`;
-    floatingEl.style.top = `${clamp(preferredTop, margin, Math.max(margin, stageH - estimatedHeight - margin))}px`;
+    floatingEl.style.top = `${clamp(preferredTop, minTop, maxTop)}px`;
   };
 
   const emitChange = (): void => {
@@ -6550,6 +6609,9 @@ export function createParchmentLayer({
     zoomRasterTimer = window.setTimeout(() => {
       const zoomFactor = Math.max(1, camera.zoom);
       for (const item of items.values()) {
+        if (item.element.dataset["culled"] === "true") {
+          continue;
+        }
         if (item.lastBoxW > 0 && item.lastBoxH > 0) {
           scheduleItemRaster(item, item.lastBoxW * zoomFactor, item.lastBoxH * zoomFactor);
         }
@@ -6563,14 +6625,16 @@ export function createParchmentLayer({
           box.height * zoomFactor,
         );
       }
-    }, 140);
+    }, 220);
   };
 
   const syncWorldAndParchmentTransform = (stageW: number, stageH: number): void => {
     const safeW = Math.max(1, stageW);
     const safeH = Math.max(1, stageH);
     const { tx, ty, zoom } = computeWorldPlaneTransform(camera, safeW, safeH);
-    worldPlane.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+    const transformStr = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+    worldPlane.style.transform = transformStr;
+    worldOverlayPlane.style.transform = transformStr;
 
     if (canvas instanceof HTMLCanvasElement) {
       renderParchment(canvas, safeW, safeH, { camera: { tx, ty, zoom } });
@@ -6602,57 +6666,113 @@ export function createParchmentLayer({
     );
   };
 
-  const applyCameraAndOverlays = (stageW: number, stageH: number): void => {
+  const applyCameraAndOverlays = (
+    stageW: number,
+    stageH: number,
+    options: { isInteractiveMotion?: boolean } = {},
+  ): void => {
     const safeW = Math.max(1, stageW);
     const safeH = Math.max(1, stageH);
-    syncWorldAndParchmentTransform(safeW, safeH);
+    const { tx, ty, zoom } = computeWorldPlaneTransform(camera, safeW, safeH);
+    const transformStr = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${zoom.toFixed(4)})`;
+    worldPlane.style.transform = transformStr;
+    worldOverlayPlane.style.transform = transformStr;
 
-    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, safeW, safeH, {
-      zoom: camera.zoom,
-    });
-
-    // Sync screen-space NPC badges & status seals to projected screen positions
-    for (const item of items.values()) {
-      if (item.role !== "npc") continue;
-      const worldBox = computeItemBox(
-        {
-          role: item.role,
-          centerX: item.centerX,
-          centerY: item.centerY,
-          scale: item.scale,
-          aspectRatio: item.sanitized.aspectRatio,
-          regionBounds: item.regionBounds,
-        },
-        safeW,
-        safeH,
-      );
-      const screenBox = worldRectToScreenRect(worldBox, camera, safeW, safeH);
-      updateNpcBadge(item, screenBox);
-      updateNpcStatusIcons(item, screenBox);
+    if (canvas instanceof HTMLCanvasElement) {
+      renderParchment(canvas, safeW, safeH, { camera: { tx, ty, zoom } });
     }
 
-    if (pendingPreview) {
-      layoutPendingPreview();
-    } else if (selectedId) {
-      const selected = items.get(selectedId);
-      if (selected) {
-        syncSelectionPosition(selected, safeW, safeH);
+    // Zoomed-out LOD: hide fine road hatching, tiny NPC badges, and tiny sway animations when viewing a wide overview.
+    const nextLod = zoom < 0.68 ? "far" : "normal";
+    if (stage.dataset["zoomLod"] !== nextLod) {
+      stage.dataset["zoomLod"] = nextLod;
+    }
+
+    renderLevelBoundaryCorners(boundarySvgLayer, renderedBoundary, safeW, safeH, {
+      zoom,
+      skipRebuildIfPopulated: Boolean(options.isInteractiveMotion && !boundaryAnim),
+    });
+
+    // Compute visible world-pixel AABB with generous 180px screen-space margin for zero-pop culling.
+    const invZoom = 1 / Math.max(0.05, zoom);
+    const marginWorld = 180 * invZoom;
+    const visMinX = -tx * invZoom - marginWorld;
+    const visMaxX = (safeW - tx) * invZoom + marginWorld;
+    const visMinY = -ty * invZoom - marginWorld;
+    const visMaxY = (safeH - ty) * invZoom + marginWorld;
+    const hideBadgesAtFarZoom = nextLod === "far";
+
+    for (const item of items.values()) {
+      let w = item.lastBoxW;
+      let h = item.lastBoxH;
+      if (w <= 0 || h <= 0) {
+        const computed = computeItemBox(
+          {
+            role: item.role,
+            centerX: item.centerX,
+            centerY: item.centerY,
+            scale: item.scale,
+            aspectRatio: item.sanitized.aspectRatio,
+            regionBounds: item.regionBounds,
+          },
+          safeW,
+          safeH,
+        );
+        w = computed.width;
+        h = computed.height;
+      }
+      const left = item.centerX * safeW - w * 0.5;
+      const top = item.centerY * safeH - h * 0.5;
+      const right = left + w;
+      const bottom = top + h;
+
+      const isCulled =
+        right < visMinX || left > visMaxX || bottom < visMinY || top > visMaxY;
+      const nextCulled = isCulled ? "true" : "false";
+      if (item.element.dataset["culled"] !== nextCulled) {
+        item.element.dataset["culled"] = nextCulled;
+      }
+
+      if (item.role !== "npc") {
+        continue;
+      }
+
+      if (isCulled || hideBadgesAtFarZoom) {
+        if (item.badgeElement && !item.badgeElement.hidden) {
+          item.badgeElement.hidden = true;
+          item.lastBadgeHidden = true;
+        }
+        if (item.statusElement && !item.statusElement.hidden) {
+          item.statusElement.hidden = true;
+        }
+      } else {
+        // Restore world-anchored badge/status visibility when re-entering view or normal zoom.
+        const worldBox: RectBox = { left, top, width: w, height: h };
+        if (item.badgeElement && item.badgeElement.hidden && !item.insideStructureId) {
+          updateNpcBadge(item, worldBox);
+        }
+        if (item.statusElement && item.statusElement.hidden && !item.insideStructureId) {
+          updateNpcStatusIcons(item, worldBox);
+        }
       }
     }
 
+    // Active ink pen lives in screen space (flies from bottom dock), so project its target rect.
     if (activeGeneration) {
-      syncActiveGenerationLayout(safeW, safeH);
+      const screenRect = worldRectToScreenRect(activeGeneration.rect, camera, safeW, safeH);
+      activeInkPen.updateTargetRect(screenRect);
     }
-    if (pendingRoad) {
-      renderRoadPreviewSvg(pendingRoad.points);
-      positionPendingRoadControls(pendingRoad.points);
+  };
+
+  const scheduleCameraPanApply = (): void => {
+    if (panSyncRafId !== undefined) {
+      return;
     }
-    if (roadTraceState && roadTraceState.points.length >= 2) {
-      renderRoadPreviewSvg(roadTraceState.points);
-    }
-    if (locateTargetNpcId) {
-      syncLocateBeaconPosition();
-    }
+    panSyncRafId = window.requestAnimationFrame(() => {
+      panSyncRafId = undefined;
+      const { width: stageW, height: stageH } = getStageSize();
+      applyCameraAndOverlays(stageW, stageH, { isInteractiveMotion: true });
+    });
   };
 
   const tickCameraFrame = (now: number): void => {
@@ -6662,7 +6782,7 @@ export function createParchmentLayer({
 
     let keepRunning = false;
 
-    // 1) Smoothly animate four-corner `- - -` level boundary expansion on scale upgrades.
+    // 1) Smoothly animate four-sided `- - -` level boundary expansion on scale upgrades.
     if (boundaryAnim) {
       const elapsed = now - boundaryAnim.startTs;
       const t = Math.min(1, Math.max(0, elapsed / boundaryAnim.durationMs));
@@ -6698,7 +6818,7 @@ export function createParchmentLayer({
     }
 
     const { width: stageW, height: stageH } = getStageSize();
-    applyCameraAndOverlays(stageW, stageH);
+    applyCameraAndOverlays(stageW, stageH, { isInteractiveMotion: keepRunning });
 
     if (keepRunning) {
       cameraRafId = window.requestAnimationFrame(tickCameraFrame);
@@ -6785,8 +6905,7 @@ export function createParchmentLayer({
       return;
     }
     const { width: stageW, height: stageH } = getStageSize();
-    const worldBox = getPreviewBox(preview, stageW, stageH);
-    const box = worldRectToScreenRect(worldBox, camera, stageW, stageH);
+    const box = getPreviewBox(preview, stageW, stageH);
 
     if (preview.redrawTargetId) {
       previewTitleEl.textContent = `Redraw · ${preview.label}`;
@@ -6989,7 +7108,6 @@ export function createParchmentLayer({
     }
     const { width: stageW, height: stageH } = getStageSize();
     const worldBox = getPreviewBox(preview, stageW, stageH);
-    const screenBox = worldRectToScreenRect(worldBox, camera, stageW, stageH);
 
     preview.element.style.transform = `translate3d(${worldBox.left.toFixed(1)}px, ${worldBox.top.toFixed(1)}px, 0)`;
     preview.element.style.width = `${worldBox.width}px`;
@@ -6999,14 +7117,16 @@ export function createParchmentLayer({
       schedulePreviewRaster(preview, worldBox.width * z, worldBox.height * z);
     }
 
-    // Use selectionBox (screen-space) for the hand-inked preview frame + placement adjust handles only.
+    // selectionBox lives inside `worldOverlayPlane` (world pixels), so it stays locked to the preview & scales with the map.
     selectionBox.hidden = false;
-    selectionBox.style.transform = `translate3d(${screenBox.left.toFixed(1)}px, ${screenBox.top.toFixed(1)}px, 0)`;
-    selectionBox.style.width = `${screenBox.width}px`;
-    selectionBox.style.height = `${screenBox.height}px`;
+    selectionBox.style.transform = `translate3d(${worldBox.left.toFixed(1)}px, ${worldBox.top.toFixed(1)}px, 0)`;
+    selectionBox.style.width = `${worldBox.width}px`;
+    selectionBox.style.height = `${worldBox.height}px`;
+    lastSelectionBoxW = worldBox.width;
+    lastSelectionBoxH = worldBox.height;
     selectionBox.dataset["role"] = preview.role;
     selectionBox.dataset["mode"] = "preview";
-    renderHandInkedFrame(selectionFrameSvg, screenBox.width, screenBox.height, {
+    renderHandInkedFrame(selectionFrameSvg, worldBox.width, worldBox.height, {
       variant: "marquee",
       seed: 47,
     });
@@ -7590,11 +7710,17 @@ export function createParchmentLayer({
     }
 
     const { width: stageW, height: stageH } = getStageSize();
-    const clampedW = Math.min(draft.rect.width, Math.max(36, stageW - 16));
-    const clampedH = Math.min(draft.rect.height, Math.max(36, stageH - 16));
+    const maxW = Math.max(36, targetBoundary.width * stageW - 16);
+    const maxH = Math.max(36, targetBoundary.height * stageH - 16);
+    const clampedW = Math.min(draft.rect.width, maxW);
+    const clampedH = Math.min(draft.rect.height, maxH);
+    const minLeft = targetBoundary.minX * stageW + 8;
+    const maxLeft = Math.max(minLeft, targetBoundary.maxX * stageW - clampedW - 8);
+    const minTop = targetBoundary.minY * stageH + 8;
+    const maxTop = Math.max(minTop, targetBoundary.maxY * stageH - clampedH - 8);
     const rect: RectBox = {
-      left: clamp(draft.rect.left, 8, Math.max(8, stageW - clampedW - 8)),
-      top: clamp(draft.rect.top, 8, Math.max(8, stageH - clampedH - 8)),
+      left: clamp(draft.rect.left, minLeft, maxLeft),
+      top: clamp(draft.rect.top, minTop, maxTop),
       width: clampedW,
       height: clampedH,
     };
@@ -8389,7 +8515,7 @@ export function createParchmentLayer({
     if (pendingPreview || selectionBox.hidden) {
       return;
     }
-    const worldBox = computeItemBox(
+    const box = computeItemBox(
       {
         role: selected.role,
         centerX: selected.centerX,
@@ -8401,16 +8527,23 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
-    const box = worldRectToScreenRect(worldBox, camera, stageW, stageH);
     selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
-    selectionBox.style.width = `${box.width}px`;
-    selectionBox.style.height = `${box.height}px`;
-    renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
-      variant: "selection",
-      seed: hashSeedFromId(selected.id),
-    });
+    if (
+      Math.abs(box.width - lastSelectionBoxW) >= 0.5 ||
+      Math.abs(box.height - lastSelectionBoxH) >= 0.5
+    ) {
+      selectionBox.style.width = `${box.width}px`;
+      selectionBox.style.height = `${box.height}px`;
+      lastSelectionBoxW = box.width;
+      lastSelectionBoxH = box.height;
+      renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
+        variant: "selection",
+        seed: hashSeedFromId(selected.id),
+      });
+    }
     const dockClearance = !occupantsRow.hidden ? 156 : 96;
-    const nextToolbarPos = box.top < dockClearance ? "bottom" : "top";
+    const minWorldTop = targetBoundary.minY * stageH + dockClearance;
+    const nextToolbarPos = box.top < minWorldTop ? "bottom" : "top";
     if (selectionBox.dataset["toolbarPosition"] !== nextToolbarPos) {
       selectionBox.dataset["toolbarPosition"] = nextToolbarPos;
     }
@@ -8438,7 +8571,7 @@ export function createParchmentLayer({
     }
 
     const { width: stageW, height: stageH } = getStageSize();
-    const worldBox = computeItemBox(
+    const box = computeItemBox(
       {
         role: selected.role,
         centerX: selected.centerX,
@@ -8450,7 +8583,6 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
-    const box = worldRectToScreenRect(worldBox, camera, stageW, stageH);
 
     const isNpc = selected.role === "npc";
     const occupantCount = !isNpc ? renderBuildingOccupants(selected) : 0;
@@ -8464,11 +8596,13 @@ export function createParchmentLayer({
     selectionBox.style.transform = `translate3d(${box.left.toFixed(1)}px, ${box.top.toFixed(1)}px, 0)`;
     selectionBox.style.width = `${box.width}px`;
     selectionBox.style.height = `${box.height}px`;
+    lastSelectionBoxW = box.width;
+    lastSelectionBoxH = box.height;
     selectionBox.dataset["role"] = selected.role;
     selectionBox.dataset["mode"] =
       adjustingItemId === selected.id ? "adjust" : "select";
     selectionBox.dataset["toolbarPosition"] =
-      box.top < dockClearance ? "bottom" : "top";
+      box.top < targetBoundary.minY * stageH + dockClearance ? "bottom" : "top";
     renderHandInkedFrame(selectionFrameSvg, box.width, box.height, {
       variant: "selection",
       seed: hashSeedFromId(selected.id),
@@ -8765,9 +8899,8 @@ export function createParchmentLayer({
     if (item.element.dataset["moving"] !== nextMoving) {
       item.element.dataset["moving"] = nextMoving;
     }
-    const screenBox = worldRectToScreenRect(box, camera, stageW, stageH);
-    updateNpcBadge(item, screenBox);
-    updateNpcStatusIcons(item, screenBox);
+    updateNpcBadge(item, box);
+    updateNpcStatusIcons(item, box);
   };
 
   const layout = (): void => {
@@ -8787,16 +8920,12 @@ export function createParchmentLayer({
       positionPendingRoadControls(pendingRoad.points);
     }
     if (pendingRegion && !pendingRegion.generating) {
-      const clampedLeft = clamp(
-        pendingRegion.rect.left,
-        8,
-        Math.max(8, stageW - pendingRegion.rect.width - 8),
-      );
-      const clampedTop = clamp(
-        pendingRegion.rect.top,
-        8,
-        Math.max(8, stageH - pendingRegion.rect.height - 8),
-      );
+      const boundMinX = targetBoundary.minX * stageW + 6;
+      const boundMaxX = Math.max(boundMinX, targetBoundary.maxX * stageW - pendingRegion.rect.width - 6);
+      const boundMinY = targetBoundary.minY * stageH + 6;
+      const boundMaxY = Math.max(boundMinY, targetBoundary.maxY * stageH - pendingRegion.rect.height - 6);
+      const clampedLeft = clamp(pendingRegion.rect.left, boundMinX, boundMaxX);
+      const clampedTop = clamp(pendingRegion.rect.top, boundMinY, boundMaxY);
       if (
         clampedLeft !== pendingRegion.rect.left ||
         clampedTop !== pendingRegion.rect.top
@@ -8992,11 +9121,15 @@ export function createParchmentLayer({
     questCraftDone = false;
     quest3RewardClaimed = false;
     lastQuestStage = "need_main_building";
+    displayedQuestChapter = "camera";
+    pendingQuestChapter = null;
     if (castlePassiveTimerId !== undefined) {
       window.clearInterval(castlePassiveTimerId);
       castlePassiveTimerId = undefined;
     }
     window.clearTimeout(questDismissTimer);
+    window.clearTimeout(questFadeSwapTimer);
+    delete questPanel.dataset["transition"];
     dismissPendingRoad();
     renderRoadsLayer();
     invalidateLandmarksCache();
@@ -9376,7 +9509,7 @@ export function createParchmentLayer({
     setCatalogOpen(false);
 
     const { width: stageW, height: stageH } = getStageSize();
-    const rawWorldBox = computeItemBox(
+    const rawBox = computeItemBox(
       {
         role: item.role,
         centerX: item.centerX,
@@ -9388,12 +9521,17 @@ export function createParchmentLayer({
       stageW,
       stageH,
     );
-    const rawBox = worldRectToScreenRect(rawWorldBox, camera, stageW, stageH);
-    const clampedW = clamp(Math.round(rawBox.width), 96, Math.max(96, stageW - 24));
-    const clampedH = clamp(Math.round(rawBox.height), 96, Math.max(96, stageH - 160));
+    const maxW = Math.max(96, Math.round(targetBoundary.width * stageW - 16));
+    const maxH = Math.max(96, Math.round(targetBoundary.height * stageH - 16));
+    const clampedW = clamp(Math.round(rawBox.width), 96, maxW);
+    const clampedH = clamp(Math.round(rawBox.height), 96, maxH);
+    const boundMinX = Math.round(targetBoundary.minX * stageW + 8);
+    const boundMaxX = Math.max(boundMinX, Math.round(targetBoundary.maxX * stageW - clampedW - 8));
+    const boundMinY = Math.round(targetBoundary.minY * stageH + 8);
+    const boundMaxY = Math.max(boundMinY, Math.round(targetBoundary.maxY * stageH - clampedH - 8));
     const rect: RectBox = {
-      left: Math.round(clamp(rawBox.left, 12, Math.max(12, stageW - clampedW - 12))),
-      top: Math.round(clamp(rawBox.top, 74, Math.max(74, stageH - clampedH - 140))),
+      left: Math.round(clamp(rawBox.left, boundMinX, boundMaxX)),
+      top: Math.round(clamp(rawBox.top, boundMinY, boundMaxY)),
       width: clampedW,
       height: clampedH,
     };
@@ -9647,35 +9785,41 @@ export function createParchmentLayer({
   const positionRegionControls = (rect: RectBox): void => {
     const { width: stageW, height: stageH } = getStageSize();
     const centerX = rect.left + rect.width * 0.5;
-    const margin = 14;
+    const minWorldX = targetBoundary.minX * stageW + 8;
+    const maxWorldX = targetBoundary.maxX * stageW - 8;
+    const minWorldY = targetBoundary.minY * stageH + 8;
+    const maxWorldY = targetBoundary.maxY * stageH - 8;
 
-    // Position the two circular mode buttons (Ink Pen / Text) centered just above the region.
+    // Position the two circular mode buttons (Ink Pen / Text) centered just above the world region.
     const modeRingW = 92;
     const modeRingH = 40;
-    const modeLeft = clamp(centerX - modeRingW * 0.5, margin, Math.max(margin, stageW - modeRingW - margin));
+    const modeLeft = clamp(
+      centerX - modeRingW * 0.5,
+      minWorldX,
+      Math.max(minWorldX, maxWorldX - modeRingW),
+    );
     const modeTop =
-      rect.top >= modeRingH + 22
+      rect.top - modeRingH - 12 >= minWorldY
         ? rect.top - modeRingH - 12
-        : Math.min(stageH - modeRingH - 124, rect.top + 8);
+        : rect.top + 8;
     regionModeRing.style.left = `${Math.round(modeLeft)}px`;
-    regionModeRing.style.top = `${Math.round(Math.max(margin, modeTop))}px`;
+    regionModeRing.style.top = `${Math.round(modeTop)}px`;
 
-    // Position circular sketch tools / minimal text line centered just below the region.
+    // Position circular sketch tools / minimal text line centered just below the world region.
     const controlsW = regionMode === "text" ? Math.min(340, stageW - 28) : 196;
     const hasTextChips =
       pendingRegion?.kind === "npc" || activeScale === "town";
     const controlsH = regionMode === "text" ? (hasTextChips ? 96 : 64) : 56;
     const controlsLeft = clamp(
       centerX - controlsW * 0.5,
-      margin,
-      Math.max(margin, stageW - controlsW - margin),
+      minWorldX,
+      Math.max(minWorldX, maxWorldX - controlsW),
     );
     const belowTop = rect.top + rect.height + 12;
-    const bottomLimit = Math.max(margin, stageH - controlsH - 76);
     const controlsTop =
-      belowTop <= bottomLimit
+      belowTop + controlsH <= maxWorldY
         ? belowTop
-        : Math.max(margin, rect.top - controlsH - 60);
+        : Math.max(minWorldY, rect.top - controlsH - 56);
     regionControlsBar.style.left = `${Math.round(controlsLeft)}px`;
     regionControlsBar.style.top = `${Math.round(controlsTop)}px`;
   };
@@ -9683,62 +9827,42 @@ export function createParchmentLayer({
   const pickInitialNpcCreationRect = (catalogWillOpen: boolean): RectBox => {
     const { width: stageW, height: stageH } = getStageSize();
     const minDim = Math.min(stageW, stageH);
-    const rectW = Math.round(clamp(minDim * 0.23, 148, 196));
-    const rectH = Math.round(clamp(minDim * 0.27, 168, 224));
+    const rectW = Math.round(clamp(minDim * 0.21, 138, 184));
+    const rectH = Math.round(clamp(minDim * 0.25, 158, 210));
 
-    const boundaryTopLeft = worldNormToScreen(
-      targetBoundary.minX,
-      targetBoundary.minY,
-      camera,
-      stageW,
-      stageH,
-    );
-    const boundaryBotRight = worldNormToScreen(
-      targetBoundary.maxX,
-      targetBoundary.maxY,
-      camera,
-      stageW,
-      stageH,
-    );
-
-    const pad = 10;
-    const leftMin = Math.max(18, Math.round(boundaryTopLeft.x + pad));
-    const rightCap = catalogWillOpen ? stageW - 356 : stageW - 18;
+    const pad = 16;
+    const leftMin = Math.round(targetBoundary.minX * stageW + pad);
     const rightLimit = Math.max(
       leftMin + rectW,
-      Math.min(rightCap, Math.round(boundaryBotRight.x - pad)),
+      Math.round(targetBoundary.maxX * stageW - pad - (catalogWillOpen ? 48 : 0)),
     );
-    const topMin = Math.max(84, Math.round(boundaryTopLeft.y + pad));
+    const topMin = Math.round(targetBoundary.minY * stageH + pad);
     const bottomLimit = Math.max(
       topMin + rectH,
-      Math.min(stageH - 156, Math.round(boundaryBotRight.y - pad)),
+      Math.round(targetBoundary.maxY * stageH - pad),
     );
-    const bandW = Math.max(rectW, rightLimit - leftMin);
-    const bandH = Math.max(rectH, bottomLimit - topMin);
 
-    const existingBoxes = getExistingBoxes()
-      .filter((b) => b.role !== "map")
-      .map((b) => ({
-        ...b,
-        rect: worldRectToScreenRect(b.rect, camera, stageW, stageH),
-      }));
-    const candidateFractions: ReadonlyArray<{ fx: number; fy: number }> = [
-      { fx: 0.5, fy: 0.48 },
-      { fx: 0.32, fy: 0.48 },
-      { fx: 0.68, fy: 0.48 },
-      { fx: 0.5, fy: 0.3 },
-      { fx: 0.5, fy: 0.68 },
-      { fx: 0.28, fy: 0.3 },
-      { fx: 0.72, fy: 0.68 },
+    const existingBoxes = getExistingBoxes().filter((b) => b.role !== "map");
+    // Try centering near the current camera focus first so the NPC frame opens right in front of the player.
+    const camCenterX = camera.centerX * stageW;
+    const camCenterY = camera.centerY * stageH;
+    const offsets: ReadonlyArray<{ ox: number; oy: number }> = [
+      { ox: 0, oy: 0 },
+      { ox: -rectW * 1.15, oy: 0 },
+      { ox: rectW * 1.15, oy: 0 },
+      { ox: 0, oy: -rectH * 0.9 },
+      { ox: 0, oy: rectH * 0.9 },
+      { ox: -rectW * 1.1, oy: -rectH * 0.85 },
+      { ox: rectW * 1.1, oy: rectH * 0.85 },
     ];
 
-    for (const c of candidateFractions) {
+    for (const off of offsets) {
       const candidate: RectBox = {
         left: Math.round(
-          clamp(leftMin + bandW * c.fx - rectW * 0.5, leftMin, rightLimit - rectW),
+          clamp(camCenterX + off.ox - rectW * 0.5, leftMin, rightLimit - rectW),
         ),
         top: Math.round(
-          clamp(topMin + bandH * c.fy - rectH * 0.5, topMin, bottomLimit - rectH),
+          clamp(camCenterY + off.oy - rectH * 0.5, topMin, bottomLimit - rectH),
         ),
         width: rectW,
         height: rectH,
@@ -9752,12 +9876,8 @@ export function createParchmentLayer({
     }
 
     return {
-      left: Math.round(
-        clamp(leftMin + (bandW - rectW) * 0.5, leftMin, rightLimit - rectW),
-      ),
-      top: Math.round(
-        clamp(topMin + (bandH - rectH) * 0.5, topMin, bottomLimit - rectH),
-      ),
+      left: Math.round(clamp(camCenterX - rectW * 0.5, leftMin, rightLimit - rectW)),
+      top: Math.round(clamp(camCenterY - rectH * 0.5, topMin, bottomLimit - rectH)),
       width: rectW,
       height: rectH,
     };
@@ -9874,11 +9994,11 @@ export function createParchmentLayer({
     const { width: stageW, height: stageH } = getStageSize();
     const safeW = Math.max(stageW, 1);
     const safeH = Math.max(stageH, 1);
-    const worldRect = screenRectToWorldRect(input.rect, camera, safeW, safeH);
+    const worldRect: RectBox = { ...input.rect };
     const gen: ActiveGenerationState = {
       id: nextGenerationId++,
       kind: input.kind,
-      rect: { ...input.rect },
+      rect: worldRect,
       normRect: {
         leftRatio: worldRect.left / safeW,
         topRatio: worldRect.top / safeH,
@@ -9898,7 +10018,8 @@ export function createParchmentLayer({
     setCatalogOpen(false);
     activeGeneration = gen;
     renderActiveGenerationFrame();
-    activeInkPen.start(gen.rect);
+    const screenTargetRect = worldRectToScreenRect(worldRect, camera, safeW, safeH);
+    activeInkPen.start(screenTargetRect);
     syncPenBusyUi();
     return gen;
   };
@@ -9990,7 +10111,7 @@ export function createParchmentLayer({
         : {}),
     };
     const { width: stageW, height: stageH } = getStageSize();
-    const worldTargetRect = screenRectToWorldRect(targetRect, camera, stageW, stageH);
+    const worldTargetRect = targetRect;
     const regionAreaRatio =
       (worldTargetRect.width * worldTargetRect.height) /
       Math.max(1, stageW * stageH);
@@ -11379,21 +11500,20 @@ export function createParchmentLayer({
       return;
     }
 
-    const clampedStartScreen = clampScreenPointToLevelBoundary(
-      x,
-      y,
-      camera,
-      stageRect.width,
-      stageRect.height,
+    const clampedStartWorld = clampPointToLevelBoundary(
+      startWorld.x,
+      startWorld.y,
       targetBoundary,
       0.006,
     );
+    const startWorldPxX = clampedStartWorld.x * stageRect.width;
+    const startWorldPxY = clampedStartWorld.y * stageRect.height;
     regionDragState = {
       pointerId: event.pointerId,
-      startX: clampedStartScreen.x,
-      startY: clampedStartScreen.y,
-      currentX: clampedStartScreen.x,
-      currentY: clampedStartScreen.y,
+      startX: startWorldPxX,
+      startY: startWorldPxY,
+      currentX: startWorldPxX,
+      currentY: startWorldPxY,
       moved: false,
     };
     artLayer.setPointerCapture(event.pointerId);
@@ -11422,23 +11542,28 @@ export function createParchmentLayer({
     const stageRect = stage.getBoundingClientRect();
     const rawScreenX = clamp(event.clientX - stageRect.left, 0, stageRect.width);
     const rawScreenY = clamp(event.clientY - stageRect.top, 0, stageRect.height);
-    const clampedScreen = clampScreenPointToLevelBoundary(
+    const rawWorld = screenToWorldNorm(
       rawScreenX,
       rawScreenY,
       camera,
       stageRect.width,
       stageRect.height,
+    );
+    const clampedWorld = clampPointToLevelBoundary(
+      rawWorld.x,
+      rawWorld.y,
       targetBoundary,
       0.006,
     );
-    regionDragState.currentX = clampedScreen.x;
-    regionDragState.currentY = clampedScreen.y;
+    regionDragState.currentX = clampedWorld.x * stageRect.width;
+    regionDragState.currentY = clampedWorld.y * stageRect.height;
 
-    const dist = Math.hypot(
-      regionDragState.currentX - regionDragState.startX,
-      regionDragState.currentY - regionDragState.startY,
-    );
-    if (!regionDragState.moved && dist >= DRAG_SELECT_THRESHOLD_PX) {
+    const distScreen =
+      Math.hypot(
+        regionDragState.currentX - regionDragState.startX,
+        regionDragState.currentY - regionDragState.startY,
+      ) * camera.zoom;
+    if (!regionDragState.moved && distScreen >= DRAG_SELECT_THRESHOLD_PX) {
       regionDragState.moved = true;
       selectItem(null);
       dismissPendingRegion();
@@ -11448,12 +11573,11 @@ export function createParchmentLayer({
       return;
     }
 
-    const rect = getDraggedRect(regionDragState);
-    const worldRect = screenRectToWorldRect(rect, camera, stageRect.width, stageRect.height);
+    const worldRect = getDraggedRect(regionDragState);
     const dimLabel = `${Math.round(worldRect.width)}×${Math.round(worldRect.height)}px`;
 
     if (!isRectInsideActiveBoundary(worldRect, stageRect.width, stageRect.height)) {
-      renderMarquee(rect, "invalid", `${dimLabel} · Outside ${SCALE_RULES[activeScale].label}`);
+      renderMarquee(worldRect, "invalid", `${dimLabel} · Outside ${SCALE_RULES[activeScale].label}`);
       return;
     }
 
@@ -11465,7 +11589,7 @@ export function createParchmentLayer({
     });
 
     if (liveFit.valid) {
-      renderMarquee(rect, "valid", dimLabel);
+      renderMarquee(worldRect, "valid", dimLabel);
       regionWarning.hidden = true;
     } else {
       const shortReason =
@@ -11474,7 +11598,7 @@ export function createParchmentLayer({
           : liveFit.code === "bad_aspect_ratio"
             ? "Too squished"
             : "Too small";
-      renderMarquee(rect, "invalid", `${dimLabel} · ${shortReason}`);
+      renderMarquee(worldRect, "invalid", `${dimLabel} · ${shortReason}`);
     }
   };
 
@@ -11531,22 +11655,21 @@ export function createParchmentLayer({
       return;
     }
 
-    const rect = getDraggedRect(finished);
+    const worldRect = getDraggedRect(finished);
     const { width: stageW, height: stageH } = getStageSize();
-    const worldRect = screenRectToWorldRect(rect, camera, stageW, stageH);
 
     if (getActiveFoundingStage() === "need_ruler") {
       showFitWarningAtRegion(
-        rect,
-        "Charter II: Crown your King/Ruler first (click 'Inscribe Ruler' or Folk) so your Main Building begins producing resources.",
+        worldRect,
+        "Charter II: Crown your King/Ruler first (click 'Crown Ruler' or select your Castle) so your Main Building begins producing resources.",
       );
       return;
     }
 
     if (!isRectInsideActiveBoundary(worldRect, stageW, stageH)) {
       showFitWarningAtRegion(
-        rect,
-        `Outside your ${SCALE_RULES[activeScale].label} boundary. Draw within the four-corner ink marks or upgrade scale at your Main Castle.`,
+        worldRect,
+        `Outside your ${SCALE_RULES[activeScale].label} boundary. Draw within the four-sided ink marks or upgrade scale at your Main Castle.`,
       );
       return;
     }
@@ -11559,11 +11682,11 @@ export function createParchmentLayer({
     });
 
     if (!fit.valid) {
-      showFitWarningAtRegion(rect, fit.message);
+      showFitWarningAtRegion(worldRect, fit.message);
       return;
     }
 
-    openRegionPrompt(rect, "structure");
+    openRegionPrompt(worldRect, "structure");
   };
 
   // --- Hold-Right-Click Smooth Camera Panning & Scroll-Wheel Camera Zoom ---
@@ -11625,7 +11748,7 @@ export function createParchmentLayer({
     );
     camera = panned;
     targetCamera = { ...panned };
-    applyCameraAndOverlays(stageW, stageH);
+    scheduleCameraPanApply();
   };
 
   const endCameraPan = (event: PointerEvent): void => {
@@ -11634,6 +11757,8 @@ export function createParchmentLayer({
     }
     cameraPanState = undefined;
     delete stage.dataset["panning"];
+    const { width: stageW, height: stageH } = getStageSize();
+    applyCameraAndOverlays(stageW, stageH, { isInteractiveMotion: false });
   };
 
   const onStageContextMenu = (event: MouseEvent): void => {
@@ -11660,9 +11785,9 @@ export function createParchmentLayer({
       return;
     }
     event.preventDefault();
-    const stageRect = stage.getBoundingClientRect();
-    const cursorX = clamp(event.clientX - stageRect.left, 0, stageRect.width);
-    const cursorY = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const { width: stageW, height: stageH } = getStageSize();
+    const cursorX = clamp(event.clientX - cachedStageLeft, 0, stageW);
+    const cursorY = clamp(event.clientY - cachedStageTop, 0, stageH);
     const clampedDelta = clamp(event.deltaY, -180, 180);
     const zoomFactor = Math.exp(-clampedDelta * 0.0016);
     targetCamera = zoomCameraAtScreenPoint(
@@ -11670,8 +11795,8 @@ export function createParchmentLayer({
       zoomFactor,
       cursorX,
       cursorY,
-      stageRect.width,
-      stageRect.height,
+      stageW,
+      stageH,
       targetBoundary,
     );
     ensureCameraLoopRunning();
@@ -12216,11 +12341,16 @@ export function createParchmentLayer({
       window.cancelAnimationFrame(cameraRafId);
       cameraRafId = undefined;
     }
+    if (panSyncRafId !== undefined) {
+      window.cancelAnimationFrame(panSyncRafId);
+      panSyncRafId = undefined;
+    }
     if (castlePassiveTimerId !== undefined) {
       window.clearInterval(castlePassiveTimerId);
       castlePassiveTimerId = undefined;
     }
     window.clearTimeout(questDismissTimer);
+    window.clearTimeout(questFadeSwapTimer);
     window.clearTimeout(zoomRasterTimer);
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);

@@ -592,6 +592,36 @@ function drawViewportEdgeVignette(
   ctx.fillRect(width - edgeDepth, 0, edgeDepth, height);
 }
 
+interface CachedVignette {
+  width: number;
+  height: number;
+  canvas: HTMLCanvasElement;
+}
+
+let cachedVignette: CachedVignette | undefined;
+
+function getOrCreateViewportVignette(
+  width: number,
+  height: number,
+): HTMLCanvasElement {
+  if (
+    cachedVignette &&
+    cachedVignette.width === width &&
+    cachedVignette.height === height
+  ) {
+    return cachedVignette.canvas;
+  }
+  const off = document.createElement("canvas");
+  off.width = width;
+  off.height = height;
+  const octx = off.getContext("2d");
+  if (octx) {
+    drawViewportEdgeVignette(octx, width, height);
+  }
+  cachedVignette = { width, height, canvas: off };
+  return off;
+}
+
 interface CachedSeamlessTile {
   seed: number;
   tileDpr: number;
@@ -706,7 +736,8 @@ export function renderParchment(
     ctx.fillRect(0, 0, width, height);
   }
 
-  // Subtle viewport edge framing keeps the antique sheet warmth without detaching the world grain.
-  drawViewportEdgeVignette(ctx, width, height);
+  // Blit cached viewport edge vignette (zero per-frame gradient allocations during pan/zoom).
+  const vignette = getOrCreateViewportVignette(width, height);
+  ctx.drawImage(vignette, 0, 0, width, height);
   ctx.restore();
 }

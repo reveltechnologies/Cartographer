@@ -194,12 +194,28 @@ body {
   top: 0;
   mix-blend-mode: normal;
   will-change: transform;
-  contain: layout style;
+  contain: layout style size;
   cursor: grab;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   transition: opacity 110ms ease;
+}
+
+/* Off-screen viewport culling: skip rasterizing & multiply-blending items well outside camera view */
+.parchment-item[data-culled="true"] {
+  visibility: hidden;
+  content-visibility: hidden;
+  pointer-events: none;
+}
+
+/* Far-zoom LOD simplification: simplify fine road hatching and tiny NPC animations at wide overview zoom */
+.stage[data-zoom-lod="far"] .parchment-road-tex {
+  display: none;
+}
+
+.stage[data-zoom-lod="far"] .parchment-item[data-role="npc"][data-moving="true"] .parchment-item-img {
+  animation: none;
 }
 
 /* Keep Draw/Brush mode strictly focused on region selection & placement without grabbing placed items */
@@ -3314,16 +3330,23 @@ body {
   flex-direction: column;
   gap: 7px;
   pointer-events: auto;
-  transition: opacity 380ms ease, transform 380ms ease;
+  transition: opacity 440ms ease, transform 440ms cubic-bezier(0.22, 0.85, 0.35, 1);
 }
 
 .parchment-quest-list[hidden] {
   display: none;
 }
 
-.parchment-quest-list[data-fading="true"] {
+.parchment-quest-list[data-transition="out"] {
   opacity: 0;
-  transform: translateY(-6px);
+  transform: translateY(-7px);
+  pointer-events: none;
+}
+
+.parchment-quest-list[data-transition="in-prep"] {
+  opacity: 0;
+  transform: translateY(9px);
+  transition: none;
   pointer-events: none;
 }
 
