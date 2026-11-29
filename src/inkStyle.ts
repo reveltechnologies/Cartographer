@@ -1,6 +1,6 @@
 import type { DrawingKind, RegionCreationCategory } from "./apiTypes";
 
-export type MapScale = "town" | "district" | "region" | "continent";
+export type MapScale = "town" | "city" | "district" | "region" | "continent";
 
 export const MAP_SCALES: ReadonlyArray<{
   id: MapScale;
@@ -13,6 +13,12 @@ export const MAP_SCALES: ReadonlyArray<{
     label: "Town",
     placeholder: "e.g. tavern, blacksmith, market stall, well, town gate, lane...",
     hint: "Small-town scale: draw buildings, wells, stalls, gates, and lanes",
+  },
+  {
+    id: "city",
+    label: "City",
+    placeholder: "e.g. guildhall, cathedral, grand market, stone walls, university, townhouses...",
+    hint: "Medieval city scale: draw grand guilds, markets, cathedrals, plazas, and civic halls",
   },
   {
     id: "district",
@@ -447,6 +453,13 @@ export function buildInkPrompt(options: BuildInkPromptOptions): {
   const architecturalSubject = cleanSubject
     ? normalizeStructureSubject(subjectWithoutArticle)
     : "architectural building exterior with pitched roof, walls, and doorway";
+
+  if (options.scale === "city") {
+    return {
+      kind: "drawing",
+      prompt: `a ${tierDesc.architecturalDetail} medieval city ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
+    };
+  }
 
   if (options.scale === "district") {
     return {

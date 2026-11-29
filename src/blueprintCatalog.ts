@@ -18,6 +18,17 @@ export const CATALOG_ALL_FILTER = "__all__" as const;
 export const CATALOG_FAVORITES_FILTER = "__favorites__" as const;
 export const DEFAULT_CATALOG_STORAGE_KEY = "cartographer.blueprintCatalog.v1" as const;
 
+/**
+ * Returns true for unique starter entities (the founding Main Castle and the
+ * starting King/Ruler) that must NEVER be remembered in the reusable catalogs.
+ */
+export function isStarterUniqueBlueprint(entry: {
+  isMainBuilding?: boolean;
+  isRuler?: boolean;
+}): boolean {
+  return Boolean(entry.isMainBuilding || entry.isRuler);
+}
+
 const MAX_DEFAULT_ENTRIES = 60;
 
 export interface BlueprintEntry {
@@ -139,7 +150,7 @@ export interface BlueprintCatalogStore {
   getByKind(kind: BlueprintKind): ReadonlyArray<BlueprintEntry>;
   getById(id: string): BlueprintEntry | undefined;
   getDynamicCategories(kind?: BlueprintKind): string[];
-  remember(input: RememberBlueprintInput): BlueprintEntry;
+  remember(input: RememberBlueprintInput): BlueprintEntry | undefined;
   toggleFavorite(id: string): BlueprintEntry | undefined;
   updateCategory(
     id: string,
@@ -498,6 +509,10 @@ function parsePersistedEntry(raw: unknown): BlueprintEntry | undefined {
   if (!id || !rawSvg || !label) {
     return undefined;
   }
+  // Never load or retain unique starter entities (Main Castle / starting King/Ruler) in catalogs.
+  if (raw["isMainBuilding"] === true || raw["isRuler"] === true) {
+    return undefined;
+  }
 
   const kind: BlueprintKind = raw["kind"] === "npc" ? "npc" : "structure";
   const rawRole = raw["role"];
@@ -509,7 +524,10 @@ function parsePersistedEntry(raw: unknown): BlueprintEntry | undefined {
         : "structure";
   const rawScale = raw["scaleLevel"];
   const scaleLevel: MapScale =
-    rawScale === "district" || rawScale === "region" || rawScale === "continent"
+    rawScale === "city" ||
+    rawScale === "district" ||
+    rawScale === "region" ||
+    rawScale === "continent"
       ? rawScale
       : "town";
   const tier =
@@ -804,7 +822,10 @@ export function createBlueprintCatalogStore(
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   };
 
-  const remember = (input: RememberBlueprintInput): BlueprintEntry => {
+  const remember = (input: RememberBlueprintInput): BlueprintEntry | undefined => {
+    if (isStarterUniqueBlueprint(input)) {
+      return undefined;
+    }
     const now = Date.now();
     const signature = computeBlueprintSignature(input);
     const existingIdx = entries.findIndex((e) => e.signature === signature);

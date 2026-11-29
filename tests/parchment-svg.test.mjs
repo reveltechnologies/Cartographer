@@ -15,6 +15,7 @@ import {
   createBlueprintCatalogStore,
   FALLBACK_CATALOG_CATEGORY,
   filterBlueprints,
+  isStarterUniqueBlueprint,
   normalizeCatalogCategory,
   pickExistingIconForCategory,
 } from "../src/blueprintCatalog.ts";
@@ -957,5 +958,126 @@ test("activeInkPen smoothly interpolates travel -> drawing -> returning with zer
   assert.equal(state.x, midX);
   assert.equal(state.y, midY);
 });
+
+test("blueprintCatalog strictly excludes starting Main Castle and starting King/Ruler from remembered catalogs", () => {
+  const backing = new Map();
+  const storage = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => {
+      backing.set(k, v);
+    },
+  };
+
+  assert.equal(isStarterUniqueBlueprint({ isMainBuilding: true }), true);
+  assert.equal(isStarterUniqueBlueprint({ isRuler: true }), true);
+  assert.equal(isStarterUniqueBlueprint({}), false);
+
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="80" height="80" fill="#fff"/></svg>';
+
+  // Pre-seed storage with legacy starter entries + a normal bakery to verify load-time stripping
+  backing.set(
+    "test.starter.exclude",
+    JSON.stringify({
+      v: 1,
+      entries: [
+        {
+          id: "legacy-castle",
+          kind: "structure",
+          role: "structure",
+          label: "Royal Keep",
+          subject: "royal keep",
+          scaleLevel: "town",
+          tier: 1,
+          rawSvg: svg,
+          cost: { ink: 14, coins: 18, supplies: 6 },
+          housingSlots: 3,
+          housingCost: 0,
+          isMainBuilding: true,
+        },
+        {
+          id: "legacy-king",
+          kind: "npc",
+          role: "npc",
+          label: "Aldric",
+          subject: "medieval king",
+          scaleLevel: "town",
+          tier: 1,
+          rawSvg: svg,
+          cost: { ink: 8, coins: 14, supplies: 0 },
+          housingSlots: 0,
+          housingCost: 1,
+          isRuler: true,
+        },
+        {
+          id: "valid-bakery",
+          kind: "structure",
+          role: "structure",
+          label: "City Bakery",
+          subject: "bakery",
+          scaleLevel: "city",
+          tier: 1,
+          rawSvg: svg,
+          cost: { ink: 12, coins: 18, supplies: 4 },
+          housingSlots: 0,
+          housingCost: 0,
+        },
+      ],
+    }),
+  );
+
+  const store = createBlueprintCatalogStore({
+    storageKey: "test.starter.exclude",
+    storage,
+  });
+  assert.equal(store.getAll().length, 1);
+  assert.equal(store.getAll()[0]?.label, "City Bakery");
+  assert.equal(store.getAll()[0]?.scaleLevel, "city");
+
+  // Attempting to remember Main Castle or King/Ruler returns undefined and keeps catalogs clean
+  const skippedCastle = store.remember({
+    kind: "structure",
+    role: "structure",
+    label: "Royal Keep",
+    subject: "royal keep",
+    scaleLevel: "town",
+    tier: 1,
+    rawSvg: svg,
+    aspectRatio: 1,
+    regionAreaRatio: 0.1,
+    cost: { ink: 14, coins: 18, supplies: 6 },
+    housingSlots: 3,
+    housingCost: 0,
+    isMainBuilding: true,
+    concealsInside: true,
+    canWork: true,
+    grantsWorkYield: true,
+  });
+  assert.equal(skippedCastle, undefined);
+
+  const skippedRuler = store.remember({
+    kind: "npc",
+    role: "npc",
+    label: "King Aldric",
+    subject: "medieval king",
+    npcRole: "king",
+    scaleLevel: "town",
+    tier: 1,
+    rawSvg: svg,
+    aspectRatio: 1,
+    regionAreaRatio: 0.03,
+    cost: { ink: 8, coins: 14, supplies: 0 },
+    housingSlots: 0,
+    housingCost: 1,
+    isRuler: true,
+    concealsInside: false,
+    canWork: true,
+    grantsWorkYield: true,
+  });
+  assert.equal(skippedRuler, undefined);
+  assert.equal(store.getByKind("structure").length, 1);
+  assert.equal(store.getByKind("npc").length, 0);
+});
+
 
 

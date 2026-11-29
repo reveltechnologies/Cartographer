@@ -169,7 +169,7 @@ test("rebalanced structures specialize, resting at homes pays 0 work yield, and 
   assert.ok(placeBonus.renown > 0);
 });
 
-test("map-scale expansion unlocks District -> Region -> Continent without structure tier gates", () => {
+test("map-scale expansion unlocks Town -> City -> District -> Region -> Continent without structure tier gates", () => {
   const state = createInitialProgressionState();
   assert.deepEqual(getActiveLimits(state), {
     highestScale: "town",
@@ -188,41 +188,49 @@ test("map-scale expansion unlocks District -> Region -> Continent without struct
     assert.ok(atCap.message.includes("6/6"));
   }
 
-  // Cannot skip directly to Region before unlocking District
-  const skipRegion = evaluateScaleUnlock(state, "region", {
+  // Cannot skip directly to District before unlocking City
+  const skipDistrict = evaluateScaleUnlock(state, "district", {
     structures: 5,
     npcs: 3,
     maps: 0,
   });
-  assert.equal(skipRegion.canUnlockNow, false);
-  assert.ok(skipRegion.missingReason?.includes("District"));
+  assert.equal(skipDistrict.canUnlockNow, false);
+  assert.ok(skipDistrict.missingReason?.includes("City"));
 
-  // Meet District milestones (2 structures, 1 NPC) and unlock
-  const districtCounts = {
+  // Meet City milestones (2 structures, 1 NPC) and upgrade Town -> City
+  const cityCounts = {
     structures: 2,
     npcs: 1,
     maps: 0,
   };
-  const evalDistrict = evaluateScaleUnlock(state, "district", districtCounts);
-  assert.equal(evalDistrict.canUnlockNow, true);
+  const evalCity = evaluateScaleUnlock(state, "city", cityCounts);
+  assert.equal(evalCity.canUnlockNow, true);
 
-  const unlockDistrict = unlockMapScale(state, "district", districtCounts);
-  assert.equal(unlockDistrict.ok, true);
+  const unlockCity = unlockMapScale(state, "city", cityCounts);
+  assert.equal(unlockCity.ok, true);
   assert.deepEqual(getActiveLimits(state), {
-    highestScale: "district",
-    maxStructures: 12,
-    maxNpcs: 8,
+    highestScale: "city",
+    maxStructures: 14,
+    maxNpcs: 10,
   });
 
-  // Unlock Region and Continent sequentially
-  grantResources(state, { ink: 200, coins: 400, supplies: 200 });
+  // Unlock District, Region, and Continent sequentially
+  grantResources(state, { ink: 250, coins: 500, supplies: 250 });
+  const unlockDistrict = unlockMapScale(state, "district", {
+    structures: SCALE_RULES.district.requiredStructures,
+    npcs: SCALE_RULES.district.requiredNpcs,
+    maps: 0,
+  });
+  assert.equal(unlockDistrict.ok, true);
+  assert.equal(getActiveLimits(state).maxStructures, 18);
+
   const unlockRegion = unlockMapScale(state, "region", {
     structures: SCALE_RULES.region.requiredStructures,
     npcs: SCALE_RULES.region.requiredNpcs,
     maps: 0,
   });
   assert.equal(unlockRegion.ok, true);
-  assert.equal(getActiveLimits(state).maxStructures, 20);
+  assert.equal(getActiveLimits(state).maxStructures, 24);
 
   const unlockContinent = unlockMapScale(state, "continent", {
     structures: SCALE_RULES.continent.requiredStructures,
@@ -230,7 +238,7 @@ test("map-scale expansion unlocks District -> Region -> Continent without struct
     maps: 0,
   });
   assert.equal(unlockContinent.ok, true);
-  assert.equal(getActiveLimits(state).maxStructures, 32);
+  assert.equal(getActiveLimits(state).maxStructures, 36);
 });
 
 test("advanceNpcRuntime emits completedStep with matchedLandmarkId when an acting step finishes", () => {

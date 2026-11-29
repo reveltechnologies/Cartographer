@@ -3101,6 +3101,293 @@ body {
   opacity: 0.48;
 }
 
+/* Stationary Main Castle Management Hub (matches NPC inspection folio, zero horizontal scrollbar) */
+.parchment-castle-sheet {
+  max-height: calc(100vh - 148px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.parchment-castle-npc-section {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.parchment-castle-sheet[hidden] {
+  display: none;
+}
+
+.parchment-castle-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(36, 22, 11, 0.24);
+  min-width: 0;
+}
+
+.parchment-castle-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.parchment-castle-section-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #4b3117;
+}
+
+.parchment-castle-scale-pill {
+  padding: 1px 7px;
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  background: rgba(250, 243, 224, 0.85);
+  color: #231409;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.parchment-castle-scale-pill[data-upgraded="true"] {
+  background: rgba(94, 52, 14, 0.14);
+  border-color: rgba(94, 52, 14, 0.65);
+  color: #4b2408;
+}
+
+.parchment-castle-scale-meta {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #3a2410;
+}
+
+.parchment-castle-cost-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.parchment-castle-cost-row[hidden] {
+  display: none;
+}
+
+.parchment-castle-upgrade-btn,
+.parchment-castle-recruit-btn {
+  border: 1.25px solid rgba(36, 22, 11, 0.6);
+  border-radius: 0;
+  background: rgba(36, 22, 11, 0.1);
+  color: #1c1006;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.parchment-castle-recruit-btn {
+  padding: 3px 8px;
+  font-size: 10.5px;
+}
+
+.parchment-castle-upgrade-btn:hover:not(:disabled),
+.parchment-castle-recruit-btn:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.2);
+}
+
+.parchment-castle-upgrade-btn:disabled,
+.parchment-castle-recruit-btn:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.parchment-castle-npc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.parchment-castle-npc-list::-webkit-scrollbar {
+  display: none;
+}
+
+.parchment-castle-empty {
+  padding: 8px 6px;
+  font-size: 11px;
+  font-style: italic;
+  color: #5b3e22;
+  border: 1px dashed rgba(36, 22, 11, 0.3);
+  background: rgba(250, 243, 224, 0.45);
+}
+
+.parchment-castle-npc-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 6px;
+  border: 1px solid rgba(36, 22, 11, 0.3);
+  background: rgba(251, 245, 228, 0.72);
+  min-width: 0;
+}
+
+.parchment-castle-npc-thumb {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  border: 1px solid rgba(36, 22, 11, 0.25);
+  background: rgba(244, 234, 206, 0.65);
+  padding: 2px;
+}
+
+.parchment-castle-npc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.parchment-castle-npc-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1e1208;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parchment-castle-npc-role,
+.parchment-castle-npc-loc {
+  font-size: 10px;
+  color: #4f351b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parchment-castle-npc-loc[data-inside="true"] {
+  color: #5b2d0c;
+  font-weight: 700;
+}
+
+.parchment-castle-npc-warn {
+  font-size: 10px;
+  font-weight: 700;
+  color: #842310;
+}
+
+.parchment-castle-npc-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.parchment-castle-mini-btn {
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  border-radius: 0;
+  background: rgba(250, 243, 224, 0.85);
+  color: #211308;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.parchment-castle-mini-btn:hover {
+  background: rgba(36, 22, 11, 0.16);
+}
+
+/* Hand-Inked Camera Reveal / Locate Compass Beacon */
+.parchment-locate-beacon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 15;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.parchment-locate-beacon[hidden] {
+  display: none;
+}
+
+.parchment-locate-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(92, 42, 12, 0.78);
+  transform: translate(-50%, -50%) scale(0.45);
+  opacity: 0;
+}
+
+.parchment-locate-ring--outer {
+  width: 94px;
+  height: 94px;
+  border-style: dashed;
+}
+
+.parchment-locate-ring--inner {
+  width: 56px;
+  height: 56px;
+}
+
+.parchment-locate-beacon[data-active="true"] .parchment-locate-ring--outer {
+  animation: locateRingPulse 1.15s ease-out infinite;
+}
+
+.parchment-locate-beacon[data-active="true"] .parchment-locate-ring--inner {
+  animation: locateRingPulse 1.15s ease-out 0.25s infinite;
+}
+
+@keyframes locateRingPulse {
+  0% {
+    transform: translate(-50%, -50%) scale(0.45);
+    opacity: 0.92;
+  }
+  70% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.42);
+    opacity: 0;
+  }
+}
+
+.parchment-locate-tag {
+  position: absolute;
+  left: 0;
+  top: -54px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border: 1.2px solid rgba(36, 22, 11, 0.65);
+  background: rgba(247, 238, 212, 0.96);
+  color: #1f1208;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 1.5px 1.5px 0 rgba(36, 22, 11, 0.16);
+}
+
+.parchment-item[data-locate-pulse="true"] {
+  filter: drop-shadow(0 0 8px rgba(124, 52, 14, 0.55));
+}
+
 .dev-output-error {
   padding: 6px 8px;
   border-radius: 0;

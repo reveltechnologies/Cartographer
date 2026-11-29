@@ -293,6 +293,7 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "FOUNDING MAIN BUILDING RULE:",
   "- If 'Founding Main Building: YES' is stated in the prompt, this is the realm's starter Keep/Hall/Stronghold. It MUST have visitYield with AT LEAST +1 Ink, +1 Coins, and +1 Supplies (e.g. ink 2, coins 3, supplies 2), housingSlots >= 2, supportsRest: true, concealsInside: true, workRoles including ['king', 'queen', 'ruler', 'steward', 'lord'], and an affordable starting cost (ink <= 20, coins <= 25, supplies <= 10) so the player can never get stuck without resources!",
   "CHALLENGING & LOGICAL ECONOMY RULES (CRITICAL):",
+  "- Respect Map Scale ('town' = small medieval town, 'city' = thriving medieval city with grander guildhalls, cathedrals, civic markets, and slightly richer output & cost, 'district'/'region'/'continent' = broader scales).",
   "- The 3 resources are Ink (drawing/lore), Coins (trade/treasury), and Supplies (Food & Supplies — used to feed NPCs and supply workshops/taverns). Players start with 50 Ink, 65 Coins, 25 Supplies.",
   "- NO CHEAP DO-EVERYTHING BUILDINGS (except the Founding Main Building)! Ordinary structures MUST specialize in 1 primary purpose (or cost dramatically more if grand and multi-purpose).",
   "- Pure Dwellings / Homes / Cottages / Lodgings: grant housingSlots (1-4 by footprint size) and supportsRest: true, with visitYield STRICTLY { ink: 0, coins: 0, supplies: 0 }, NO conversion, and workRoles: []. Resting or living at home NEVER pays out work yields!",

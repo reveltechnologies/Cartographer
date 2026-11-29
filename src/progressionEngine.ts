@@ -65,6 +65,7 @@ export interface ScaleUnlockEvaluation {
 
 export const MAP_SCALE_ORDER: ReadonlyArray<MapScale> = [
   "town",
+  "city",
   "district",
   "region",
   "continent",
@@ -100,37 +101,48 @@ export const SCALE_RULES: Readonly<Record<MapScale, ScaleRule>> = {
     unlockCost: { ink: 0, coins: 0, supplies: 0 },
     drawCost: { ink: 10, coins: 12, supplies: 0 },
   },
-  district: {
-    id: "district",
-    label: "District",
+  city: {
+    id: "city",
+    label: "City",
     order: 1,
-    maxStructures: 12,
-    maxNpcs: 8,
+    maxStructures: 14,
+    maxNpcs: 10,
     requiredStructures: 2,
     requiredNpcs: 1,
     unlockCost: { ink: 20, coins: 35, supplies: 15 },
-    drawCost: { ink: 15, coins: 22, supplies: 10 },
+    drawCost: { ink: 14, coins: 20, supplies: 8 },
+  },
+  district: {
+    id: "district",
+    label: "District",
+    order: 2,
+    maxStructures: 18,
+    maxNpcs: 12,
+    requiredStructures: 4,
+    requiredNpcs: 2,
+    unlockCost: { ink: 28, coins: 50, supplies: 22 },
+    drawCost: { ink: 16, coins: 24, supplies: 12 },
   },
   region: {
     id: "region",
     label: "Region",
-    order: 2,
-    maxStructures: 20,
-    maxNpcs: 12,
-    requiredStructures: 4,
-    requiredNpcs: 2,
-    unlockCost: { ink: 35, coins: 65, supplies: 30 },
+    order: 3,
+    maxStructures: 24,
+    maxNpcs: 16,
+    requiredStructures: 6,
+    requiredNpcs: 3,
+    unlockCost: { ink: 40, coins: 75, supplies: 32 },
     drawCost: { ink: 22, coins: 32, supplies: 18 },
   },
   continent: {
     id: "continent",
     label: "Continent",
-    order: 3,
-    maxStructures: 32,
-    maxNpcs: 20,
-    requiredStructures: 6,
-    requiredNpcs: 3,
-    unlockCost: { ink: 55, coins: 110, supplies: 50 },
+    order: 4,
+    maxStructures: 36,
+    maxNpcs: 24,
+    requiredStructures: 8,
+    requiredNpcs: 4,
+    unlockCost: { ink: 60, coins: 120, supplies: 52 },
     drawCost: { ink: 35, coins: 50, supplies: 30 },
   },
 };
@@ -617,7 +629,7 @@ export function inferRecommendedScale(
     base = 0.96;
   }
 
-  const scaleAdjust = scale === "district" ? 1.06 : 1.0;
+  const scaleAdjust = scale === "city" ? 1.05 : scale === "district" ? 1.06 : 1.0;
   let result = base * scaleAdjust;
   if (isColossal) result *= 1.65;
   else if (isGiant) result *= 1.48;

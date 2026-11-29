@@ -120,7 +120,10 @@ function registerIpcHandlers(service: CartographerApiService): void {
     const body = isRecord(rawRequest) ? rawRequest : {};
     const rawScale = body["scale"];
     const scale: EvaluateStructureRequest["scale"] =
-      rawScale === "district" || rawScale === "region" || rawScale === "continent"
+      rawScale === "city" ||
+      rawScale === "district" ||
+      rawScale === "region" ||
+      rawScale === "continent"
         ? rawScale
         : "town";
     const request: EvaluateStructureRequest = {
@@ -175,7 +178,10 @@ function registerIpcHandlers(service: CartographerApiService): void {
     };
     const rawScale = body["scale"];
     const scale: EvaluateStructureRedrawRequest["scale"] =
-      rawScale === "district" || rawScale === "region" || rawScale === "continent"
+      rawScale === "city" ||
+      rawScale === "district" ||
+      rawScale === "region" ||
+      rawScale === "continent"
         ? rawScale
         : "town";
     const request: EvaluateStructureRedrawRequest = {
@@ -333,6 +339,7 @@ function registerIpcHandlers(service: CartographerApiService): void {
     const rawScale = body["scale"];
     if (
       rawScale === "town" ||
+      rawScale === "city" ||
       rawScale === "district" ||
       rawScale === "region" ||
       rawScale === "continent"
@@ -391,6 +398,7 @@ function registerIpcHandlers(service: CartographerApiService): void {
     const rawScale = body["scale"];
     if (
       rawScale === "town" ||
+      rawScale === "city" ||
       rawScale === "district" ||
       rawScale === "region" ||
       rawScale === "continent"

@@ -38,6 +38,7 @@ import {
   createBlueprintCatalogStore,
   FALLBACK_CATALOG_CATEGORY,
   filterBlueprints,
+  isStarterUniqueBlueprint,
   type BlueprintEntry,
   type BlueprintKind,
   type RememberBlueprintInput,
@@ -456,6 +457,7 @@ export interface ParchmentLayerController {
   ): Promise<boolean>;
   toggleNpcLoopPlayback(id: string): void;
   stepNpcLoop(id: string): void;
+  locateNpc(id: string): boolean;
   triggerReactionForNpc(id: string, reactionIndex: number): void;
   setAllLoopsPlaying(playing: boolean): void;
   getMapContext(): string | undefined;
@@ -792,6 +794,8 @@ const ACTION_GLYPHS = {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.2 L15.4 7.2 L17.6 9.5 L15.4 11.4 L9.2 11.4 Z"/><path d="M11.6 11.4 L11.4 19.2"/><path d="M4.8 19.2 L19.2 4.8" stroke-width="2.3"/></svg>`,
   statusNoRest:
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 14.8 A6.4 6.4 0 1 1 10.6 6.2 A5.2 5.2 0 0 0 16.2 14.8 Z"/><path d="M4.8 19.2 L19.2 4.8" stroke-width="2.3"/></svg>`,
+  castleHub:
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 18.8 H19.5"/><path d="M6.2 18.8 V8.2 H8.8 V10.5 H10.8 V6.6 H13.2 V10.5 H15.2 V8.2 H17.8 V18.8"/><path d="M10.2 18.8 V14.6 Q12 13 13.8 14.6 V18.8"/></svg>`,
 } as const;
 
 function makeGlyphImg(svgMarkup: string, inkColor = "#1f1208"): HTMLImageElement {
@@ -1066,49 +1070,8 @@ export function createParchmentLayer({
   statusBanner.setAttribute("aria-live", "polite");
   statusBanner.hidden = true;
 
-  // Compact Scale Charter Popover (opens above the bottom dock when Scale icon is clicked).
-  const scalePopover = document.createElement("div");
-  scalePopover.id = "parchment-scale-popover";
-  scalePopover.className = "parchment-scale-popover";
-  scalePopover.hidden = true;
-  scalePopover.setAttribute("role", "dialog");
-  scalePopover.setAttribute("aria-label", "Map scale charter");
-
-  const scalePopoverHead = document.createElement("div");
-  scalePopoverHead.className = "parchment-prompt-header";
-  const scalePopoverTitle = document.createElement("span");
-  scalePopoverTitle.className = "parchment-prompt-title";
-  scalePopoverTitle.textContent = "Map Scale";
-  const scalePopoverCloseBtn = document.createElement("button");
-  scalePopoverCloseBtn.type = "button";
-  scalePopoverCloseBtn.className = "parchment-prompt-cancel";
-  scalePopoverCloseBtn.textContent = "×";
-  scalePopoverCloseBtn.setAttribute("aria-label", "Close scale charter");
-  scalePopoverHead.append(scalePopoverTitle, scalePopoverCloseBtn);
-
-  const scaleGroup = document.createElement("div");
-  scaleGroup.className = "parchment-scale-group";
-  scaleGroup.setAttribute("role", "group");
-  scaleGroup.setAttribute("aria-label", "Cartographer drawing scale");
-
-  const scaleButtons = new Map<MapScale, HTMLButtonElement>();
-  for (const scaleMeta of MAP_SCALES) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "parchment-scale-btn";
-    btn.dataset["scale"] = scaleMeta.id;
-    btn.textContent = scaleMeta.label;
-    btn.title = scaleMeta.hint;
-    scaleButtons.set(scaleMeta.id, btn);
-    scaleGroup.appendChild(btn);
-  }
-
-  const ledgerCapEl = document.createElement("div");
-  ledgerCapEl.className = "parchment-scale-cap";
-
-  scalePopover.append(scalePopoverHead, scaleGroup, ledgerCapEl);
-
-  // --- Bottom Icon Tool Dock Bar ---
+  // --- Bottom Icon Tool Dock Bar (Select / Draw / Erase + optional NPC loop transport) ---
+  // NPC management and Town -> City scale upgrades live inside the Main Castle Hub.
   const toolDock = document.createElement("div");
   toolDock.id = "parchment-tool-dock";
   toolDock.className = "parchment-tool-dock";
@@ -1165,40 +1128,6 @@ export function createParchmentLayer({
 
   toolRadioGroup.append(selectToolBtn, drawToolBtn, eraseToolBtn);
 
-  const dockDivider = document.createElement("span");
-  dockDivider.className = "parchment-dock-divider";
-  dockDivider.setAttribute("aria-hidden", "true");
-
-  const dockActionGroup = document.createElement("div");
-  dockActionGroup.className = "parchment-dock-group";
-
-  const addNpcBtn = document.createElement("button");
-  addNpcBtn.type = "button";
-  addNpcBtn.id = "parchment-add-npc-btn";
-  addNpcBtn.className = "parchment-dock-btn";
-  addNpcBtn.setAttribute("aria-label", "Place Ink NPC (4)");
-  addNpcBtn.setAttribute("aria-expanded", "false");
-  addNpcBtn.setAttribute("aria-controls", "parchment-region-controls");
-  setInkTooltip(addNpcBtn, "Place Ink NPC (4) — sketch or describe villager & Gemini loop", "top");
-  addNpcBtn.appendChild(
-    createInkIconElement("tool-npc", { size: 44, className: "parchment-dock-icon" }),
-  );
-
-  const scaleToggleBtn = document.createElement("button");
-  scaleToggleBtn.type = "button";
-  scaleToggleBtn.id = "parchment-scale-btn";
-  scaleToggleBtn.className = "parchment-dock-btn parchment-dock-scale-btn";
-  scaleToggleBtn.setAttribute("aria-label", "Map scale");
-  scaleToggleBtn.setAttribute("aria-expanded", "false");
-  scaleToggleBtn.setAttribute("aria-controls", "parchment-scale-popover");
-  scaleToggleBtn.appendChild(
-    createInkIconElement("tool-scale", { size: 40, className: "parchment-dock-icon" }),
-  );
-  const scaleBadgeEl = document.createElement("span");
-  scaleBadgeEl.className = "parchment-dock-scale-pip";
-  scaleBadgeEl.textContent = "T";
-  scaleToggleBtn.appendChild(scaleBadgeEl);
-
   const globalLoopGroup = document.createElement("div");
   globalLoopGroup.className = "parchment-dock-group parchment-dock-loop-group";
   globalLoopGroup.hidden = true;
@@ -1223,10 +1152,9 @@ export function createParchmentLayer({
 
   globalLoopGroup.append(loopDivider, globalPlayBtn, globalStepBtn);
 
-  dockActionGroup.append(addNpcBtn, scaleToggleBtn);
-  toolDock.append(toolRadioGroup, dockDivider, dockActionGroup, globalLoopGroup);
+  toolDock.append(toolRadioGroup, globalLoopGroup);
 
-  dockHost.append(statusBanner, scalePopover, toolDock);
+  dockHost.append(statusBanner, toolDock);
 
   // --- Region Selection Marquee, Freehand Ink Sketch Pad & Circular Mode/Tool Controls ---
   const regionMarquee = document.createElement("div");
@@ -1615,6 +1543,15 @@ export function createParchmentLayer({
   );
   npcLoopPopoverBtn.dataset["action"] = "npc-loop";
 
+  const castleHubBtn = createActionCircleButton(
+    ACTION_GLYPHS.castleHub,
+    "Open Main Castle hub",
+    "Main Castle Hub — manage folk, locate NPCs & upgrade Town → City",
+    "primary",
+  );
+  castleHubBtn.dataset["action"] = "castle-hub";
+  castleHubBtn.hidden = true;
+
   const removeBtn = createActionCircleButton(
     ACTION_GLYPHS.erase,
     "Erase object",
@@ -1624,6 +1561,7 @@ export function createParchmentLayer({
   removeBtn.dataset["action"] = "erase";
 
   actionRing.append(
+    castleHubBtn,
     npcPlayPauseBtn,
     npcStepBtn,
     npcLoopPopoverBtn,
@@ -1781,10 +1719,25 @@ export function createParchmentLayer({
     selectionBox.appendChild(handle);
   }
 
+  // --- Hand-Inked Camera Reveal / Locate Spotlight Beacon ---
+  const locateBeacon = document.createElement("div");
+  locateBeacon.id = "parchment-locate-beacon";
+  locateBeacon.className = "parchment-locate-beacon";
+  locateBeacon.setAttribute("aria-hidden", "true");
+  locateBeacon.hidden = true;
+  const locateRingOuter = document.createElement("span");
+  locateRingOuter.className = "parchment-locate-ring parchment-locate-ring--outer";
+  const locateRingInner = document.createElement("span");
+  locateRingInner.className = "parchment-locate-ring parchment-locate-ring--inner";
+  const locateBeaconTag = document.createElement("div");
+  locateBeaconTag.className = "parchment-locate-tag";
+  locateBeacon.append(locateRingOuter, locateRingInner, locateBeaconTag);
+
   selectionLayer.append(
     npcTrailSvg,
     npcBadgesLayer,
     npcStatusLayer,
+    locateBeacon,
     rewardPopupsLayer,
     resourceFlyLayer,
     regionMarquee,
@@ -1795,6 +1748,92 @@ export function createParchmentLayer({
     previewConfirmCard,
     selectionBox,
   );
+
+  // --- Stationary Hand-Inked Main Castle Management Hub (NPC Roster + Locate + Town -> City Upgrade) ---
+  const castleSheet = document.createElement("aside");
+  castleSheet.id = "parchment-castle-sheet";
+  castleSheet.className = "parchment-npc-inspector parchment-npc-sheet parchment-castle-sheet";
+  castleSheet.setAttribute("role", "dialog");
+  castleSheet.setAttribute("aria-label", "Main Castle management hub");
+  castleSheet.hidden = true;
+
+  const castleHead = document.createElement("div");
+  castleHead.className = "parchment-ladder-head";
+  const castleThumb = document.createElement("img");
+  castleThumb.className = "parchment-sheet-portrait";
+  castleThumb.alt = "";
+  castleThumb.draggable = false;
+
+  const castleTitleGroup = document.createElement("div");
+  castleTitleGroup.className = "parchment-ladder-title-group";
+  const castleTitleEl = document.createElement("div");
+  castleTitleEl.className = "parchment-npc-step-text";
+  const castleSubtitleEl = document.createElement("span");
+  castleSubtitleEl.className = "parchment-npc-trait-badge";
+  castleTitleGroup.append(castleTitleEl, castleSubtitleEl);
+
+  const castleCloseBtn = document.createElement("button");
+  castleCloseBtn.type = "button";
+  castleCloseBtn.className = "parchment-prompt-cancel";
+  castleCloseBtn.textContent = "×";
+  castleCloseBtn.setAttribute("aria-label", "Close Main Castle hub");
+  castleHead.append(castleThumb, castleTitleGroup, castleCloseBtn);
+
+  // Scale Upgrade Card (Town -> City)
+  const castleScaleSection = document.createElement("section");
+  castleScaleSection.className = "parchment-castle-section";
+  castleScaleSection.setAttribute("aria-label", "Realm scale upgrade");
+
+  const castleScaleHead = document.createElement("div");
+  castleScaleHead.className = "parchment-castle-section-head";
+  const castleScaleTitle = document.createElement("span");
+  castleScaleTitle.className = "parchment-castle-section-title";
+  castleScaleTitle.textContent = "Realm Scale";
+  const castleScalePill = document.createElement("span");
+  castleScalePill.className = "parchment-castle-scale-pill";
+  castleScaleHead.append(castleScaleTitle, castleScalePill);
+
+  const castleScaleMeta = document.createElement("div");
+  castleScaleMeta.className = "parchment-castle-scale-meta";
+
+  const castleScaleCostRow = document.createElement("div");
+  castleScaleCostRow.className = "parchment-castle-cost-row";
+
+  const castleUpgradeCityBtn = document.createElement("button");
+  castleUpgradeCityBtn.type = "button";
+  castleUpgradeCityBtn.className = "parchment-castle-upgrade-btn";
+  castleUpgradeCityBtn.dataset["castleAction"] = "upgrade-city";
+  castleUpgradeCityBtn.textContent = "Upgrade Town → City";
+
+  castleScaleSection.append(
+    castleScaleHead,
+    castleScaleMeta,
+    castleScaleCostRow,
+    castleUpgradeCityBtn,
+  );
+
+  // NPC Management & Roster Section
+  const castleNpcSection = document.createElement("section");
+  castleNpcSection.className = "parchment-castle-section parchment-castle-npc-section";
+  castleNpcSection.setAttribute("aria-label", "Settlement folk roster");
+
+  const castleNpcHead = document.createElement("div");
+  castleNpcHead.className = "parchment-castle-section-head";
+  const castleNpcTitle = document.createElement("span");
+  castleNpcTitle.className = "parchment-castle-section-title";
+  castleNpcTitle.textContent = "Settlement Folk";
+  const castleRecruitNpcBtn = document.createElement("button");
+  castleRecruitNpcBtn.type = "button";
+  castleRecruitNpcBtn.className = "parchment-castle-recruit-btn";
+  castleRecruitNpcBtn.dataset["castleAction"] = "recruit-npc";
+  castleRecruitNpcBtn.textContent = "+ Recruit Folk";
+  castleNpcHead.append(castleNpcTitle, castleRecruitNpcBtn);
+
+  const castleNpcList = document.createElement("div");
+  castleNpcList.className = "parchment-castle-npc-list";
+
+  castleNpcSection.append(castleNpcHead, castleNpcList);
+  castleSheet.append(castleHead, castleScaleSection, castleNpcSection);
 
   // --- Stationary Pinned Hand-Inked Contextual Blueprint Catalog Folio (opens/closes automatically with creation flow) ---
   const catalogSheet = document.createElement("aside");
@@ -1888,7 +1927,7 @@ export function createParchmentLayer({
   foundingBanner.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
   // Insert directly after #parchment-canvas so DOM order is:
-  // canvas -> artLayer (isolated multiply group for silhouette cutout) -> selectionLayer -> resourceHud -> foundingBanner -> dockHost -> stationary npcInspector -> stationary catalogSheet -> fullscreen HUD -> dev panel.
+  // canvas -> artLayer (isolated multiply group for silhouette cutout) -> selectionLayer -> resourceHud -> foundingBanner -> dockHost -> stationary npcInspector -> stationary castleSheet -> stationary catalogSheet -> fullscreen HUD -> dev panel.
   const canvas = stage.querySelector("#parchment-canvas");
   if (canvas?.nextSibling) {
     stage.insertBefore(artLayer, canvas.nextSibling);
@@ -1897,7 +1936,8 @@ export function createParchmentLayer({
     stage.insertBefore(foundingBanner, resourceHud.nextSibling);
     stage.insertBefore(dockHost, foundingBanner.nextSibling);
     stage.insertBefore(npcInspector, dockHost.nextSibling);
-    stage.insertBefore(catalogSheet, npcInspector.nextSibling);
+    stage.insertBefore(castleSheet, npcInspector.nextSibling);
+    stage.insertBefore(catalogSheet, castleSheet.nextSibling);
   } else {
     stage.append(
       artLayer,
@@ -1906,6 +1946,7 @@ export function createParchmentLayer({
       foundingBanner,
       dockHost,
       npcInspector,
+      castleSheet,
       catalogSheet,
     );
   }
@@ -1962,7 +2003,10 @@ export function createParchmentLayer({
   let nextOrderCounter = 1;
   let statusResetTimer: number | undefined;
   let invalidMarqueeTimer: number | undefined;
-  let scalePopoverOpen = false;
+  let locateResetTimer: number | undefined;
+  let locateTargetNpcId: string | null = null;
+  let locatePulseStructureId: string | null = null;
+  let castleHubOpenItemId: string | null = null;
   let npcInspectorOpenItemId: string | null = null;
   let editingStepIndex: number | null = null;
   let addingStepOpen = false;
@@ -2496,28 +2540,7 @@ export function createParchmentLayer({
       "bottom",
     );
 
-    ledgerCapEl.textContent = `${SCALE_RULES[snapshot.highestScale].label} · ${snapshot.counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText}`;
-    ledgerCapEl.title = `Settlement renown: ${snapshot.renown} · Completed NPC steps: ${snapshot.stepsCompleted}`;
     ledgerSandboxEl.hidden = !snapshot.sandboxMode;
-
-    const scaleInitial = SCALE_RULES[activeScale].label.charAt(0).toUpperCase();
-    const counts = snapshot.counts;
-    const anyUnlockable = MAP_SCALES.some(
-      (m) => evaluateScaleUnlock(progression, m.id, counts).canUnlockNow,
-    );
-    scaleBadgeEl.textContent = anyUnlockable ? `${scaleInitial}✦` : scaleInitial;
-    scaleToggleBtn.dataset["unlockable"] = anyUnlockable ? "true" : "false";
-    setInkTooltip(
-      scaleToggleBtn,
-      `${SCALE_RULES[activeScale].label} Scale · ${counts.structures}/${snapshot.maxStructures} bldg · Housing ${housingText}${anyUnlockable ? " · New scale ready!" : ""}`,
-      "top",
-    );
-
-    setInkTooltip(
-      addNpcBtn,
-      `Sketch or Recruit Ink NPC (4) · Housing ${housingText}`,
-      "top",
-    );
 
     if (pendingRegion?.kind === "npc" && !pendingRegion.generating) {
       regionTag.textContent = formatPendingRegionTag(
@@ -2532,6 +2555,12 @@ export function createParchmentLayer({
     }
     if (catalogOpen) {
       renderCatalogSheet();
+    }
+    if (castleHubOpenItemId) {
+      const openCastle = items.get(castleHubOpenItemId);
+      if (openCastle?.isMainBuilding) {
+        renderMainCastleHub(openCastle);
+      }
     }
 
     for (const listener of progressionListeners) {
@@ -2795,29 +2824,26 @@ export function createParchmentLayer({
     foundingBanner.dataset["stage"] = stageState;
     if (stageState === "founded") {
       foundingBanner.hidden = true;
-      delete addNpcBtn.dataset["foundingHighlight"];
       delete drawToolBtn.dataset["foundingHighlight"];
       return;
     }
 
     foundingBanner.hidden = false;
     if (stageState === "need_main_building") {
-      foundingBadge.textContent = "Charter I · Main Building";
+      foundingBadge.textContent = "Charter I · Main Castle";
       foundingCopy.textContent =
-        "Drag on the parchment to draw your founding Keep, Royal Hall, or Stronghold (yields +Ink, +Coins & +Food).";
+        "Drag on the parchment to draw your starting Main Castle (Keep, Royal Hall, or Stronghold — yields +Ink, +Coins & +Food).";
       foundingActionBtn.textContent =
-        activeTool === "draw" ? "Drag on Parchment" : "Draw Main Building";
+        activeTool === "draw" ? "Drag on Parchment" : "Draw Main Castle";
       foundingActionBtn.dataset["foundingAction"] = "draw-main";
       drawToolBtn.dataset["foundingHighlight"] = "true";
-      delete addNpcBtn.dataset["foundingHighlight"];
     } else {
       const mainBldg = getMainBuildingItem();
-      const bldgName = mainBldg?.label || "Main Building";
+      const bldgName = mainBldg?.label || "Main Castle";
       foundingBadge.textContent = "Charter II · King / Ruler";
-      foundingCopy.textContent = `Crown a King, Queen, or Ruler to govern ${bldgName} and begin generating resources.`;
+      foundingCopy.textContent = `Crown a King, Queen, or Ruler via ${bldgName} (or click Inscribe Ruler) to begin generating resources.`;
       foundingActionBtn.textContent = "Inscribe Ruler";
       foundingActionBtn.dataset["foundingAction"] = "create-ruler";
-      addNpcBtn.dataset["foundingHighlight"] = "true";
       delete drawToolBtn.dataset["foundingHighlight"];
     }
   };
@@ -3018,12 +3044,6 @@ export function createParchmentLayer({
     evaluateAllNpcsFit();
   };
 
-  const syncNpcDockButtonState = (): void => {
-    const active = pendingRegion?.kind === "npc";
-    addNpcBtn.setAttribute("aria-expanded", String(active));
-    addNpcBtn.dataset["active"] = active ? "true" : "false";
-  };
-
   const formatPendingRegionTag = (
     kind: BlueprintKind,
     rect: RectBox,
@@ -3042,22 +3062,331 @@ export function createParchmentLayer({
       return `NPC · ${modeWord} · ${housingText}`;
     }
     if (foundingStage === "need_main_building") {
-      return `★ Main Building · ${modeWord}`;
+      return `★ Main Castle · ${modeWord}`;
     }
     return `${Math.round(rect.width)}×${Math.round(rect.height)}px · ${modeWord}`;
   };
 
-  const setScalePopoverOpen = (open: boolean): void => {
-    scalePopoverOpen = open;
-    scalePopover.hidden = !open;
-    scaleToggleBtn.setAttribute("aria-expanded", String(open));
-    scaleToggleBtn.dataset["active"] = open ? "true" : "false";
-    if (open) {
-      if (catalogOpen) {
-        setCatalogOpen(false);
+  const clearLocateBeacon = (): void => {
+    window.clearTimeout(locateResetTimer);
+    locateResetTimer = undefined;
+    locateTargetNpcId = null;
+    if (locatePulseStructureId) {
+      const pulsed = items.get(locatePulseStructureId);
+      if (pulsed) {
+        delete pulsed.element.dataset["locatePulse"];
       }
-      // Never wipe an active generation or pending creation area when inspecting scales.
-      syncScaleUi();
+      locatePulseStructureId = null;
+    }
+    locateBeacon.hidden = true;
+    delete locateBeacon.dataset["inside"];
+  };
+
+  const syncLocateBeaconPosition = (): void => {
+    if (!locateTargetNpcId) {
+      return;
+    }
+    const npc = items.get(locateTargetNpcId);
+    if (!npc) {
+      clearLocateBeacon();
+      return;
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    const insideBuilding = npc.insideStructureId
+      ? items.get(npc.insideStructureId)
+      : undefined;
+
+    let targetX: number;
+    let targetY: number;
+    if (insideBuilding) {
+      const bBox = computeItemBox(
+        {
+          role: insideBuilding.role,
+          centerX: insideBuilding.centerX,
+          centerY: insideBuilding.centerY,
+          scale: insideBuilding.scale,
+          aspectRatio: insideBuilding.sanitized.aspectRatio,
+          regionBounds: insideBuilding.regionBounds,
+        },
+        stageW,
+        stageH,
+      );
+      targetX = bBox.left + bBox.width * 0.5;
+      targetY = bBox.top + bBox.height * 0.48;
+      locateBeacon.dataset["inside"] = "true";
+      locateBeaconTag.textContent = `${npc.isRuler ? "♛ " : ""}${npc.label} · Inside ${insideBuilding.label}`;
+      if (locatePulseStructureId !== insideBuilding.id) {
+        if (locatePulseStructureId) {
+          const prev = items.get(locatePulseStructureId);
+          if (prev) delete prev.element.dataset["locatePulse"];
+        }
+        insideBuilding.element.dataset["locatePulse"] = "true";
+        locatePulseStructureId = insideBuilding.id;
+      }
+    } else {
+      const nBox = computeItemBox(
+        {
+          role: npc.role,
+          centerX: npc.centerX,
+          centerY: npc.centerY,
+          scale: npc.scale,
+          aspectRatio: npc.sanitized.aspectRatio,
+          regionBounds: npc.regionBounds,
+        },
+        stageW,
+        stageH,
+      );
+      targetX = nBox.left + nBox.width * 0.5;
+      targetY = nBox.top + nBox.height * 0.5;
+      locateBeacon.dataset["inside"] = "false";
+      const stepLabel = npc.npcRuntime?.resolvedTargetLabel;
+      locateBeaconTag.textContent = stepLabel
+        ? `${npc.isRuler ? "♛ " : ""}${npc.label} · ${stepLabel}`
+        : `${npc.isRuler ? "♛ " : ""}${npc.label}`;
+      if (locatePulseStructureId) {
+        const prev = items.get(locatePulseStructureId);
+        if (prev) delete prev.element.dataset["locatePulse"];
+        locatePulseStructureId = null;
+      }
+    }
+
+    locateBeacon.hidden = false;
+    locateBeacon.style.transform = `translate3d(${targetX.toFixed(1)}px, ${targetY.toFixed(1)}px, 0)`;
+  };
+
+  const locateNpc = (id: string): boolean => {
+    const npc = items.get(id);
+    if (!npc || npc.role !== "npc") {
+      return false;
+    }
+    clearLocateBeacon();
+    locateTargetNpcId = npc.id;
+    syncLocateBeaconPosition();
+    // Restart ring animation cleanly.
+    delete locateBeacon.dataset["active"];
+    void locateBeacon.offsetWidth;
+    locateBeacon.dataset["active"] = "true";
+
+    const insideBuilding = npc.insideStructureId
+      ? items.get(npc.insideStructureId)
+      : undefined;
+    showStatusMessage(
+      insideBuilding
+        ? `Located ${npc.label} inside ${insideBuilding.label} — click Inspect to view their routine.`
+        : `Located ${npc.label}${npc.npcRuntime ? ` (${formatNpcStepSummary(npc.npcRuntime)})` : ""} on the parchment.`,
+      "info",
+      3400,
+    );
+
+    locateResetTimer = window.setTimeout(() => {
+      clearLocateBeacon();
+    }, 2800);
+    return true;
+  };
+
+  const renderMainCastleHub = (castle: ParchmentItemState): void => {
+    const thumbUrl = getItemDisplayUrl(castle);
+    if (castleThumb.src !== thumbUrl) {
+      castleThumb.src = thumbUrl;
+    }
+    castleThumb.alt = castle.label;
+
+    const currentScaleRule = SCALE_RULES[activeScale];
+    const counts = getSettlementCounts();
+    const housingText = `${counts.housingUsed ?? counts.npcs}/${counts.housingCapacity ?? 0}`;
+    castleTitleEl.textContent = `★ ${castle.label}`;
+    castleSubtitleEl.textContent = `Main Castle · ${currentScaleRule.label} Scale · Housing ${housingText}`;
+    castleSubtitleEl.dataset["working"] = "true";
+
+    // --- Section I: Focused Town -> City Scale Upgrade ---
+    const isCityOrHigher = SCALE_RULES[activeScale].order >= SCALE_RULES.city.order;
+    castleScalePill.textContent = isCityOrHigher
+      ? `✦ ${currentScaleRule.label}`
+      : "Town";
+    castleScalePill.dataset["upgraded"] = isCityOrHigher ? "true" : "false";
+
+    castleScaleCostRow.replaceChildren();
+    if (isCityOrHigher) {
+      const limits = getActiveLimits(progression);
+      castleScaleMeta.textContent = `${currentScaleRule.label} Charter active · ${counts.structures}/${limits.maxStructures} structures · ${counts.npcs}/${limits.maxNpcs} folk. Gemini now evaluates creations at ${currentScaleRule.label} scale.`;
+      castleScaleCostRow.hidden = true;
+      castleUpgradeCityBtn.hidden = true;
+    } else {
+      const cityRule = SCALE_RULES.city;
+      const evalCity = evaluateScaleUnlock(progression, "city", counts);
+      castleScaleMeta.textContent = evalCity.milestonesMet
+        ? `Ready to elevate Town → City (${cityRule.maxStructures} structures · ${cityRule.maxNpcs} folk · City-scale Gemini appraisals).`
+        : `Expand your town first (${counts.structures}/${cityRule.requiredStructures} structures · ${counts.npcs}/${cityRule.requiredNpcs} folk) to unlock City scale.`;
+
+      castleScaleCostRow.hidden = false;
+      if (progression.sandboxMode) {
+        const freeTag = document.createElement("span");
+        freeTag.className = "parchment-cost-free";
+        freeTag.textContent = "Free (Sandbox)";
+        castleScaleCostRow.appendChild(freeTag);
+      } else {
+        const costEntries: Array<{
+          id: "res-ink" | "res-coins" | "res-supplies";
+          val: number;
+          have: number;
+        }> = [
+          { id: "res-ink", val: cityRule.unlockCost.ink, have: progression.resources.ink },
+          { id: "res-coins", val: cityRule.unlockCost.coins, have: progression.resources.coins },
+          {
+            id: "res-supplies",
+            val: cityRule.unlockCost.supplies,
+            have: progression.resources.supplies,
+          },
+        ];
+        for (const c of costEntries) {
+          if (c.val <= 0) continue;
+          castleScaleCostRow.appendChild(
+            createResourceChip(c.id, `−${c.val}`, c.have < c.val ? "deficit" : "normal"),
+          );
+        }
+      }
+
+      castleUpgradeCityBtn.hidden = false;
+      castleUpgradeCityBtn.disabled = !evalCity.canUnlockNow;
+      castleUpgradeCityBtn.textContent = evalCity.canUnlockNow
+        ? "✦ Upgrade Town → City"
+        : "Upgrade Town → City";
+      setInkTooltip(
+        castleUpgradeCityBtn,
+        evalCity.canUnlockNow
+          ? `Elevate your realm to City scale (${progression.sandboxMode ? "Free in Sandbox" : formatCostShort(cityRule.unlockCost)})`
+          : evalCity.missingReason ?? "Meet milestones and resources to upgrade to City scale",
+        "top",
+      );
+    }
+
+    // --- Section II: Settlement Folk Roster + Recruit + Camera Reveal ---
+    const npcs = Array.from(items.values())
+      .filter((i) => i.role === "npc")
+      .sort((a, b) => Number(b.isRuler) - Number(a.isRuler) || a.order - b.order);
+
+    const foundingStage = getActiveFoundingStage();
+    castleNpcTitle.textContent = `Settlement Folk (${npcs.length})`;
+    castleRecruitNpcBtn.textContent =
+      foundingStage === "need_ruler" ? "♛ Inscribe Ruler" : "+ Recruit Folk";
+    castleRecruitNpcBtn.disabled = isPenBusy();
+    setInkTooltip(
+      castleRecruitNpcBtn,
+      isPenBusy()
+        ? "Ink pen is currently drawing — wait for it to return"
+        : foundingStage === "need_ruler"
+          ? "Sketch or describe your founding King, Queen, or Ruler"
+          : `Sketch or recruit a new medieval NPC (Housing ${housingText})`,
+      "top",
+    );
+
+    castleNpcList.replaceChildren();
+    if (npcs.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "parchment-castle-empty";
+      empty.textContent =
+        foundingStage === "need_ruler"
+          ? "No ruler crowned yet. Click 'Inscribe Ruler' to crown your King or Queen."
+          : "No townsfolk on the parchment yet. Click '+ Recruit Folk' to invite one.";
+      castleNpcList.appendChild(empty);
+      return;
+    }
+
+    for (const npc of npcs) {
+      const card = document.createElement("div");
+      card.className = "parchment-castle-npc-row";
+      card.dataset["npcId"] = npc.id;
+
+      const thumb = document.createElement("img");
+      thumb.className = "parchment-castle-npc-thumb";
+      thumb.src = getItemDisplayUrl(npc);
+      thumb.alt = npc.label;
+      thumb.draggable = false;
+
+      const info = document.createElement("div");
+      info.className = "parchment-castle-npc-info";
+
+      const nameLine = document.createElement("div");
+      nameLine.className = "parchment-castle-npc-name";
+      nameLine.textContent = `${npc.isRuler ? "♛ " : ""}${npc.label}`;
+
+      const roleLine = document.createElement("div");
+      roleLine.className = "parchment-castle-npc-role";
+      const upkeepText = npc.foodUpkeep > 0 ? ` · ${npc.foodUpkeep} Food/loop` : "";
+      const traitText = !npc.canWork ? " · ♪ Playful" : "";
+      roleLine.textContent = `${npc.npcRole || "Townsfolk"}${traitText}${upkeepText}`;
+
+      const locLine = document.createElement("div");
+      locLine.className = "parchment-castle-npc-loc";
+      const insideBuilding = npc.insideStructureId
+        ? items.get(npc.insideStructureId)
+        : undefined;
+      if (insideBuilding) {
+        locLine.dataset["inside"] = "true";
+        locLine.textContent = `Inside ${insideBuilding.label}`;
+      } else if (npc.npcRuntime) {
+        locLine.textContent = formatNpcStepSummary(npc.npcRuntime);
+      } else {
+        locLine.textContent = "On parchment";
+      }
+
+      info.append(nameLine, roleLine, locLine);
+
+      const hasWorkWarn = Boolean(npc.fitResult && !npc.fitResult.canWorkNow);
+      const hasRestWarn = Boolean(npc.fitResult && !npc.fitResult.canRestNow);
+      if (npc.isHungry || hasWorkWarn || hasRestWarn) {
+        const warnLine = document.createElement("div");
+        warnLine.className = "parchment-castle-npc-warn";
+        const warns: string[] = [];
+        if (npc.isHungry) warns.push("Hungry");
+        if (hasWorkWarn) warns.push("No work");
+        if (hasRestWarn) warns.push("No rest");
+        warnLine.textContent = `! ${warns.join(" · ")}`;
+        info.appendChild(warnLine);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "parchment-castle-npc-actions";
+
+      const locateBtn = document.createElement("button");
+      locateBtn.type = "button";
+      locateBtn.className = "parchment-castle-mini-btn";
+      locateBtn.dataset["castleAction"] = "locate-npc";
+      locateBtn.dataset["npcId"] = npc.id;
+      locateBtn.textContent = "◎ Locate";
+      setInkTooltip(
+        locateBtn,
+        insideBuilding
+          ? `Reveal ${npc.label} inside ${insideBuilding.label}`
+          : `Spotlight ${npc.label} on the parchment`,
+        "top",
+      );
+      locateBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        locateNpc(npc.id);
+      });
+
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.className = "parchment-castle-mini-btn";
+      inspectBtn.dataset["castleAction"] = "inspect-npc";
+      inspectBtn.dataset["npcId"] = npc.id;
+      inspectBtn.textContent = "Inspect";
+      setInkTooltip(inspectBtn, `Inspect ${npc.label}'s behavior loop`, "top");
+      inspectBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        castleHubOpenItemId = null;
+        selectItem(npc.id);
+        npcInspectorOpenItemId = npc.id;
+        editingStepIndex = null;
+        addingStepOpen = false;
+        lastLadderRenderKey = "";
+        updateSelectionOverlay();
+      });
+
+      actions.append(locateBtn, inspectBtn);
+      card.append(thumb, info, actions);
+      castleNpcList.appendChild(card);
     }
   };
 
@@ -3489,16 +3818,15 @@ export function createParchmentLayer({
 
     catalogOpen = true;
     catalogSheet.hidden = false;
-    if (scalePopoverOpen) {
-      setScalePopoverOpen(false);
-    }
-    // Keep stationary right-hand folio slot mutually exclusive with NPC inspection sheet.
-    if (npcInspectorOpenItemId) {
+    // Keep stationary right-hand folio slot mutually exclusive with NPC & Castle sheets.
+    if (npcInspectorOpenItemId || castleHubOpenItemId) {
       npcInspectorOpenItemId = null;
+      castleHubOpenItemId = null;
       editingStepIndex = null;
       addingStepOpen = false;
       lastLadderRenderKey = "";
       npcInspector.hidden = true;
+      castleSheet.hidden = true;
     }
     renderCatalogSheet();
   };
@@ -3556,8 +3884,15 @@ export function createParchmentLayer({
 
   const rememberBlueprintWithCategory = (
     input: RememberBlueprintInput,
-  ): BlueprintEntry => {
+  ): BlueprintEntry | undefined => {
+    // Never save unique starter entities (Main Castle / starting King/Ruler) into remembered catalogs.
+    if (isStarterUniqueBlueprint(input)) {
+      return undefined;
+    }
     const saved = blueprintCatalog.remember(input);
+    if (!saved) {
+      return undefined;
+    }
     if (
       saved.categorySource !== "gemini" ||
       saved.catalogCategory === FALLBACK_CATALOG_CATEGORY
@@ -3822,8 +4157,7 @@ export function createParchmentLayer({
       "top",
     );
 
-    addNpcBtn.dataset["penBusy"] = busy ? "true" : "false";
-    addNpcBtn.setAttribute("aria-disabled", String(busy));
+    castleRecruitNpcBtn.disabled = busy;
 
     redrawBtn.disabled =
       busy ||
@@ -3858,18 +4192,12 @@ export function createParchmentLayer({
     if (nextTool === "draw") {
       // Draw mode focuses purely on region selection & placement without editing placed objects.
       selectItem(null);
-      if (scalePopoverOpen) {
-        setScalePopoverOpen(false);
-      }
       if (!pendingRegion) {
         openContextualCatalog("structure");
       }
     } else if (nextTool === "erase") {
       selectItem(null);
       setCatalogOpen(false);
-      if (scalePopoverOpen) {
-        setScalePopoverOpen(false);
-      }
     } else if (nextTool === "select") {
       // Keep any active generation or pending creation area intact while inspecting placed objects.
       setCatalogOpen(false);
@@ -4206,7 +4534,17 @@ export function createParchmentLayer({
       }
     }
 
+    if (locateTargetNpcId) {
+      syncLocateBeaconPosition();
+    }
+
     if (shouldEmit) {
+      if (castleHubOpenItemId) {
+        const openCastle = items.get(castleHubOpenItemId);
+        if (openCastle?.isMainBuilding) {
+          renderMainCastleHub(openCastle);
+        }
+      }
       syncGlobalLoopHud();
       emitChange();
     }
@@ -4424,7 +4762,6 @@ export function createParchmentLayer({
     const canSketchNow = Boolean(pendingRegion && !isGenerating && isSketch);
     sketchPad?.setInteractive(canSketchNow);
     regionMarquee.dataset["sketchActive"] = canSketchNow ? "true" : "false";
-    syncNpcDockButtonState();
   };
 
   sketchPad = createRegionSketchPad({
@@ -4456,76 +4793,61 @@ export function createParchmentLayer({
     regionControlsBar.hidden = true;
     promptInput.value = "";
     clearPromptInlineError();
-    syncNpcDockButtonState();
   };
 
   const syncScaleUi = (): void => {
-    const counts = getSettlementCounts();
     const meta = MAP_SCALES.find((entry) => entry.id === activeScale) ?? MAP_SCALES[0]!;
-    for (const [scaleId, btn] of scaleButtons.entries()) {
-      const rule = SCALE_RULES[scaleId];
-      const evaluation = evaluateScaleUnlock(progression, scaleId, counts);
-      const active = scaleId === activeScale;
-      btn.dataset["active"] = active ? "true" : "false";
-      btn.dataset["locked"] = evaluation.unlocked ? "false" : "true";
-      btn.dataset["unlockable"] = evaluation.canUnlockNow ? "true" : "false";
-      btn.setAttribute("aria-pressed", String(active));
-
-      if (evaluation.unlocked) {
-        btn.textContent = rule.label;
-        const drawCost = progression.sandboxMode
-          ? "Free"
-          : formatCostShort(rule.drawCost);
-        setInkTooltip(
-          btn,
-          `${MAP_SCALES.find((m) => m.id === scaleId)?.hint ?? rule.label} · Cost: ${drawCost}`,
-          "top",
-        );
-      } else if (evaluation.canUnlockNow) {
-        btn.textContent = `✦ ${rule.label}`;
-        setInkTooltip(
-          btn,
-          `Click to unlock ${rule.label} (${formatCostShort(rule.unlockCost)}) — ${rule.maxStructures} bldg, ${rule.maxNpcs} NPC`,
-          "top",
-        );
-      } else {
-        btn.textContent = `${rule.label} ·`;
-        setInkTooltip(btn, evaluation.missingReason ?? `${rule.label} scale locked`, "top");
-      }
-    }
-
     if (pendingRegion?.kind === "npc") {
       promptInput.placeholder = sketchPad?.hasInk()
-        ? "Optional NPC notes or role (e.g. lantern keeper, baker, town joker)..."
-        : "Who joins your town? (e.g. tavern keeper, baker, guard, joker...)";
+        ? "Optional NPC notes or role (e.g. lantern keeper, baker, medieval fairy)..."
+        : "Who joins your medieval realm? (e.g. baker, guard, fairy, tinkerer...)";
       suggestionRow.hidden = true;
-      npcSuggestionRow.hidden = false;
+      npcSuggestionRow.hidden = getActiveFoundingStage() === "need_ruler";
     } else {
       promptInput.placeholder = sketchPad?.hasInk()
-        ? "Optional notes for your sketch (e.g. lantern tree, tavern, crystal pond)..."
+        ? "Optional notes for your sketch (e.g. lantern tree, tavern, stone well)..."
         : meta.placeholder;
-      suggestionRow.hidden = activeScale !== "town";
+      suggestionRow.hidden =
+        getActiveFoundingStage() === "need_main_building" ||
+        (activeScale !== "town" && activeScale !== "city");
       npcSuggestionRow.hidden = true;
+    }
+
+    if (castleHubOpenItemId) {
+      const openCastle = items.get(castleHubOpenItemId);
+      if (openCastle?.isMainBuilding) {
+        renderMainCastleHub(openCastle);
+      }
     }
   };
 
   const unlockScale = (scale: MapScale): boolean => {
     const counts = getSettlementCounts();
+    const prevCost = { ...SCALE_RULES[scale].unlockCost };
     const result = unlockMapScale(progression, scale, counts);
     if (!result.ok) {
       showStatusMessage(result.message, "warning", 5200);
       return false;
     }
     activeScale = scale;
+    const mainCastle = getMainBuildingItem();
+    if (!result.alreadyUnlocked && !progression.sandboxMode && mainCastle) {
+      animateResourceBundleToLedger(
+        mainCastle.centerX,
+        mainCastle.centerY,
+        prevCost,
+        "spend",
+      );
+    }
     syncScaleUi();
     emitProgressionChange();
     updateSelectionOverlay();
     if (!result.alreadyUnlocked) {
       const rule = SCALE_RULES[scale];
       showStatusMessage(
-        `Expanded to ${rule.label} scale! Unlocked ${rule.maxStructures} structure and ${rule.maxNpcs} NPC slots.`,
+        `Realm elevated to ${rule.label} scale! Unlocked ${rule.maxStructures} structures and ${rule.maxNpcs} folk slots — Gemini now appraises at ${rule.label} scale.`,
         "info",
-        5000,
+        5200,
       );
     }
     return true;
@@ -4577,24 +4899,12 @@ export function createParchmentLayer({
     );
   };
 
-  for (const [scaleId, btn] of scaleButtons.entries()) {
-    btn.addEventListener("click", () => {
-      setScale(scaleId);
-    });
-  }
   for (const [mode, btn] of toolButtons.entries()) {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       setTool(mode);
     });
   }
-  scaleToggleBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    setScalePopoverOpen(!scalePopoverOpen);
-  });
-  scalePopoverCloseBtn.addEventListener("click", () => {
-    setScalePopoverOpen(false);
-  });
   syncToolUi();
   syncScaleUi();
   emitProgressionChange();
@@ -4938,9 +5248,6 @@ export function createParchmentLayer({
     discardPendingPreview(true, keepHidden);
     dismissPendingRegion(keepHidden);
     selectItem(null);
-    if (scalePopoverOpen) {
-      setScalePopoverOpen(false);
-    }
 
     const element = document.createElement("div");
     element.className = "parchment-item parchment-preview-item";
@@ -5178,7 +5485,7 @@ export function createParchmentLayer({
             ? "gemini"
             : "fallback",
       });
-      requestAsyncAnchorRefinement(target, rememberedRedraw.id);
+      requestAsyncAnchorRefinement(target, rememberedRedraw?.id);
 
       syncScaleUi();
       layout();
@@ -5400,7 +5707,7 @@ export function createParchmentLayer({
             ? "gemini"
             : "fallback",
       });
-      rememberedEntryId = savedEntry.id;
+      rememberedEntryId = savedEntry?.id;
     }
 
     const placedLive = items.get(placed.id);
@@ -5441,9 +5748,6 @@ export function createParchmentLayer({
 
   const reopenRegionPromptWithDraft = (draft: RegionEditDraft): void => {
     window.clearTimeout(invalidMarqueeTimer);
-    if (scalePopoverOpen) {
-      setScalePopoverOpen(false);
-    }
     if (draft.kind === "structure" && !draft.redrawItemId && activeTool !== "draw") {
       activeTool = "draw";
       syncToolUi();
@@ -6261,6 +6565,8 @@ export function createParchmentLayer({
       actionDock.hidden = true;
       occupantsRow.hidden = true;
       npcInspector.hidden = true;
+      castleSheet.hidden = true;
+      castleHubBtn.hidden = true;
       setHandlesVisible(false);
       if (npcTrailSvg.style.display !== "none") {
         npcTrailSvg.style.display = "none";
@@ -6447,11 +6753,30 @@ export function createParchmentLayer({
       if (showNpcPopover) {
         renderNpcLoopLadder(selected);
       }
+      castleHubBtn.hidden = true;
+      castleSheet.hidden = true;
     } else {
       npcPlayPauseBtn.hidden = true;
       npcStepBtn.hidden = true;
       npcLoopPopoverBtn.hidden = true;
       npcInspector.hidden = true;
+
+      const isMainCastle = selected.role === "structure" && selected.isMainBuilding;
+      const showCastleHub = isMainCastle && castleHubOpenItemId === selected.id;
+      castleHubBtn.hidden = !isMainCastle;
+      castleHubBtn.disabled = isBusy;
+      castleHubBtn.dataset["active"] = showCastleHub ? "true" : "false";
+      setInkTooltip(
+        castleHubBtn,
+        showCastleHub
+          ? "Hide Main Castle hub"
+          : "Main Castle Hub — manage folk, locate NPCs & upgrade Town → City",
+        "top",
+      );
+      castleSheet.hidden = !showCastleHub;
+      if (showCastleHub) {
+        renderMainCastleHub(selected);
+      }
     }
 
     updateSelectedNpcTrail(selected, stageW, stageH);
@@ -6542,6 +6867,9 @@ export function createParchmentLayer({
     if (activeGeneration) {
       syncActiveGenerationLayout(stageW, stageH);
     }
+    if (locateTargetNpcId) {
+      syncLocateBeaconPosition();
+    }
     updateSelectionOverlay();
     syncGlobalLoopHud();
   };
@@ -6551,12 +6879,16 @@ export function createParchmentLayer({
     // Never dismiss an active generation or pending creation area when selecting/inspecting items.
     if (next !== selectedId) {
       const nextItem = next ? items.get(next) : undefined;
-      // Automatically open the stationary inspection sheet when clicking/selecting an NPC.
+      // Automatically open the stationary inspection sheet for NPCs or the Main Castle hub for the Main Castle.
       npcInspectorOpenItemId = nextItem?.role === "npc" ? next : null;
-      if (nextItem?.role === "npc") {
+      castleHubOpenItemId =
+        nextItem?.role === "structure" && nextItem.isMainBuilding ? next : null;
+      if (nextItem?.role === "npc" || castleHubOpenItemId !== null) {
         if (catalogOpen) {
           setCatalogOpen(false);
         }
+      }
+      if (nextItem?.role === "npc") {
         npcCompileInput.value =
           nextItem.npcRuntime?.instruction ||
           TOWN_NPC_PRESETS[0]!.defaultRoutine;
@@ -6658,11 +6990,15 @@ export function createParchmentLayer({
     if (selectedId === id) {
       selectedId = null;
       npcInspectorOpenItemId = null;
+      castleHubOpenItemId = null;
       editingStepIndex = null;
       addingStepOpen = false;
       ladderPage = 0;
       lastLadderRenderKey = "";
       adjustingItemId = null;
+    }
+    if (locateTargetNpcId === id || locatePulseStructureId === id) {
+      clearLocateBeacon();
     }
     retargetAllNpcRuntimes();
     stopAnimationLoopIfIdle();
@@ -6685,11 +7021,13 @@ export function createParchmentLayer({
     invalidateLandmarksCache();
     selectedId = null;
     npcInspectorOpenItemId = null;
+    castleHubOpenItemId = null;
     editingStepIndex = null;
     addingStepOpen = false;
     ladderPage = 0;
     lastLadderRenderKey = "";
     adjustingItemId = null;
+    clearLocateBeacon();
     abortActiveGeneration();
     dismissPendingRegion();
     discardPendingPreview(true);
@@ -7080,9 +7418,6 @@ export function createParchmentLayer({
     discardPendingPreview(true);
     dismissPendingRegion();
     selectItem(null);
-    if (scalePopoverOpen) {
-      setScalePopoverOpen(false);
-    }
     // Never open the remembered-buildings catalog during canvas-based Redraw.
     setCatalogOpen(false);
 
@@ -7503,14 +7838,11 @@ export function createParchmentLayer({
     if (getActiveFoundingStage() === "need_main_building") {
       setTool("draw");
       showStatusMessage(
-        "Charter I: First drag on the parchment to draw your Main Building (Keep, Hall, or Stronghold) before crowning your Ruler.",
+        "Charter I: First drag on the parchment to draw your Main Castle (Keep, Hall, or Stronghold) before crowning your Ruler.",
         "warning",
         4800,
       );
       return;
-    }
-    if (scalePopoverOpen) {
-      setScalePopoverOpen(false);
     }
     discardPendingPreview(true);
     selectItem(null);
@@ -8438,10 +8770,6 @@ export function createParchmentLayer({
         return;
       }
 
-      if (scalePopoverOpen) {
-        setScalePopoverOpen(false);
-      }
-
       selectItem(itemId);
 
       dragState = {
@@ -8801,8 +9129,48 @@ export function createParchmentLayer({
   npcInspector.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
   });
+  castleSheet.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+  });
   catalogSheet.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
+  });
+
+  castleHubBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!selectedId) {
+      return;
+    }
+    const item = items.get(selectedId);
+    if (!item?.isMainBuilding) {
+      return;
+    }
+    if (castleHubOpenItemId === selectedId) {
+      castleHubOpenItemId = null;
+    } else {
+      if (catalogOpen) {
+        setCatalogOpen(false);
+      }
+      npcInspectorOpenItemId = null;
+      castleHubOpenItemId = selectedId;
+    }
+    updateSelectionOverlay();
+  });
+
+  castleCloseBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    castleHubOpenItemId = null;
+    updateSelectionOverlay();
+  });
+
+  castleUpgradeCityBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    unlockScale("city");
+  });
+
+  castleRecruitNpcBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openNpcCreationRegion();
   });
 
   catalogSearchInput.addEventListener("input", () => {
@@ -8845,11 +9213,6 @@ export function createParchmentLayer({
     }
   });
 
-  addNpcBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    openNpcCreationRegion();
-  });
-
   globalPlayBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     let anyPlaying = false;
@@ -8882,10 +9245,6 @@ export function createParchmentLayer({
     if (pendingPreview) {
       // Keep uncommitted preview visible until user explicitly clicks Confirm or Cancel.
       return;
-    }
-
-    if (scalePopoverOpen) {
-      setScalePopoverOpen(false);
     }
 
     if (activeTool !== "draw") {
@@ -9026,11 +9385,6 @@ export function createParchmentLayer({
         discardPendingPreview(false);
         return;
       }
-      if (scalePopoverOpen) {
-        event.preventDefault();
-        setScalePopoverOpen(false);
-        return;
-      }
       if (pendingRegion && !pendingRegion.generating) {
         event.preventDefault();
         dismissPendingRegion();
@@ -9040,6 +9394,12 @@ export function createParchmentLayer({
       if (catalogOpen) {
         event.preventDefault();
         setCatalogOpen(false);
+        return;
+      }
+      if (castleHubOpenItemId) {
+        event.preventDefault();
+        castleHubOpenItemId = null;
+        updateSelectionOverlay();
         return;
       }
       if (editingStepIndex !== null || addingStepOpen) {
@@ -9440,6 +9800,7 @@ export function createParchmentLayer({
     }
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
+    clearLocateBeacon();
     abortActiveGeneration();
     activeInkPen.destroy();
     discardPendingPreview(true);
@@ -9460,6 +9821,7 @@ export function createParchmentLayer({
     foundingBanner.remove();
     dockHost.remove();
     npcInspector.remove();
+    castleSheet.remove();
     catalogSheet.remove();
   };
 
@@ -9477,6 +9839,7 @@ export function createParchmentLayer({
     compileLoopForNpc,
     toggleNpcLoopPlayback,
     stepNpcLoop,
+    locateNpc,
     triggerReactionForNpc,
     setAllLoopsPlaying,
     getMapContext,

@@ -170,7 +170,7 @@ export interface StructureEconomySpec {
 export interface EvaluateStructureRequest {
   subject?: string;
   referenceImage?: string;
-  scale: "town" | "district" | "region" | "continent";
+  scale: "town" | "city" | "district" | "region" | "continent";
   tier?: number;
   regionAreaRatio: number;
   widthPx?: number;
@@ -196,7 +196,7 @@ export interface EvaluateStructureRedrawRequest {
   previousReferenceImage?: string;
   editText?: string;
   revisedReferenceImage?: string;
-  scale: "town" | "district" | "region" | "continent";
+  scale: "town" | "city" | "district" | "region" | "continent";
   regionAreaRatio: number;
   widthPx?: number;
   heightPx?: number;
@@ -215,7 +215,7 @@ export interface EvaluateStructureRedrawResult {
 export interface DraftNpcRequest {
   prompt?: string;
   referenceImage?: string;
-  scale?: "town" | "district" | "region" | "continent";
+  scale?: "town" | "city" | "district" | "region" | "continent";
   mapContext?: string;
   existingCategories?: string[];
   isRuler?: boolean;
@@ -313,7 +313,7 @@ export interface CategorizeBlueprintRequest {
   subject?: string;
   npcRole?: string;
   summary?: string;
-  scale?: "town" | "district" | "region" | "continent";
+  scale?: "town" | "city" | "district" | "region" | "continent";
   existingCategories?: string[];
 }
 

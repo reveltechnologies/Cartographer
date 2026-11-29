@@ -185,9 +185,10 @@ function parseNpcLoopRequest(body: Record<string, unknown>): CompileNpcLoopReque
 
 function parseMapScale(
   value: unknown,
-): "town" | "district" | "region" | "continent" {
+): "town" | "city" | "district" | "region" | "continent" {
   if (
     value === "town" ||
+    value === "city" ||
     value === "district" ||
     value === "region" ||
     value === "continent"

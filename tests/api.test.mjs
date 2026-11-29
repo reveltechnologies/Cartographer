@@ -1160,6 +1160,20 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
       assert.equal(anchorJson.ok, true);
       assert.deepEqual(anchorJson.data.anchors.door, { x: 0.34, y: 0.87 });
       assert.deepEqual(anchorJson.data.anchors.restSpot, { x: 0.78, y: 0.88 });
+
+      // City scale passes cleanly through HTTP server to Gemini evaluation
+      const cityRes = await fetch(`${handle.url}/api/gemini/evaluate-structure`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: "Grand Guildhall",
+          scale: "city",
+          regionAreaRatio: 0.12,
+        }),
+      });
+      const cityJson = await cityRes.json();
+      assert.equal(cityJson.ok, true);
+      assert.equal(cityJson.data.evaluation.themeAllowed, true);
     } finally {
       await handle.close();
     }
