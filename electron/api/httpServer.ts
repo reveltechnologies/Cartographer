@@ -242,7 +242,11 @@ function parseEvaluateStructureRequest(
   if (typeof body["isMainBuilding"] === "boolean") {
     req.isMainBuilding = body["isMainBuilding"];
   }
-  if (body["placementZone"] === "town" || body["placementZone"] === "wilderness") {
+  if (
+    body["placementZone"] === "town" ||
+    body["placementZone"] === "wilderness" ||
+    body["placementZone"] === "sea"
+  ) {
     req.placementZone = body["placementZone"];
   }
   return req;

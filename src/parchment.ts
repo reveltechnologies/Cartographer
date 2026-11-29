@@ -18,6 +18,8 @@ export interface ParchmentOptions {
     right: number;
     bottom: number;
   };
+  /** Charted continent polygons in world pixels so land gets grass/rocks and open sea gets waves only. */
+  continentsPx?: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
 }
 
 export interface ParchmentCameraTransform {
@@ -442,11 +444,39 @@ function drawSingleAtlasFoldCrease(
  * & sea waves -> grand atlas folio folds), and unique organic tea washes so the parchment feels like
  * a single authentic hand-inked medieval map rather than a repeating tiled sheet.
  */
+function isPointInAnyPolygon(
+  x: number,
+  y: number,
+  polygons: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>,
+): boolean {
+  for (const pts of polygons) {
+    const n = pts.length;
+    if (n < 3) continue;
+    let inside = false;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = pts[i]!.x;
+      const yi = pts[i]!.y;
+      const xj = pts[j]!.x;
+      const yj = pts[j]!.y;
+      const intersect =
+        yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+      if (intersect) {
+        inside = !inside;
+      }
+    }
+    if (inside) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function drawWorldCartographicLayer(
   ctx: CanvasRenderingContext2D,
   bounds: { left: number; top: number; right: number; bottom: number },
   worldStage: ParchmentWorldStage,
   seed: number,
+  continentsPx: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>> = [],
 ): void {
   const w = Math.max(100, bounds.right - bounds.left);
   const h = Math.max(100, bounds.bottom - bounds.top);
@@ -530,11 +560,14 @@ function drawWorldCartographicLayer(
       }
     }
 
-    // Subtle hand-inked cartographic ornamentation scattered organically in open wilderness / seas
-    const safeClearX = w * (isContinentOrLarger ? 0.12 : 0.21);
-    const safeClearY = h * (isContinentOrLarger ? 0.12 : 0.21);
-    const motifCount = isContinentOrLarger ? 52 : 38;
-    ctx.strokeStyle = "rgba(42, 26, 12, 0.15)";
+    // Subtle hand-inked cartographic ornamentation scattered organically:
+    // - Once continents exist: grass & rocky hillocks ONLY inside continents (land), ONLY sea waves outside (ocean)!
+    // - Before continents exist (wilderness_5x): grass & rocky hillocks across wilderness only.
+    const hasContinents = continentsPx.length > 0;
+    const safeClearX = w * (isContinentOrLarger ? 0.08 : 0.21);
+    const safeClearY = h * (isContinentOrLarger ? 0.08 : 0.21);
+    const motifCount = isContinentOrLarger ? 68 : 38;
+    ctx.strokeStyle = "rgba(42, 26, 12, 0.16)";
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     const unit = Math.min(w, h) * 0.0055;
@@ -546,7 +579,9 @@ function drawWorldCartographicLayer(
       if (Math.abs(mx - cx) < safeClearX && Math.abs(my - cy) < safeClearY) {
         continue;
       }
-      if (isContinentOrLarger && i % 2 === 0) {
+      const onLand = !hasContinents || isPointInAnyPolygon(mx, my, continentsPx);
+      if (!onLand) {
+        // Open sea outside continents -> ONLY delicate hand-inked ocean wave chevrons (`~ ~`)
         const waveW = unit * (2.6 + rng() * 1.6);
         const waveH = unit * 0.52;
         ctx.beginPath();
@@ -554,9 +589,10 @@ function drawWorldCartographicLayer(
         ctx.quadraticCurveTo(mx - waveW * 0.5, my - waveH, mx, my);
         ctx.quadraticCurveTo(mx + waveW * 0.5, my + waveH, mx + waveW, my);
         ctx.stroke();
-      } else if (i % 3 === 0) {
-        const hw = unit * (2.4 + rng() * 1.8);
-        const hh = unit * (0.9 + rng() * 0.6);
+      } else if (i % 2 === 0) {
+        // Land (inside continent or wilderness) -> rocky hillock / ridge contour with hachure ticks
+        const hw = unit * (2.2 + rng() * 1.6);
+        const hh = unit * (0.85 + rng() * 0.55);
         ctx.beginPath();
         ctx.moveTo(mx - hw, my);
         ctx.quadraticCurveTo(mx, my - hh * 2, mx + hw, my);
@@ -568,6 +604,7 @@ function drawWorldCartographicLayer(
         ctx.lineTo(mx + hw * 0.68, my - hh * 0.15);
         ctx.stroke();
       } else {
+        // Land -> three delicate dip-pen grass tufts
         const s = unit * (0.95 + rng() * 0.55);
         ctx.beginPath();
         ctx.moveTo(mx - s * 0.8, my);
@@ -1116,6 +1153,7 @@ export function renderParchment(
   const surfaceMode = options.surfaceMode ?? "normal";
   const worldStage = options.worldStage ?? "town_0";
   const sheetBounds = options.sheetBoundsPx;
+  const continentsPx = options.continentsPx ?? [];
 
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1128,139 +1166,123 @@ export function renderParchment(
     const sheetRight = sheetBounds.right + padX;
     const sheetBottom = sheetBounds.bottom + padY;
 
-    // 1) Draw backdrop outside the parchment sheet (hand-hewn oak wooden table OR deep folio shadow).
-    if (surfaceMode === "wooden_table") {
-      const woodTile = getOrCreateWoodTableTile();
-      let cachedWood = cachedWoodPatternByCtx.get(ctx);
-      if (!cachedWood || cachedWood.tileCanvas !== woodTile) {
-        cachedWood = {
-          tileCanvas: woodTile,
-          pattern: ctx.createPattern(woodTile, "repeat"),
-        };
-        cachedWoodPatternByCtx.set(ctx, cachedWood);
-      }
-      if (cachedWood.pattern) {
-        ctx.save();
-        ctx.translate(cam.tx, cam.ty);
-        const woodScale = zoom * 2.1;
-        ctx.scale(woodScale, woodScale);
-        ctx.fillStyle = cachedWood.pattern;
-        const invW = 1 / woodScale;
-        ctx.fillRect(-cam.tx * invW - 8, -cam.ty * invW - 8, width * invW + 16, height * invW + 16);
-        ctx.restore();
-      } else {
-        ctx.fillStyle = "#362011";
-        ctx.fillRect(0, 0, width, height);
-      }
+    // 1) Draw the SAME hand-hewn medieval oak wooden table for BOTH `folded` and `wooden_table`
+    // so unfolding the folded parchment into the final max map feels completely unified on one desk!
+    const woodTile = getOrCreateWoodTableTile();
+    let cachedWood = cachedWoodPatternByCtx.get(ctx);
+    if (!cachedWood || cachedWood.tileCanvas !== woodTile) {
+      cachedWood = {
+        tileCanvas: woodTile,
+        pattern: ctx.createPattern(woodTile, "repeat"),
+      };
+      cachedWoodPatternByCtx.set(ctx, cachedWood);
+    }
+    if (cachedWood.pattern) {
+      ctx.save();
+      ctx.translate(cam.tx, cam.ty);
+      const woodScale = zoom * 2.1;
+      ctx.scale(woodScale, woodScale);
+      ctx.fillStyle = cachedWood.pattern;
+      const invW = 1 / woodScale;
+      ctx.fillRect(-cam.tx * invW - 8, -cam.ty * invW - 8, width * invW + 16, height * invW + 16);
+      ctx.restore();
     } else {
-      ctx.fillStyle = "#2b1d12";
+      ctx.fillStyle = "#362011";
       ctx.fillRect(0, 0, width, height);
     }
 
-    // 2) Draw parchment sheet clipped cleanly in world space with folded edges or oak table drop shadow.
+    // 2) Draw the SAME deckled parchment sheet & cast drop shadow on the oak desk.
+    // In `folded` mode, folded parchment under-flaps & edge crease folds sit visibly around the edges;
+    // in `wooden_table` mode, those flaps are fully unfolded flat to max atlas size!
     ctx.save();
     ctx.translate(cam.tx, cam.ty);
     ctx.scale(zoom, zoom);
 
-    if (surfaceMode === "wooden_table") {
-      const shadowOffset = Math.max(18, padX * 0.34);
-      ctx.save();
-      drawDeckledParchmentRectPath(
-        ctx,
-        sheetLeft + shadowOffset * 0.6,
-        sheetTop + shadowOffset,
-        sheetRight + shadowOffset * 1.15,
-        sheetBottom + shadowOffset * 1.35,
-        Math.max(8, padX * 0.08),
-      );
-      ctx.fillStyle = "rgba(12, 6, 2, 0.44)";
-      ctx.fill();
-      ctx.restore();
+    const shadowOffset = Math.max(18, padX * 0.34);
+    const wobble = Math.max(6, padX * 0.065);
+    const foldBand = Math.max(54, padX * 0.68);
 
-      ctx.save();
-      drawDeckledParchmentRectPath(
-        ctx,
-        sheetLeft + shadowOffset * 0.25,
-        sheetTop + shadowOffset * 0.45,
-        sheetRight + shadowOffset * 0.5,
-        sheetBottom + shadowOffset * 0.65,
-        Math.max(7, padX * 0.07),
-      );
-      ctx.fillStyle = "rgba(16, 8, 3, 0.32)";
-      ctx.fill();
-      ctx.restore();
+    // Unified cast drop shadow on the oak table
+    ctx.save();
+    drawDeckledParchmentRectPath(
+      ctx,
+      sheetLeft + shadowOffset * 0.6,
+      sheetTop + shadowOffset,
+      sheetRight + shadowOffset * 1.15,
+      sheetBottom + shadowOffset * 1.35,
+      wobble * 1.15,
+    );
+    ctx.fillStyle = "rgba(12, 6, 2, 0.44)";
+    ctx.fill();
+    ctx.restore();
 
-      ctx.save();
-      drawDeckledParchmentRectPath(
-        ctx,
-        sheetLeft,
-        sheetTop,
-        sheetRight,
-        sheetBottom,
-        Math.max(6, padX * 0.065),
-      );
-      ctx.clip();
-      if (cachedPat.pattern) {
-        ctx.save();
-        ctx.scale(1 / tileDpr, 1 / tileDpr);
-        ctx.fillStyle = cachedPat.pattern;
-        ctx.fillRect(
-          sheetLeft * tileDpr - 4,
-          sheetTop * tileDpr - 4,
-          (sheetRight - sheetLeft) * tileDpr + 8,
-          (sheetBottom - sheetTop) * tileDpr + 8,
-        );
-        ctx.restore();
-      } else {
-        ctx.fillStyle = "#e8dac0";
-        ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
-      }
-      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed);
-      ctx.restore();
+    ctx.save();
+    drawDeckledParchmentRectPath(
+      ctx,
+      sheetLeft + shadowOffset * 0.25,
+      sheetTop + shadowOffset * 0.45,
+      sheetRight + shadowOffset * 0.5,
+      sheetBottom + shadowOffset * 0.65,
+      wobble,
+    );
+    ctx.fillStyle = "rgba(16, 8, 3, 0.32)";
+    ctx.fill();
+    ctx.restore();
 
+    if (surfaceMode === "folded") {
+      // Tucked folded parchment under-flaps resting directly on the oak desk before unfolding
+      drawFoldedUnderFlaps(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
+    }
+
+    // Clip to the deckled parchment sheet and render crisp seamless vellum + world cartography
+    ctx.save();
+    drawDeckledParchmentRectPath(
+      ctx,
+      sheetLeft,
+      sheetTop,
+      sheetRight,
+      sheetBottom,
+      wobble,
+    );
+    ctx.clip();
+    if (cachedPat.pattern) {
       ctx.save();
-      drawDeckledParchmentRectPath(
-        ctx,
-        sheetLeft,
-        sheetTop,
-        sheetRight,
-        sheetBottom,
-        Math.max(6, padX * 0.065),
+      ctx.scale(1 / tileDpr, 1 / tileDpr);
+      ctx.fillStyle = cachedPat.pattern;
+      ctx.fillRect(
+        sheetLeft * tileDpr - 4,
+        sheetTop * tileDpr - 4,
+        (sheetRight - sheetLeft) * tileDpr + 8,
+        (sheetBottom - sheetTop) * tileDpr + 8,
       );
-      ctx.strokeStyle = "rgba(86, 56, 26, 0.72)";
-      ctx.lineWidth = Math.max(4, padX * 0.042);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(255, 248, 232, 0.36)";
-      ctx.lineWidth = Math.max(2, padX * 0.02);
-      ctx.stroke();
       ctx.restore();
     } else {
-      const foldBand = Math.max(54, padX * 0.68);
-      drawFoldedUnderFlaps(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
-      ctx.clip();
-      if (cachedPat.pattern) {
-        ctx.save();
-        ctx.scale(1 / tileDpr, 1 / tileDpr);
-        ctx.fillStyle = cachedPat.pattern;
-        ctx.fillRect(
-          sheetLeft * tileDpr - 4,
-          sheetTop * tileDpr - 4,
-          (sheetRight - sheetLeft) * tileDpr + 8,
-          (sheetBottom - sheetTop) * tileDpr + 8,
-        );
-        ctx.restore();
-      } else {
-        ctx.fillStyle = "#e8dac0";
-        ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
-      }
-      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed);
-      drawFoldedInnerCreases(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
-      ctx.restore();
+      ctx.fillStyle = "#e8dac0";
+      ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
     }
+    drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed, continentsPx);
+    if (surfaceMode === "folded") {
+      drawFoldedInnerCreases(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
+    }
+    ctx.restore();
+
+    // Crisp hand-cut deckled paper rim & warm bevel highlight against the oak table
+    ctx.save();
+    drawDeckledParchmentRectPath(
+      ctx,
+      sheetLeft,
+      sheetTop,
+      sheetRight,
+      sheetBottom,
+      wobble,
+    );
+    ctx.strokeStyle = "rgba(86, 56, 26, 0.72)";
+    ctx.lineWidth = Math.max(4, padX * 0.042);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(255, 248, 232, 0.36)";
+    ctx.lineWidth = Math.max(2, padX * 0.02);
+    ctx.stroke();
+    ctx.restore();
 
     ctx.restore();
   } else if (cachedPat.pattern) {
@@ -1280,7 +1302,7 @@ export function renderParchment(
       ctx.save();
       ctx.translate(cam.tx, cam.ty);
       ctx.scale(zoom, zoom);
-      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed);
+      drawWorldCartographicLayer(ctx, sheetBounds, worldStage, seed, continentsPx);
       ctx.restore();
     }
   } else {

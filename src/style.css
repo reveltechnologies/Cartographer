@@ -475,14 +475,39 @@ body {
   pointer-events: auto;
 }
 
-/* Keep background-free ink HUD readable even when resting over the dark oak wooden table edge */
-[data-surface-mode="wooden_table"] .parchment-resource-hud,
-[data-surface-mode="folded"] .parchment-resource-hud,
-[data-surface-mode="wooden_table"] .parchment-tool-dock,
-[data-surface-mode="folded"] .parchment-tool-dock,
-[data-surface-mode="wooden_table"] .fullscreen-btn,
-[data-surface-mode="folded"] .fullscreen-btn {
-  filter: drop-shadow(0 0 4px rgba(246, 237, 214, 0.88)) drop-shadow(0 0 1px rgba(246, 237, 214, 0.95));
+/* Over dark oak wooden table at World-Map zoom: crisp warm-parchment ink with zero white glow halo */
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-res-value,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-res-value {
+  color: #e6d8b8;
+  text-shadow: 0 1px 2px rgba(10, 5, 2, 0.72);
+}
+
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-ledger-sandbox,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-ledger-sandbox {
+  color: #b7c995;
+  border-left-color: rgba(230, 216, 184, 0.34);
+  text-shadow: 0 1px 2px rgba(10, 5, 2, 0.72);
+}
+
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-res-icon,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-res-icon,
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-icon,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-icon,
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-glyph-btn,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-glyph-btn,
+[data-surface-mode="wooden_table"][data-map-lod="world"] .fullscreen-btn .icon,
+[data-surface-mode="folded"][data-map-lod="world"] .fullscreen-btn .icon {
+  filter: invert(0.84) sepia(0.24) saturate(0.75) drop-shadow(0 1px 1.5px rgba(10, 5, 2, 0.65));
+}
+
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-btn::before,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-btn::before {
+  filter: invert(0.86) sepia(0.24);
+}
+
+[data-surface-mode="wooden_table"][data-map-lod="world"] .parchment-dock-divider,
+[data-surface-mode="folded"][data-map-lod="world"] .parchment-dock-divider {
+  background: rgba(230, 216, 184, 0.34);
 }
 
 .parchment-res-counter {
@@ -3186,6 +3211,23 @@ body {
   stroke-width: 2.1px;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.parchment-town-crown {
+  stroke: #1a0e05;
+  stroke-width: 2.0px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.parchment-town-banner-crown {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease;
+}
+
+[data-map-lod="overview"] .parchment-town-banner-crown {
+  opacity: 0.96;
 }
 
 .parchment-town-world-label {

@@ -168,7 +168,6 @@ import { renderHandInkedFrame } from "./handInkedFrame";
 import {
   applyCapitalOrWorldUpgrade,
   applyTownSizeUpgrade,
-  areContinentsUnlocked,
   buildContinentCoastlineSvgPaths,
   buildTownBorderSvgPaths,
   CHART_CONTINENT_COST,
@@ -176,6 +175,7 @@ import {
   computeRealmCapacityBonus,
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
+  evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
   findTownContainingPoint,
@@ -188,9 +188,11 @@ import {
   getNextTownSizeUpgrade,
   getParchmentSurfaceMode,
   getTownBounds,
+  getVisiblePenModesForZoomTier,
   getWorldStageBoundary,
   getWorldStageLabel,
   hashTownSeed,
+  isPointInOpenSea,
   isPointInWilderness,
   isRectFullyInsideAnyTown,
   isTownOverviewLod,
@@ -6317,22 +6319,28 @@ export function createParchmentLayer({
         );
         const bannerScale = document.createElementNS(SVG_NS, "g");
         bannerScale.setAttribute("class", "parchment-map-pin-scale");
+        if (town.isCapital) {
+          // Hand-inked royal crown sitting right above the Capital town's name
+          const bannerCrown = document.createElementNS(SVG_NS, "path");
+          bannerCrown.setAttribute("class", "parchment-town-crown parchment-town-banner-crown");
+          bannerCrown.setAttribute("fill", "none");
+          bannerCrown.setAttribute(
+            "d",
+            "M -9 -26 L -11 -35 L -5 -30 L 0 -37 L 5 -30 L 11 -35 L 9 -26 Z M -9 -23.5 H 9",
+          );
+          bannerScale.appendChild(bannerCrown);
+        }
         const title = document.createElementNS(SVG_NS, "text");
         title.setAttribute("class", "parchment-town-banner-label");
         title.setAttribute("x", "0");
         title.setAttribute("y", "-10");
         title.setAttribute("text-anchor", "middle");
-        const tierBadge = town.isCapital
-          ? town.capitalTier > 0
-            ? `★ ${town.name} · Capital ${town.capitalTier}/3`
-            : `★ ${town.name}`
-          : town.name;
-        title.textContent = tierBadge;
+        title.textContent = town.name;
         bannerScale.appendChild(title);
         bannerPin.appendChild(bannerScale);
         g.appendChild(bannerPin);
 
-        // Iconic hand-inked medieval World-Map Emblem + proud serif name (shown cleanly at world-map zoom!)
+        // Iconic hand-inked medieval World-Map Emblem + proud serif name (with Royal Crown on top for Capital!)
         const worldPin = document.createElementNS(SVG_NS, "g");
         worldPin.setAttribute("class", "parchment-town-world-pin");
         worldPin.setAttribute(
@@ -6342,20 +6350,32 @@ export function createParchmentLayer({
         const pinScale = document.createElementNS(SVG_NS, "g");
         pinScale.setAttribute("class", "parchment-map-pin-scale");
 
+        if (town.isCapital) {
+          // Crisp hand-inked medieval Royal Crown floating above the Capital town emblem
+          const worldCrown = document.createElementNS(SVG_NS, "path");
+          worldCrown.setAttribute("class", "parchment-town-crown");
+          worldCrown.setAttribute("fill", "none");
+          worldCrown.setAttribute(
+            "d",
+            "M -9 -17 L -11 -26 L -5 -21 L 0 -28 L 5 -21 L 11 -26 L 9 -17 Z M -9 -14.5 H 9",
+          );
+          pinScale.appendChild(worldCrown);
+        }
+
         const emblemPath = document.createElementNS(SVG_NS, "path");
         emblemPath.setAttribute("class", "parchment-town-world-emblem");
         emblemPath.setAttribute("fill", "none");
         if (town.isCapital) {
-          // Hand-inked medieval Royal Keep with crenellated towers, arched gate & royal pennant
+          // Hand-inked medieval Royal Keep with crenellated towers & arched gate
           emblemPath.setAttribute(
             "d",
-            "M -15 8 H 15 M -12 8 V -6 H -8 V -3 H -5 V -11 H 5 V -3 H 8 V -6 H 12 V 8 M -4 8 V 1 Q 0 -3 4 1 V 8 M 0 -11 V -19 L 8 -16 L 0 -13",
+            "M -15 8 H 15 M -12 8 V -6 H -8 V -3 H -5 V -10 H 5 V -3 H 8 V -6 H 12 V 8 M -4 8 V 1 Q 0 -3 4 1 V 8",
           );
         } else {
-          // Hand-inked medieval Walled Town marker (cartographer ring + twin spires)
+          // Hand-inked medieval Walled Town marker (twin spires + ground flourish)
           emblemPath.setAttribute(
             "d",
-            "M -11 7 H 11 M -8 7 V -2 L -4 -8 L 0 -2 V 7 M 1 7 V -4 L 5 -10 L 9 -4 V 7 M -13 11 Q 0 13 13 11",
+            "M -11 7 H 11 M -8 7 V -2 L -4 -8 L 0 -2 V 7 M 1 7 V -4 L 5 -10 L 9 -4 V 7",
           );
         }
         pinScale.appendChild(emblemPath);
@@ -6368,15 +6388,15 @@ export function createParchmentLayer({
             : "parchment-town-world-label",
         );
         worldLabel.setAttribute("x", "0");
-        worldLabel.setAttribute("y", town.isCapital ? "25" : "23");
+        worldLabel.setAttribute("y", town.isCapital ? "26" : "24");
         worldLabel.setAttribute("text-anchor", "middle");
-        worldLabel.textContent = town.isCapital ? `★ ${town.name}` : town.name;
+        worldLabel.textContent = town.name;
         pinScale.appendChild(worldLabel);
 
         const underline = document.createElementNS(SVG_NS, "path");
         underline.setAttribute("class", "parchment-town-world-underline");
         underline.setAttribute("fill", "none");
-        underline.setAttribute("d", "M -26 29 Q 0 26.5 26 29");
+        underline.setAttribute("d", "M -28 33 Q 0 30.5 28 33");
         pinScale.appendChild(underline);
 
         worldPin.appendChild(pinScale);
@@ -6473,7 +6493,7 @@ export function createParchmentLayer({
           : getNextTownSizeUpgrade(town);
 
         townDockTitle.textContent = town.isCapital
-          ? `★ ${town.name} (Main Town)`
+          ? `${town.name} · Royal Seat`
           : town.name;
         const capInfo =
           town.isCapital && isWildernessUnlocked(realmState.worldStage)
@@ -6817,12 +6837,14 @@ export function createParchmentLayer({
     ev.stopPropagation();
     if (!pendingTownFound) return;
     const { centerX, centerY } = pendingTownFound;
-    // Re-validate strict max level-2 clearance right before committing.
+    // Re-validate strict max level-2 clearance + continent land check right before committing.
     const recheck = validateNewTownPlacement(
       centerX,
       centerY,
       realmState.towns,
       targetBoundary,
+      undefined,
+      realmState.continents,
     );
     if (!recheck.valid) {
       showStatusMessage(
@@ -6926,6 +6948,9 @@ export function createParchmentLayer({
     questContinentDone = true;
     syncFoundingBanner();
     renderContinentsLayer();
+    // Immediately repaint parchment canvas so land grass/rocks clip inside the new continent and open sea shows waves only!
+    const { width: contW, height: contH } = getStageSize();
+    syncWorldAndParchmentTransform(contW, contH);
     selectContinent(newContinent.id);
     emitProgressionChange();
     showStatusMessage(
@@ -6965,24 +6990,23 @@ export function createParchmentLayer({
   };
 
   const syncPenModeUi = (): void => {
-    const canFoundTown =
-      progression.sandboxMode || isWildernessUnlocked(realmState.worldStage);
-    const canChartContinent =
-      progression.sandboxMode || areContinentsUnlocked(realmState.worldStage);
-    if (activePenMode === "town" && !canFoundTown) {
-      activePenMode = "structure";
+    const zoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const visibleModes = getVisiblePenModesForZoomTier(
+      zoomTier,
+      realmState.worldStage,
+      progression.sandboxMode,
+    );
+    const visibleSet = new Set<InkPenMode>(visibleModes);
+
+    // Dynamically switch active pen mode if zooming into a tier where the previous mode isn't offered.
+    if (!visibleSet.has(activePenMode)) {
+      activePenMode = visibleModes[0] ?? "nature";
     }
-    if (activePenMode === "continent" && !canChartContinent) {
-      activePenMode = "structure";
-    }
+
     stage.dataset["penMode"] = activePenMode;
     artLayer.dataset["penMode"] = activePenMode;
     for (const [mode, btn] of penModeButtons.entries()) {
-      if (mode === "town") {
-        btn.hidden = !canFoundTown;
-      } else if (mode === "continent") {
-        btn.hidden = !canChartContinent;
-      }
+      btn.hidden = !visibleSet.has(mode);
       const active = mode === activePenMode;
       btn.dataset["active"] = active ? "true" : "false";
       btn.setAttribute("aria-checked", String(active));
@@ -8633,6 +8657,12 @@ export function createParchmentLayer({
     zoom: number,
   ) => {
     const surfaceMode = getParchmentSurfaceMode(realmState.worldStage);
+    const continentsPx =
+      realmState.continents.length > 0
+        ? realmState.continents.map((c) =>
+            c.points.map((pt) => ({ x: pt.x * stageW, y: pt.y * stageH })),
+          )
+        : undefined;
     return {
       camera: { tx, ty, zoom },
       surfaceMode,
@@ -8643,6 +8673,7 @@ export function createParchmentLayer({
         right: renderedBoundary.maxX * stageW,
         bottom: renderedBoundary.maxY * stageH,
       },
+      ...(continentsPx ? { continentsPx } : {}),
     };
   };
 
@@ -8735,6 +8766,9 @@ export function createParchmentLayer({
       } else {
         zoomTierCaption.hidden = true;
       }
+      // Dynamically update available Ink Pen categories for the active zoom tier!
+      syncPenModeUi();
+      syncPenBusyUi();
       // Refresh creation overlays & marquee when crossing a zoom scale tier.
       if (pendingRegion && !pendingRegion.generating) {
         positionRegionControls(pendingRegion.rect);
@@ -12825,11 +12859,22 @@ export function createParchmentLayer({
         (worldTargetRect.left + worldTargetRect.width * 0.5) / Math.max(1, stageW);
       const regionCenterY =
         (worldTargetRect.top + worldTargetRect.height * 0.5) / Math.max(1, stageH);
+      const isInOpenSea = isPointInOpenSea(
+        regionCenterX,
+        regionCenterY,
+        realmState,
+      );
       const isInWilderness =
-        paintZoomTier === "world" ||
-        isPointInWilderness(regionCenterX, regionCenterY, realmState);
+        !isInOpenSea &&
+        (paintZoomTier === "world" ||
+          isPointInWilderness(regionCenterX, regionCenterY, realmState));
+      const placementZone: "town" | "wilderness" | "sea" = isInOpenSea
+        ? "sea"
+        : isInWilderness
+          ? "wilderness"
+          : "town";
 
-      // Run Gemini first so it validates medieval theme, wilderness suitability, classifies the player's true intent,
+      // Run Gemini first so it validates medieval theme, wilderness/sea suitability, classifies the player's true intent,
       // decides common-sense sizing & door anchors, and shapes a strict 2D front-view prompt.
       const evalResult = evaluateStructure
         ? await evaluateStructure({
@@ -12845,7 +12890,7 @@ export function createParchmentLayer({
               ? { existingCategories: existingCatalogCategories }
               : {}),
             ...(isFoundingMainBuilding ? { isMainBuilding: true } : {}),
-            placementZone: isInWilderness ? "wilderness" : "town",
+            placementZone,
           }).catch(() => undefined)
         : undefined;
 
@@ -12882,18 +12927,33 @@ export function createParchmentLayer({
         const warnMsg =
           rawEvaluation.themeWarning?.trim() ||
           localThemeCheck.warning ||
-          (isInWilderness
-            ? "Wilderness only allows natural features (forests, lakes, mountains, groves). Place buildings inside a town or found a new town first."
-            : "Outside the medieval realm: try a medieval structure, fantasy landmark, or medieval-era workshop.");
+          (isInOpenSea
+            ? "Open sea requires maritime features (ships, sea monsters, reefs) or land features on an island (e.g. 'tree on a small island')."
+            : isInWilderness
+              ? "Wilderness only allows natural features (forests, lakes, mountains, groves). Place buildings inside a town or found a new town first."
+              : "Outside the medieval realm: try a medieval structure, fantasy landmark, or medieval-era workshop.");
         restoreDraftAfterGenerationError(
           gen,
-          isInWilderness ? "Wilderness rule" : "Off-theme",
+          isInOpenSea ? "Open sea rule" : isInWilderness ? "Wilderness rule" : "Off-theme",
           warnMsg,
         );
         return;
       }
 
-      if (isInWilderness) {
+      if (isInOpenSea) {
+        const seaCheck = evaluateSeaPlacementFallback(
+          rawText || rawEvaluation.inferredSubject?.trim() || fallbackSubject,
+        );
+        if (!seaCheck.allowed) {
+          restoreDraftAfterGenerationError(
+            gen,
+            "Open sea rule",
+            seaCheck.warning ||
+              "Open sea cannot hold bare land features — draw inside a continent or add an island base (e.g. 'tree on a small island').",
+          );
+          return;
+        }
+      } else if (isInWilderness) {
         const wildCheck = evaluateWildernessNatureFallback(
           rawEvaluation.inferredSubject?.trim() || rawText || fallbackSubject,
           rawEvaluation.category,
@@ -13827,6 +13887,8 @@ export function createParchmentLayer({
         startWorld.y,
         realmState.towns,
         targetBoundary,
+        undefined,
+        realmState.continents,
       );
       townHoverPreview = { centerX: startWorld.x, centerY: startWorld.y, check };
       renderTownsLayer();
@@ -13939,7 +14001,14 @@ export function createParchmentLayer({
       const sx = clamp(event.clientX - stageRect.left, 0, stageRect.width);
       const sy = clamp(event.clientY - stageRect.top, 0, stageRect.height);
       const w = screenToWorldNorm(sx, sy, camera, stageRect.width, stageRect.height);
-      const check = validateNewTownPlacement(w.x, w.y, realmState.towns, targetBoundary);
+      const check = validateNewTownPlacement(
+        w.x,
+        w.y,
+        realmState.towns,
+        targetBoundary,
+        undefined,
+        realmState.continents,
+      );
       townHoverPreview = { centerX: w.x, centerY: w.y, check };
       renderTownsLayer();
       return;

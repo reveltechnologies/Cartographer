@@ -270,6 +270,7 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "- Cartographer is set in a medieval world. ALLOW authentic medieval architecture, towns, castles, crafts, nature, classic medieval fantasy (fairies, dragons, wizards, enchanted trees, rune portals, healing springs, golems), AND occasional eccentric medieval-adapted tinkerers/inventors (such as a medieval Tesla-like brass-coil lightning workshop or Da Vinci-style wooden workshop) framed in stone, timber, parchment, and brass.",
   "- REJECT (set themeAllowed: false) clearly anachronistic modern/sci-fi tech or blatantly absurd off-theme requests that break the medieval world (e.g. skyscrapers, parking garages, neon malls, cars/trucks/highways, nuclear plants, airplanes, fighter jets, tanks, assault rifles, smartphones, computers, server farms, spaceships, internet memes, or nonsensical gibberish).",
   "- WILDERNESS ZONE RULE: When Placement Zone is 'wilderness' (outside town borders), ONLY natural medieval landscape features are suitable (trees, forests, ancient oaks, pine groves, mountains, hills, cliffs, rivers, lakes, ponds, waterfalls, caves, boulders, wild meadows, swamps, enchanted glades, natural springs, standing stones). If the player tries to place an urban town building (tavern, cottage, house, blacksmith, castle, market stall, guildhall, shop, etc.) in wilderness, set themeAllowed: false and write a clear themeWarning instructing them to place buildings inside a town or found a new town first.",
+  "- OPEN SEA ZONE RULE: When Placement Zone is 'sea' (open water outside charted continents), ONLY maritime/oceanic features OR land features explicitly resting on an island/islet/atoll are suitable (ships, galleons, sea serpents, krakens, whales, whirlpools, reefs, rocky lighthouses, small islands, 'tree on an island', 'island with castle', 'volcanic isle'). If the player tries to place a bare land-only object directly on open water without an island base (e.g. a plain 'tree', 'oak forest', 'tavern', 'cottage', 'hill' with no island/isle/atoll), set themeAllowed: false and write a clear themeWarning explaining that open sea requires a maritime feature or an island base (e.g. 'tree on a small island').",
   "- When themeAllowed is false, write a clear, polite 1-sentence themeWarning (max 135 chars) explaining why it is outside the medieval realm and suggesting a fitting medieval alternative. When themeAllowed is true, leave themeWarning empty.",
   "STRICT 2D FRONT PERSPECTIVE (CRITICAL):",
   "- Every drawingPrompt MUST depict a STRICTLY FLAT 2D ORTHOGRAPHIC FRONT-FACING ELEVATION VIEW (straight-on front facade, level ground line, front doorway facing directly forward). NEVER describe 3D angles, diagonal/three-quarter tilts, isometric projections, vanishing points, or far/distant foreshortening!",
@@ -1691,7 +1692,11 @@ export class GeminiNpcCompiler {
         ? [
             "Placement Zone: WILDERNESS (outside any town border). Enforce wilderness suitability: allow natural features (forests, trees, mountains, lakes, rivers, waterfalls, cliffs, caves, meadows, enchanted groves, standing stones) with category='nature' and concealsInside=false; REJECT urban buildings/houses/shops/taverns/castles with themeAllowed=false and a polite themeWarning.",
           ]
-        : []),
+        : request.placementZone === "sea"
+          ? [
+              "Placement Zone: OPEN SEA (outside all charted continents). Enforce sea suitability: allow ships, sea creatures/monsters, whirlpools, reefs, rocky lighthouses, islands, OR any land feature explicitly resting on an island/islet/atoll (e.g. 'tree on a small island'). REJECT bare land-only objects on open water (like a plain tree, forest, or town building with no island base) by setting themeAllowed=false with a helpful themeWarning.",
+            ]
+          : []),
       ...(validatedImage
         ? ["Reference Sketch: Attached inline. Faithfully identify what the player sketched (nature, structure, landmark, or creative) without forcing a house or building onto non-building sketches."]
         : []),

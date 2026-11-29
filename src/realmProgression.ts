@@ -320,13 +320,15 @@ export function getWorldStageLabel(stage: WorldMapStage): string {
   }
 }
 
+export const DEFAULT_CAPITAL_TOWN_NAME = "Aldervale";
+
 export function createInitialRealmState(): RealmProgressionState {
   return {
     worldStage: "town_0",
     towns: [
       {
         id: "town-capital",
-        name: "Capital",
+        name: DEFAULT_CAPITAL_TOWN_NAME,
         centerX: 0.5,
         centerY: 0.5,
         sizeTier: 0,
@@ -491,6 +493,54 @@ export function computeViewportNormalizedAreaRatio(
   return Number(Math.min(0.85, Math.max(0.005, raw)).toFixed(4));
 }
 
+export function isPointInOpenSea(
+  x: number,
+  y: number,
+  state: Readonly<RealmProgressionState>,
+): boolean {
+  if (state.continents.length === 0) {
+    return false;
+  }
+  if (findTownContainingPoint(x, y, state.towns) !== undefined) {
+    return false;
+  }
+  return findContinentAtPoint(x, y, state.continents) === undefined;
+}
+
+export function getVisiblePenModesForZoomTier(
+  zoomTier: MapZoomTier,
+  worldStage: WorldMapStage,
+  sandboxMode = false,
+): ReadonlyArray<"structure" | "road" | "nature" | "landmark" | "town" | "continent"> {
+  const canTown = sandboxMode || isWildernessUnlocked(worldStage);
+  const canContinent = sandboxMode || areContinentsUnlocked(worldStage);
+
+  if (zoomTier === "world") {
+    return [
+      ...(canContinent ? (["continent"] as const) : []),
+      "nature",
+      "landmark",
+      ...(canTown ? (["town"] as const) : []),
+    ];
+  }
+  if (zoomTier === "overview") {
+    return [
+      "nature",
+      "road",
+      ...(canTown ? (["town"] as const) : []),
+      ...(canContinent ? (["continent"] as const) : []),
+    ];
+  }
+  // Detail / Town zoom
+  return [
+    "structure",
+    "road",
+    "nature",
+    "landmark",
+    ...(canTown ? (["town"] as const) : []),
+  ];
+}
+
 export function checkPenModeForZoomTier(
   penMode: "structure" | "road" | "nature" | "landmark" | "town" | "continent",
   zoomTier: MapZoomTier,
@@ -544,9 +594,23 @@ export function validateNewTownPlacement(
   existingTowns: ReadonlyArray<TownRecord>,
   playableBoundary: Readonly<LevelBoundary>,
   clearanceGap = TOWN_CLEARANCE_GAP,
+  continents: ReadonlyArray<ContinentRecord> = [],
 ): NewTownPlacementCheck {
   const candidateBaseBounds = getTownBounds({ centerX, centerY, sizeTier: 0 }, 0);
   const candidateMaxBounds = getTownBounds({ centerX, centerY, sizeTier: 2 }, 2);
+
+  if (
+    continents.length > 0 &&
+    findContinentAtPoint(centerX, centerY, continents) === undefined
+  ) {
+    return {
+      valid: false,
+      reason:
+        "Cannot found a town in the open sea — place it inside a charted continent.",
+      candidateBaseBounds,
+      candidateMaxBounds,
+    };
+  }
 
   const borderInset = 0.015;
   if (
@@ -1090,6 +1154,28 @@ export function evaluateWildernessNatureFallback(
     };
   }
   return { allowed: true };
+}
+
+const SEA_MARITIME_OR_ISLAND_RE =
+  /\b(island|isle|islet|atoll|archipelago|reef|shoal|sandbar|ship|galleon|caravel|boat|vessel|fleet|sail|sailing|brig|frigate|sloop|raft|kraken|sea\s*monster|serpent|leviathan|whale|dolphin|shark|mermaid|siren|whirlpool|maelstrom|wave|lighthouse|buoy|wreck|shipwreck|iceberg|sea\s*stack|sea\s*rock|coral|floating)\b/i;
+
+/**
+ * Local fallback validator for placements in the open sea outside charted continents.
+ * Rejects bare land-only objects (e.g. a plain tree or building floating on water)
+ * while permitting maritime subjects OR land features explicitly placed on an island/islet.
+ */
+export function evaluateSeaPlacementFallback(subject: string): WildernessNatureCheck {
+  const clean = subject.trim();
+  if (!clean) {
+    return { allowed: true };
+  }
+  if (SEA_MARITIME_OR_ISLAND_RE.test(clean)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    warning: `Open sea cannot hold "${clean}" directly on water — place it inside a continent, or put it on an island (e.g. "${clean} on a small island") or chart a ship/sea creature.`,
+  };
 }
 
 /**

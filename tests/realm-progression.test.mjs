@@ -13,6 +13,8 @@ import {
   checkPenModeForZoomTier,
   computeViewportNormalizedAreaRatio,
   createInitialRealmState,
+  DEFAULT_CAPITAL_TOWN_NAME,
+  evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
   findTownContainingPoint,
@@ -23,7 +25,9 @@ import {
   getNextTownSizeUpgrade,
   getParchmentSurfaceMode,
   getTownBounds,
+  getVisiblePenModesForZoomTier,
   getWorldStageBoundary,
+  isPointInOpenSea,
   isPointInWilderness,
   isTownOverviewLod,
   isWildernessUnlocked,
@@ -116,7 +120,7 @@ test("founding new level-1 towns enforces max level-2 clearance math for both ex
     wildBounds,
   );
   assert.equal(tooClose.valid, false);
-  assert.equal(tooClose.conflictingTownName, "Capital");
+  assert.equal(tooClose.conflictingTownName, DEFAULT_CAPITAL_TOWN_NAME);
   assert.ok(tooClose.reason?.includes("max level-2"));
 
   // Placing cleanly beyond max level-2 width + clearance gap succeeds
@@ -280,7 +284,7 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(layerSrc.includes("executeTownOrWorldUpgrade"));
   assert.ok(layerSrc.includes("validateNewTownPlacement"));
   assert.ok(layerSrc.includes("validateClosedContinentLoop"));
-  assert.ok(layerSrc.includes("placementZone: isInWilderness"));
+  assert.ok(layerSrc.includes("isPointInOpenSea"));
   assert.ok(parchmentSrc.includes("drawFoldedInnerCreases"));
   assert.ok(parchmentSrc.includes("getOrCreateWoodTableTile"));
   assert.ok(cssSrc.includes('[data-town-overview="true"]'));
@@ -308,4 +312,35 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.equal(checkPenModeForZoomTier("town", "world", "continents").allowed, true);
   assert.equal(checkPenModeForZoomTier("road", "overview", "wilderness_5x").allowed, true);
   assert.equal(checkPenModeForZoomTier("structure", "overview", "wilderness_5x").allowed, false);
+
+  // Dynamic Ink Pen categories hide irrelevant modes per zoom tier
+  assert.equal(getVisiblePenModesForZoomTier("world", "continents").includes("structure"), false);
+  assert.equal(getVisiblePenModesForZoomTier("world", "continents").includes("continent"), true);
+  assert.equal(getVisiblePenModesForZoomTier("detail", "continents").includes("structure"), true);
+
+  // Open sea validation rejects bare trees on water while allowing trees on islands or ships
+  assert.equal(evaluateSeaPlacementFallback("oak tree").allowed, false);
+  assert.equal(evaluateSeaPlacementFallback("tree on a small island").allowed, true);
+  assert.equal(evaluateSeaPlacementFallback("medieval galleon ship").allowed, true);
+  assert.equal(evaluateSeaPlacementFallback("sea serpent").allowed, true);
+
+  // Check open-sea detection outside charted continents
+  const seaState = createInitialRealmState();
+  seaState.continents.push({
+    id: "c1",
+    name: "Valoria",
+    points: [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 1, y: 1 },
+      { x: 0, y: 1 },
+      { x: 0, y: 0 },
+    ],
+    centroid: { x: 0.5, y: 0.5 },
+    bounds: { minX: 0, maxX: 1, minY: 0, maxY: 1, width: 1, height: 1 },
+    createdAt: 1,
+  });
+  assert.equal(isPointInOpenSea(0.5, 0.5, seaState), false);
+  assert.equal(isPointInOpenSea(2.2, 2.2, seaState), true);
+  assert.equal(layerSrc.includes("placementZone,"), true);
 });
