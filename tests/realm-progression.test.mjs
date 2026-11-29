@@ -10,11 +10,15 @@ import {
   areContinentsUnlocked,
   buildContinentCoastlineSvgPaths,
   buildTownBorderSvgPaths,
+  checkPenModeForZoomTier,
+  computeViewportNormalizedAreaRatio,
   createInitialRealmState,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
   findTownContainingPoint,
   getCapitalTown,
+  getEffectivePaintScale,
+  getMapZoomTier,
   getNextCapitalOrWorldUpgrade,
   getNextTownSizeUpgrade,
   getParchmentSurfaceMode,
@@ -282,4 +286,26 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(cssSrc.includes('[data-town-overview="true"]'));
   assert.ok(cssSrc.includes(".parchment-realm-confirm-card[hidden]"));
   assert.ok(cssSrc.includes(".parchment-realm-dock[hidden]"));
+
+  // Zoom-tier native canvas behavior: each zoom tier acts as its own working scale
+  assert.equal(getMapZoomTier(1.2, "continents"), "detail");
+  assert.equal(getMapZoomTier(0.45, "continents"), "overview");
+  assert.equal(getMapZoomTier(0.14, "continents"), "world");
+
+  assert.equal(getEffectivePaintScale("detail", "town"), "town");
+  assert.equal(getEffectivePaintScale("overview", "town"), "region");
+  assert.equal(getEffectivePaintScale("world", "town"), "continent");
+
+  // Dragging a 200x150 screen-px box at 0.12 world zoom (1667x1250 world px) normalizes to ~3% viewport area, not >100%!
+  const worldArea = computeViewportNormalizedAreaRatio(1667, 1250, 1280, 800, 0.12);
+  assert.ok(worldArea > 0.02 && worldArea < 0.05);
+
+  // Smaller town tools are gated at higher zoom tiers while native tier tools remain allowed
+  assert.equal(checkPenModeForZoomTier("structure", "world", "continents").allowed, false);
+  assert.equal(checkPenModeForZoomTier("road", "world", "continents").allowed, false);
+  assert.equal(checkPenModeForZoomTier("continent", "world", "continents").allowed, true);
+  assert.equal(checkPenModeForZoomTier("nature", "world", "continents").allowed, true);
+  assert.equal(checkPenModeForZoomTier("town", "world", "continents").allowed, true);
+  assert.equal(checkPenModeForZoomTier("road", "overview", "wilderness_5x").allowed, true);
+  assert.equal(checkPenModeForZoomTier("structure", "overview", "wilderness_5x").allowed, false);
 });

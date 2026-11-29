@@ -172,14 +172,18 @@ import {
   buildContinentCoastlineSvgPaths,
   buildTownBorderSvgPaths,
   CHART_CONTINENT_COST,
+  checkPenModeForZoomTier,
   computeRealmCapacityBonus,
+  computeViewportNormalizedAreaRatio,
   createInitialRealmState,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
   findTownContainingPoint,
   FOUND_TOWN_COST,
   getCapitalTown,
+  getEffectivePaintScale,
   getMapScaleForWorldStage,
+  getMapZoomTier,
   getNextCapitalOrWorldUpgrade,
   getNextTownSizeUpgrade,
   getParchmentSurfaceMode,
@@ -198,6 +202,7 @@ import {
   validateClosedContinentLoop,
   validateNewTownPlacement,
   type ContinentRecord,
+  type MapZoomTier,
   type NewTownPlacementCheck,
   type RealmProgressionState,
   type RealmUpgradeAction,
@@ -238,6 +243,8 @@ export interface PlaceSvgInput {
   npcRole?: string;
   role: ParchmentLayerRole;
   scaleLevel?: MapScale;
+  /** Zoom scale tier at which this item was created ("detail" town, "overview" region, "world" continent). */
+  scaleTier?: MapZoomTier;
   tier?: number;
   cacheKey?: string;
   monochromeInk?: boolean;
@@ -391,6 +398,7 @@ interface ParchmentItemState {
   npcRole: string | undefined;
   role: ParchmentLayerRole;
   scaleLevel: MapScale;
+  scaleTier: MapZoomTier;
   tier: number;
   cacheKey: string | undefined;
   monochromeInk: boolean;
@@ -464,6 +472,7 @@ interface PendingPreviewState {
   npcRole: string | undefined;
   role: ParchmentLayerRole;
   scaleLevel: MapScale;
+  scaleTier?: MapZoomTier;
   tier: number;
   cacheKey: string | undefined;
   rawSvg: string;
@@ -737,6 +746,8 @@ export function computeCommonSensePreviewBounds(input: {
   stageHeight: number;
   drawnRect?: RectBox;
   promptText?: string;
+  /** Active camera zoom when painting; when < 1, scales canvas sizing natively to that zoom tier. */
+  canvasZoom?: number;
 }): {
   regionBounds?: { widthRatio: number; heightRatio: number };
   scale: number;
@@ -744,6 +755,10 @@ export function computeCommonSensePreviewBounds(input: {
   const safeW = Math.max(input.stageWidth, 1);
   const safeH = Math.max(input.stageHeight, 1);
   const ratio = Math.max(0.15, Math.min(8, input.aspectRatio || 1));
+  const zoomScaleFactor =
+    input.canvasZoom !== undefined && input.canvasZoom < 0.98
+      ? 1 / Math.max(0.07, input.canvasZoom)
+      : 1;
 
   if (input.role === "npc") {
     const scale = clamp(input.recommendedScale ?? 0.72, 0.35, 2.0);
@@ -754,8 +769,8 @@ export function computeCommonSensePreviewBounds(input: {
     if (input.drawnRect) {
       return {
         regionBounds: {
-          widthRatio: Math.max(36, input.drawnRect.width) / safeW,
-          heightRatio: Math.max(36, input.drawnRect.height) / safeH,
+          widthRatio: Math.max(36 * zoomScaleFactor, input.drawnRect.width) / safeW,
+          heightRatio: Math.max(36 * zoomScaleFactor, input.drawnRect.height) / safeH,
         },
         scale: 1,
       };
@@ -764,16 +779,26 @@ export function computeCommonSensePreviewBounds(input: {
   }
 
   // Structure / landmark / nature: combine Gemini's common-sense map scale with
-  // the drawn footprint (giving strong weight to explicit modifiers like "giant" / "tiny").
+  // the drawn footprint, scaled natively to the active zoom tier so Regional/World
+  // painting behaves like a fresh canvas rather than tiny town pixels.
   const recScale = clamp(input.recommendedScale ?? 1.0, 0.45, 2.2);
-  const baseSpan = Math.min(safeW, safeH) * STRUCTURE_BASE_STAGE_FRACTION;
+  const baseSpan =
+    Math.min(safeW, safeH) * STRUCTURE_BASE_STAGE_FRACTION * zoomScaleFactor;
   const recommendedSpan = baseSpan * recScale;
   const hasExplicitSize = EXPLICIT_SIZE_MODIFIER_RE.test(input.promptText ?? "");
 
   let targetSpan = recommendedSpan;
   if (input.drawnRect) {
     const drawnSpan = Math.max(input.drawnRect.width, input.drawnRect.height);
-    const weight = hasExplicitSize ? 0.88 : 0.65;
+    // At Regional/World zoom, honor the player's drawn footprint more strongly so grand features fit where drawn.
+    const weight =
+      zoomScaleFactor > 1.2
+        ? hasExplicitSize
+          ? 0.55
+          : 0.3
+        : hasExplicitSize
+          ? 0.88
+          : 0.65;
     targetSpan = recommendedSpan * weight + drawnSpan * (1 - weight);
   }
 
@@ -787,8 +812,8 @@ export function computeCommonSensePreviewBounds(input: {
     width = height * ratio;
   }
 
-  const maxW = safeW * 0.64;
-  const maxH = safeH * 0.68;
+  const maxW = safeW * 0.64 * zoomScaleFactor;
+  const maxH = safeH * 0.68 * zoomScaleFactor;
   if (width > maxW) {
     const k = maxW / width;
     width *= k;
@@ -799,8 +824,9 @@ export function computeCommonSensePreviewBounds(input: {
     width *= k;
     height *= k;
   }
-  width = Math.max(48, width);
-  height = Math.max(48, height);
+  const minSpan = 48 * zoomScaleFactor;
+  width = Math.max(minSpan, width);
+  height = Math.max(minSpan, height);
 
   return {
     regionBounds: {
@@ -1400,7 +1426,13 @@ export function createParchmentLayer({
 
   toolDock.append(toolRadioGroup, globalLoopGroup);
 
-  dockHost.append(statusBanner, toolDock);
+  // Quiet background-free scale caption above the dock when zoomed into Regional or World-Map scale.
+  const zoomTierCaption = document.createElement("div");
+  zoomTierCaption.className = "parchment-zoom-tier-caption";
+  zoomTierCaption.setAttribute("aria-live", "polite");
+  zoomTierCaption.hidden = true;
+
+  dockHost.append(statusBanner, zoomTierCaption, toolDock);
 
   // --- Region Selection Marquee, Freehand Ink Sketch Pad & Circular Mode/Tool Controls ---
   const regionMarquee = document.createElement("div");
@@ -2967,6 +2999,8 @@ export function createParchmentLayer({
         kind: BlueprintKind;
         rect: RectBox;
         generating: boolean;
+        zoomTier: MapZoomTier;
+        captureZoom: number;
         fromBackToEdit?: boolean;
         redrawItemId?: string;
         previousReferenceImage?: string;
@@ -7514,6 +7548,79 @@ export function createParchmentLayer({
     return boxes;
   };
 
+  /**
+   * Validates a drawn region at the player's active zoom tier (`detail` / `overview` / `world`).
+   * At Regional & World zoom, projects boxes into current screen pixels and compares only against
+   * same-tier objects so painting at Continent/Regional zoom behaves like a fresh Town canvas
+   * without smaller town clutter interfering.
+   */
+  const validateRegionAtCurrentZoom = (
+    worldRect: Readonly<RectBox>,
+    zoomTier: MapZoomTier,
+    zoom: number,
+    prompt?: string,
+    hasReferenceImage?: boolean,
+  ) => {
+    const paintScale = getEffectivePaintScale(zoomTier, activeScale);
+    const targetRole = defaultRoleForScale(paintScale);
+    if (zoomTier === "detail") {
+      return validateRegionFit({
+        rect: worldRect,
+        existingBoxes: getExistingBoxes(),
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(hasReferenceImage !== undefined ? { hasReferenceImage } : {}),
+        scale: paintScale,
+        targetRole,
+      });
+    }
+
+    const z = Math.max(0.06, zoom);
+    const screenRect: RectBox = {
+      left: worldRect.left * z,
+      top: worldRect.top * z,
+      width: worldRect.width * z,
+      height: worldRect.height * z,
+    };
+    const { width: stageW, height: stageH } = getStageSize();
+    const sameTierBoxes: ExistingPlacedBox[] = [];
+    for (const item of items.values()) {
+      if (item.scaleTier !== zoomTier) {
+        continue;
+      }
+      const box = computeItemBox(
+        {
+          role: item.role,
+          centerX: item.centerX,
+          centerY: item.centerY,
+          scale: item.scale,
+          aspectRatio: item.sanitized.aspectRatio,
+          regionBounds: item.regionBounds,
+        },
+        stageW,
+        stageH,
+      );
+      sameTierBoxes.push({
+        id: item.id,
+        label: item.label,
+        role: item.role,
+        rect: {
+          left: box.left * z,
+          top: box.top * z,
+          width: box.width * z,
+          height: box.height * z,
+        },
+      });
+    }
+    return validateRegionFit({
+      rect: screenRect,
+      existingBoxes: sameTierBoxes,
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(hasReferenceImage !== undefined ? { hasReferenceImage } : {}),
+      scale: paintScale,
+      targetRole,
+    });
+  };
+
   const showStatusMessage = (
     message: string,
     tone: "idle" | "info" | "warning" = "idle",
@@ -8030,6 +8137,18 @@ export function createParchmentLayer({
         : snapAndCurveRoadEndpointsToNetwork(roadDraft.points, otherRoads, false);
 
       const roadId = editingExisting?.id ?? `parchment-road-${nextRoadIdCounter++}`;
+      const roadZoomTier: MapZoomTier =
+        editingExisting?.scaleTier ??
+        getMapZoomTier(camera.zoom, realmState.worldStage);
+      const baseWidthRatio =
+        styleKind === "royal_carpet"
+          ? 0.028
+          : styleKind === "cobblestone" || styleKind === "stone"
+            ? 0.025
+            : 0.021;
+      // Scale highway width natively when drawn at Regional zoom so it fits the regional canvas cleanly.
+      const roadZoomBoost =
+        roadZoomTier === "overview" ? Math.min(2.2, 1 / Math.max(0.36, camera.zoom)) : 1;
       const newRoad: ParchmentRoad = {
         id: roadId,
         label: cleanLabel,
@@ -8037,12 +8156,8 @@ export function createParchmentLayer({
         styleKind,
         points: finalPoints,
         closed: isClosedLoop,
-        widthRatio:
-          styleKind === "royal_carpet"
-            ? 0.028
-            : styleKind === "cobblestone" || styleKind === "stone"
-              ? 0.025
-              : 0.021,
+        widthRatio: Number((baseWidthRatio * roadZoomBoost).toFixed(4)),
+        scaleTier: roadZoomTier,
         cost: { ...totalRoadCost },
         summary:
           evalRes && evalRes.ok && evalRes.data.evaluation.summary
@@ -8601,15 +8716,29 @@ export function createParchmentLayer({
       stage.dataset["zoomLod"] = nextLod;
     }
 
-    // 3-tier Cartographic Map LOD ("detail" -> "overview" -> "world") + live inverse-zoom scale for crisp map pins & labels.
+    // 3-tier Cartographic Map LOD ("detail" -> "overview" -> "world") + live inverse-zoom scale for crisp map pins, labels & zoomed-out painting controls.
     const invZoomClamped = clamp(1 / Math.max(0.07, zoom), 0.72, 12.5);
+    const uiInvZoom = clamp(1 / Math.max(0.08, zoom), 1, 10.5);
     stage.style.setProperty("--map-inv-zoom", invZoomClamped.toFixed(4));
+    stage.style.setProperty("--ui-inv-zoom", uiInvZoom.toFixed(4));
 
-    const isOverview = isTownOverviewLod(zoom, realmState.worldStage);
-    const nextMapLod: "detail" | "overview" | "world" =
-      isOverview && zoom < 0.28 ? "world" : isOverview ? "overview" : "detail";
+    const nextMapLod: MapZoomTier = getMapZoomTier(zoom, realmState.worldStage);
+    const isOverview = nextMapLod !== "detail";
     if (stage.dataset["mapLod"] !== nextMapLod) {
       stage.dataset["mapLod"] = nextMapLod;
+      if (nextMapLod === "world") {
+        zoomTierCaption.textContent = "World-Map Scale · Continents, Great Features & Towns";
+        zoomTierCaption.hidden = false;
+      } else if (nextMapLod === "overview") {
+        zoomTierCaption.textContent = "Regional Scale · Wilderness, Highways & Towns";
+        zoomTierCaption.hidden = false;
+      } else {
+        zoomTierCaption.hidden = true;
+      }
+      // Refresh creation overlays & marquee when crossing a zoom scale tier.
+      if (pendingRegion && !pendingRegion.generating) {
+        positionRegionControls(pendingRegion.rect);
+      }
     }
 
     // Zoom-out town overview LOD: hide fine NPCs, display crisp borders/emblems around each town, and enable whole-town clicking.
@@ -9523,6 +9652,7 @@ export function createParchmentLayer({
         ...(preview.npcRole !== undefined ? { npcRole: preview.npcRole } : {}),
         role: preview.role,
         scaleLevel: preview.scaleLevel,
+        ...(preview.scaleTier !== undefined ? { scaleTier: preview.scaleTier } : {}),
         tier: MIN_STRUCTURE_TIER,
         ...(preview.cacheKey !== undefined ? { cacheKey: preview.cacheKey } : {}),
         monochromeInk: true,
@@ -9745,6 +9875,8 @@ export function createParchmentLayer({
       kind: draft.kind,
       rect,
       generating: false,
+      zoomTier: getMapZoomTier(camera.zoom, realmState.worldStage),
+      captureZoom: camera.zoom,
       fromBackToEdit: true,
       ...(draft.redrawItemId !== undefined
         ? { redrawItemId: draft.redrawItemId }
@@ -10907,6 +11039,9 @@ export function createParchmentLayer({
     if (item.element.dataset["inWilderness"] !== nextWildItem) {
       item.element.dataset["inWilderness"] = nextWildItem;
     }
+    if (item.element.dataset["scaleTier"] !== item.scaleTier) {
+      item.element.dataset["scaleTier"] = item.scaleTier;
+    }
     const nextBusy = item.busyAction ? "true" : "false";
     if (item.element.dataset["busy"] !== nextBusy) {
       item.element.dataset["busy"] = nextBusy;
@@ -11624,10 +11759,13 @@ export function createParchmentLayer({
     };
 
     item.element.dataset["redrawing"] = "true";
+    const redrawZoom = camera.zoom;
     pendingRegion = {
       kind: "structure",
       rect,
       generating: false,
+      zoomTier: item.scaleTier,
+      captureZoom: redrawZoom,
       redrawItemId: item.id,
     };
     const regionRef = pendingRegion;
@@ -11635,7 +11773,11 @@ export function createParchmentLayer({
     regionMarquee.dataset["kind"] = "redraw";
     regionWarning.hidden = true;
     renderMarquee(rect, "valid", `Redraw · ${item.label} · Sketch`);
-    sketchPad?.resize(rect.width, rect.height);
+    const sketchScale = Math.min(1, Math.max(0.07, redrawZoom));
+    sketchPad?.resize(
+      clamp(Math.round(rect.width * sketchScale), 96, 1024),
+      clamp(Math.round(rect.height * sketchScale), 96, 1024),
+    );
     sketchPad?.clear();
     sketchPad?.setTool("pen");
     promptInput.value = "";
@@ -11877,36 +12019,39 @@ export function createParchmentLayer({
     const minWorldY = targetBoundary.minY * stageH + 8;
     const maxWorldY = targetBoundary.maxY * stageH - 8;
 
-    // Position the two circular mode buttons (Ink Pen / Text) centered just above the world region.
-    const modeRingW = 92;
-    const modeRingH = 40;
+    const uiScale = clamp(1 / Math.max(0.08, camera.zoom), 1, 10.5);
+    const modeRingW = 92 * uiScale;
+    const modeRingH = 40 * uiScale;
+    const modeGap = 12 * uiScale;
     const modeLeft = clamp(
       centerX - modeRingW * 0.5,
       minWorldX,
       Math.max(minWorldX, maxWorldX - modeRingW),
     );
     const modeTop =
-      rect.top - modeRingH - 12 >= minWorldY
-        ? rect.top - modeRingH - 12
-        : rect.top + 8;
+      rect.top - modeRingH - modeGap >= minWorldY
+        ? rect.top - modeRingH - modeGap
+        : rect.top + 8 * uiScale;
     regionModeRing.style.left = `${Math.round(modeLeft)}px`;
     regionModeRing.style.top = `${Math.round(modeTop)}px`;
 
     // Position circular sketch tools / minimal text line centered just below the world region.
-    const controlsW = regionMode === "text" ? Math.min(340, stageW - 28) : 196;
+    const controlsW =
+      (regionMode === "text" ? Math.min(340, stageW - 28) : 196) * uiScale;
     const hasTextChips =
       pendingRegion?.kind === "npc" || activeScale === "town";
-    const controlsH = regionMode === "text" ? (hasTextChips ? 96 : 64) : 56;
+    const controlsH =
+      (regionMode === "text" ? (hasTextChips ? 96 : 64) : 56) * uiScale;
     const controlsLeft = clamp(
       centerX - controlsW * 0.5,
       minWorldX,
       Math.max(minWorldX, maxWorldX - controlsW),
     );
-    const belowTop = rect.top + rect.height + 12;
+    const belowTop = rect.top + rect.height + 12 * uiScale;
     const controlsTop =
       belowTop + controlsH <= maxWorldY
         ? belowTop
-        : Math.max(minWorldY, rect.top - controlsH - 56);
+        : Math.max(minWorldY, rect.top - controlsH - 56 * uiScale);
     regionControlsBar.style.left = `${Math.round(controlsLeft)}px`;
     regionControlsBar.style.top = `${Math.round(controlsTop)}px`;
   };
@@ -11975,12 +12120,19 @@ export function createParchmentLayer({
     kind: BlueprintKind = "structure",
   ): void => {
     window.clearTimeout(invalidMarqueeTimer);
-    pendingRegion = { kind, rect, generating: false };
+    const zoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const captureZoom = camera.zoom;
+    pendingRegion = { kind, rect, generating: false, zoomTier, captureZoom };
     regionMode = "sketch";
     regionMarquee.dataset["kind"] = kind;
     regionWarning.hidden = true;
     renderMarquee(rect, "valid", formatPendingRegionTag(kind, rect, "sketch"));
-    sketchPad?.resize(rect.width, rect.height);
+    // Size the sketch backing buffer to screen pixels so freehand pen strokes feel identical at Town, Regional, and World zoom!
+    const sketchScale = Math.min(1, Math.max(0.07, captureZoom));
+    sketchPad?.resize(
+      clamp(Math.round(rect.width * sketchScale), 96, 1024),
+      clamp(Math.round(rect.height * sketchScale), 96, 1024),
+    );
     sketchPad?.clear();
     sketchPad?.setTool("pen");
     promptInput.value = "";
@@ -12199,9 +12351,21 @@ export function createParchmentLayer({
     };
     const { width: stageW, height: stageH } = getStageSize();
     const worldTargetRect = targetRect;
+    const paintZoomTier: MapZoomTier =
+      regionRef.zoomTier ?? getMapZoomTier(camera.zoom, realmState.worldStage);
+    const paintZoom = regionRef.captureZoom ?? camera.zoom;
+    const paintScale: MapScale = getEffectivePaintScale(paintZoomTier, activeScale);
     const regionAreaRatio =
-      (worldTargetRect.width * worldTargetRect.height) /
-      Math.max(1, stageW * stageH);
+      paintZoomTier === "detail"
+        ? (worldTargetRect.width * worldTargetRect.height) /
+          Math.max(1, stageW * stageH)
+        : computeViewportNormalizedAreaRatio(
+            worldTargetRect.width,
+            worldTargetRect.height,
+            stageW,
+            stageH,
+            paintZoom,
+          );
 
     // --- Canvas-Based Structure Redraw Path (Gemini delta cost >= 0, no catalog) ---
     if (regionRef.redrawItemId) {
@@ -12599,15 +12763,14 @@ export function createParchmentLayer({
     }
 
     // --- Structure / Region Sketch-and-Text Creation Path ---
-    const targetRole = defaultRoleForScale(activeScale);
-    const fit = validateRegionFit({
-      rect: worldTargetRect,
-      existingBoxes: getExistingBoxes(),
-      prompt: rawText,
+    const targetRole = defaultRoleForScale(paintScale);
+    const fit = validateRegionAtCurrentZoom(
+      worldTargetRect,
+      paintZoomTier,
+      paintZoom,
+      rawText,
       hasReferenceImage,
-      scale: activeScale,
-      targetRole,
-    });
+    );
 
     if (!fit.valid) {
       promptErrorEl.textContent = fit.message;
@@ -12649,7 +12812,7 @@ export function createParchmentLayer({
       return;
     }
     showStatusMessage(
-      `Interpreting ${statusSubject} & appraising map value (${activeScale} scale)…`,
+      `Interpreting ${statusSubject} & appraising map value (${paintScale} scale)…`,
       "info",
     );
 
@@ -12662,11 +12825,9 @@ export function createParchmentLayer({
         (worldTargetRect.left + worldTargetRect.width * 0.5) / Math.max(1, stageW);
       const regionCenterY =
         (worldTargetRect.top + worldTargetRect.height * 0.5) / Math.max(1, stageH);
-      const isInWilderness = isPointInWilderness(
-        regionCenterX,
-        regionCenterY,
-        realmState,
-      );
+      const isInWilderness =
+        paintZoomTier === "world" ||
+        isPointInWilderness(regionCenterX, regionCenterY, realmState);
 
       // Run Gemini first so it validates medieval theme, wilderness suitability, classifies the player's true intent,
       // decides common-sense sizing & door anchors, and shapes a strict 2D front-view prompt.
@@ -12674,11 +12835,11 @@ export function createParchmentLayer({
         ? await evaluateStructure({
             ...(rawText ? { subject: rawText } : {}),
             ...(referenceImage !== undefined ? { referenceImage } : {}),
-            scale: activeScale,
+            scale: paintScale,
             tier: MIN_STRUCTURE_TIER,
             regionAreaRatio,
-            widthPx: Math.round(targetRect.width),
-            heightPx: Math.round(targetRect.height),
+            widthPx: Math.round(targetRect.width * Math.min(1, paintZoom)),
+            heightPx: Math.round(targetRect.height * Math.min(1, paintZoom)),
             ...(mapContext !== undefined ? { existingLandmarks: mapContext } : {}),
             ...(existingCatalogCategories.length > 0
               ? { existingCategories: existingCatalogCategories }
@@ -12704,7 +12865,7 @@ export function createParchmentLayer({
           ? evalResult.data.evaluation
           : computeFallbackStructureEconomy({
               subject: fallbackSubject,
-              scale: activeScale,
+              scale: paintScale,
               tier: MIN_STRUCTURE_TIER,
               regionAreaRatio,
               role: targetRole === "map" ? "map" : "structure",
@@ -12780,7 +12941,7 @@ export function createParchmentLayer({
         subject: drawingSubject,
         category: resolvedCategory,
         ...(referenceImage !== undefined ? { referenceImage } : {}),
-        scale: activeScale,
+        scale: paintScale,
         tier: MIN_STRUCTURE_TIER,
         role: targetRole,
         bypassCache: isRegenFromBackToEdit,
@@ -12816,7 +12977,7 @@ export function createParchmentLayer({
 
       const recommendedScale =
         evaluation.recommendedScale ??
-        inferRecommendedScale(resolvedSubject, "structure", activeScale);
+        inferRecommendedScale(resolvedSubject, "structure", paintScale);
       const sized = computeCommonSensePreviewBounds({
         role: targetRole,
         recommendedScale,
@@ -12825,6 +12986,7 @@ export function createParchmentLayer({
         stageHeight: liveSize.height,
         drawnRect: worldDrawnRect,
         promptText: rawText || resolvedSubject,
+        canvasZoom: paintZoom,
       });
       const resolvedAnchors =
         evaluation.anchors ??
@@ -12841,7 +13003,8 @@ export function createParchmentLayer({
         label: formatStructureLabel(resolvedSubject, MIN_STRUCTURE_TIER),
         npcRole: undefined,
         role: targetRole,
-        scaleLevel: activeScale,
+        scaleLevel: paintScale,
+        scaleTier: paintZoomTier,
         tier: MIN_STRUCTURE_TIER,
         cacheKey: result.data.cacheKey,
         rawSvg: result.data.svg,
@@ -13638,6 +13801,22 @@ export function createParchmentLayer({
       return;
     }
 
+    // Enforce zoom-tier native painting behavior: smaller town tools don't paint in Regional/World view!
+    const currentZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const tierCheck = checkPenModeForZoomTier(
+      activePenMode,
+      currentZoomTier,
+      realmState.worldStage,
+    );
+    if (!tierCheck.allowed) {
+      showStatusMessage(
+        tierCheck.reason || "Switch pen mode or zoom into Town view for this tool.",
+        "warning",
+        4600,
+      );
+      return;
+    }
+
     // Found Town Pen Mode: validate strict max level-2 clearance against all existing towns and boundary.
     if (activePenMode === "town") {
       selectItem(null);
@@ -13896,22 +14075,25 @@ export function createParchmentLayer({
     }
 
     const worldRect = getDraggedRect(regionDragState);
-    const dimLabel = `${Math.round(worldRect.width)}×${Math.round(worldRect.height)}px`;
+    const dragZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const dispScale = dragZoomTier === "detail" ? 1 : Math.max(0.06, camera.zoom);
+    const dimLabel = `${Math.round(worldRect.width * dispScale)}×${Math.round(worldRect.height * dispScale)}px`;
 
     if (!isRectInsideActiveBoundary(worldRect, stageRect.width, stageRect.height)) {
-      renderMarquee(worldRect, "invalid", `${dimLabel} · Outside ${SCALE_RULES[activeScale].label}`);
+      renderMarquee(worldRect, "invalid", `${dimLabel} · Outside ${getWorldStageLabel(realmState.worldStage)}`);
       return;
     }
 
-    const liveFit = validateRegionFit({
-      rect: worldRect,
-      existingBoxes: getExistingBoxes(),
-      scale: activeScale,
-      targetRole: defaultRoleForScale(activeScale),
-    });
+    const liveFit = validateRegionAtCurrentZoom(worldRect, dragZoomTier, camera.zoom);
 
     if (liveFit.valid) {
-      renderMarquee(worldRect, "valid", dimLabel);
+      const tierPrefix =
+        dragZoomTier === "world"
+          ? "World · "
+          : dragZoomTier === "overview"
+            ? "Region · "
+            : "";
+      renderMarquee(worldRect, "valid", `${tierPrefix}${dimLabel}`);
       regionWarning.hidden = true;
     } else {
       const shortReason =
@@ -14045,7 +14227,9 @@ export function createParchmentLayer({
       return;
     }
 
-    // Wilderness placement guardrail: outside town borders, only Nature features (and Roads / Found Town) are allowed.
+    const dragZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+
+    // Wilderness placement guardrail: outside town borders, only Nature features (and World Landmarks at World zoom) are allowed.
     if (isWildernessUnlocked(realmState.worldStage)) {
       const normRect = {
         minX: worldRect.left / Math.max(1, stageW),
@@ -14060,7 +14244,9 @@ export function createParchmentLayer({
       const insideTown =
         isRectFullyInsideAnyTown(normRect, realmState.towns) ??
         findTownContainingPoint(centerX, centerY, realmState.towns);
-      if (!insideTown && activePenMode !== "nature") {
+      const allowLandmarkAtWorld =
+        dragZoomTier === "world" && activePenMode === "landmark";
+      if (!insideTown && activePenMode !== "nature" && !allowLandmarkAtWorld) {
         showFitWarningAtRegion(
           worldRect,
           "Wilderness outside town borders only accepts Nature features, Roads, or founding a new Town. Switch pen to Nature or draw inside a town.",
@@ -14069,12 +14255,7 @@ export function createParchmentLayer({
       }
     }
 
-    const fit = validateRegionFit({
-      rect: worldRect,
-      existingBoxes: getExistingBoxes(),
-      scale: activeScale,
-      targetRole: defaultRoleForScale(activeScale),
-    });
+    const fit = validateRegionAtCurrentZoom(worldRect, dragZoomTier, camera.zoom);
 
     if (!fit.valid) {
       showFitWarningAtRegion(worldRect, fit.message);
@@ -14497,6 +14678,11 @@ export function createParchmentLayer({
     const id = `parchment-item-${nextIdCounter++}`;
     const tier = MIN_STRUCTURE_TIER;
     const scaleLevel: MapScale = input.scaleLevel ?? activeScale;
+    const scaleTier: MapZoomTier =
+      input.scaleTier ??
+      (input.role === "npc"
+        ? "detail"
+        : getMapZoomTier(camera.zoom, realmState.worldStage));
     const subject = (input.subject ?? input.label).trim() || "Structure";
     const label = input.label.trim() || formatStructureLabel(subject, tier);
 
@@ -14674,6 +14860,7 @@ export function createParchmentLayer({
       npcRole: input.npcRole,
       role: input.role,
       scaleLevel,
+      scaleTier,
       tier,
       cacheKey: input.cacheKey,
       monochromeInk,

@@ -5,6 +5,7 @@ import type { RoadPoint } from "./roadNetwork";
 
 export type TownSizeTier = 0 | 1 | 2;
 export type CapitalUpgradeTier = 0 | 1 | 2 | 3;
+export type MapZoomTier = "detail" | "overview" | "world";
 
 export type WorldMapStage =
   | "town_0"
@@ -99,6 +100,9 @@ export interface RealmProgressionState {
 
 /** Zoom threshold below which towns switch to overview LOD (hide NPCs, clear borders, whole-town click). */
 export const TOWN_OVERVIEW_ZOOM_THRESHOLD = 0.62;
+
+/** Zoom threshold below which the map enters World-Map / Continent scale mode. */
+export const WORLD_MAP_ZOOM_THRESHOLD = 0.28;
 
 /** Minimum clearance gap (in normalized world units) between two towns' max level-2 footprints. */
 export const TOWN_CLEARANCE_GAP = 0.06;
@@ -426,6 +430,107 @@ export function isTownOverviewLod(
   // Before wilderness unlocks, zooming below threshold is only reachable on larger bounds,
   // so this smoothly engages as soon as the player pulls back to overview zoom.
   return zoom < TOWN_OVERVIEW_ZOOM_THRESHOLD && (isWildernessUnlocked(worldStage) || zoom < 0.56);
+}
+
+/**
+ * Classifies the camera's active working scale tier so each zoom threshold
+ * behaves as its own native canvas:
+ * - `"detail"` (Town view): village structures, local roads, NPCs.
+ * - `"overview"` (Regional view): wilderness nature, regional highways, founding towns.
+ * - `"world"` (Continent / World-Map view): continents, grand mountain ranges/forests/sea features, founding towns.
+ */
+export function getMapZoomTier(
+  zoom: number,
+  worldStage: WorldMapStage,
+): MapZoomTier {
+  if (!isTownOverviewLod(zoom, worldStage)) {
+    return "detail";
+  }
+  if (zoom < WORLD_MAP_ZOOM_THRESHOLD) {
+    return "world";
+  }
+  return "overview";
+}
+
+/**
+ * Resolves the effective map scale to send to Gemini & F13 for a drawing made
+ * at the player's current zoom tier — treating zoomed-out views like a fresh
+ * Regional or Continent canvas instead of raw town pixels.
+ */
+export function getEffectivePaintScale(
+  zoomTier: MapZoomTier,
+  activeScale: MapScale,
+): MapScale {
+  if (zoomTier === "world") {
+    return "continent";
+  }
+  if (zoomTier === "overview") {
+    return "region";
+  }
+  return activeScale;
+}
+
+/**
+ * Computes a region's area ratio relative to the *visible viewport* at `zoom`
+ * so dragging a comfortable box at Regional or Continent zoom produces the same
+ * clean area ratio (0.01..0.85) as dragging in a fresh Town canvas.
+ */
+export function computeViewportNormalizedAreaRatio(
+  worldWidthPx: number,
+  worldHeightPx: number,
+  stageWidth: number,
+  stageHeight: number,
+  zoom: number,
+): number {
+  const safeW = Math.max(1, stageWidth);
+  const safeH = Math.max(1, stageHeight);
+  const safeZoom = Math.max(0.05, zoom);
+  const screenW = worldWidthPx * safeZoom;
+  const screenH = worldHeightPx * safeZoom;
+  const raw = (screenW * screenH) / (safeW * safeH);
+  return Number(Math.min(0.85, Math.max(0.005, raw)).toFixed(4));
+}
+
+export function checkPenModeForZoomTier(
+  penMode: "structure" | "road" | "nature" | "landmark" | "town" | "continent",
+  zoomTier: MapZoomTier,
+  worldStage: WorldMapStage,
+): { allowed: boolean; reason?: string } {
+  if (zoomTier === "detail") {
+    return { allowed: true };
+  }
+  if (zoomTier === "overview") {
+    if (penMode === "structure") {
+      return {
+        allowed: false,
+        reason:
+          "You're at Regional zoom — zoom into a town to build village structures, or paint Nature, Roads, or found a new Town here.",
+      };
+    }
+    return { allowed: true };
+  }
+  // zoomTier === "world" (Continent / World-Map scale)
+  if (penMode === "structure") {
+    return {
+      allowed: false,
+      reason:
+        "You're at World-Map zoom — zoom into a town to build houses & shops, or paint Continents, Great Natural Features, World Landmarks, or new Towns here.",
+    };
+  }
+  if (penMode === "road") {
+    return {
+      allowed: false,
+      reason:
+        "Local roads are hidden at World-Map zoom — zoom into Regional or Town view to lay roads.",
+    };
+  }
+  if (penMode === "continent" && !areContinentsUnlocked(worldStage)) {
+    return {
+      allowed: false,
+      reason: "Complete the 4th Capital upgrade (Continent Charter) to chart continents.",
+    };
+  }
+  return { allowed: true };
 }
 
 /**

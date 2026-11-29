@@ -34,6 +34,8 @@ export interface ParchmentRoad {
   swatchSvg?: string;
   /** Optional base64 PNG reference sketch submitted by the player for this road. */
   referenceImage?: string;
+  /** Zoom scale tier at which this road was drawn ("detail" village lane vs "overview" regional highway). */
+  scaleTier?: "detail" | "overview" | "world";
   createdAt: number;
 }
 

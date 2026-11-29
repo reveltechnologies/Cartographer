@@ -3230,10 +3230,73 @@ body {
   transition: opacity 240ms ease;
 }
 
-/* In World-Map view, hide tiny town buildings (represented by the Town/Capital map emblem) while keeping Wilderness Nature! */
-[data-map-lod="world"] .parchment-item[data-role="structure"][data-in-wilderness="false"] {
+/* In World-Map view, hide tiny town-tier buildings (represented by Town/Capital emblems) while keeping World & Wilderness Nature features! */
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="false"] {
   opacity: 0 !important;
   pointer-events: none !important;
+}
+
+/* When zoomed all the way down into Town Detail view, let giant World-scale features softly step back so village editing stays clean */
+[data-map-lod="detail"] .parchment-item[data-scale-tier="world"] {
+  opacity: 0.34;
+  pointer-events: none;
+}
+
+/* Keep world-anchored creation controls, sketch rings, tags & confirm cards crisp and readable at Regional & World zoom */
+[data-map-lod="overview"] .parchment-region-mode-ring,
+[data-map-lod="world"] .parchment-region-mode-ring {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+[data-map-lod="overview"] .parchment-region-controls,
+[data-map-lod="world"] .parchment-region-controls {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+[data-map-lod="overview"] .parchment-confirm-card,
+[data-map-lod="world"] .parchment-confirm-card {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+[data-map-lod="overview"] .parchment-road-controls,
+[data-map-lod="world"] .parchment-road-controls {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+[data-map-lod="overview"] .parchment-region-tag,
+[data-map-lod="world"] .parchment-region-tag,
+[data-map-lod="overview"] .parchment-active-gen-tag,
+[data-map-lod="world"] .parchment-active-gen-tag {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+.parchment-region-marquee .ink-frame-svg path,
+.parchment-active-gen-frame .ink-frame-svg path {
+  vector-effect: non-scaling-stroke;
+}
+
+/* Quiet background-free scale caption above bottom dock when working at Regional or World-Map scale */
+.parchment-zoom-tier-caption {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12px;
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #1c1007;
+  text-shadow:
+    0 1px 0 rgba(246, 237, 214, 0.92),
+    0 0 6px rgba(240, 228, 198, 0.85);
+  pointer-events: none;
+  user-select: none;
+}
+
+.parchment-zoom-tier-caption[hidden] {
+  display: none;
 }
 
 /* Town Founding Ghost Preview (Level-1 Footprint + Outer Max Level-2 Clearance Halo) */
