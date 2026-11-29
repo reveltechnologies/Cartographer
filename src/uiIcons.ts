@@ -178,7 +178,7 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     label: "Continent",
     filename: "pen-continent.svg",
     assetPath: "./assets/ink-icons/pen-continent.svg",
-    prompt: `small medieval hand-drawn island continent coastline map with tiny mountains and sea ripples, ${ICON_STYLE_SUFFIX}`,
+    prompt: `small medieval hand-drawn island continent coastline silhouette with tiny mountains and sea waves, ${ICON_STYLE_SUFFIX}`,
     fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 15.2 Q4.4 9.8 10.2 7.2 Q16.6 5.2 21.8 9.2 Q25.0 13.2 22.0 18.2 Q17.6 22.2 10.8 20.6 Q6.4 19.6 5.4 15.2 Z" stroke-width="2.15"/><path d="M9.6 14.8 L12.4 11.2 L15.2 14.8 M14.2 14.8 L16.8 11.8 L19.2 14.8" stroke-width="1.65"/><path d="M4.6 23.6 Q9.4 22.4 14.2 23.6 Q19.0 24.6 23.6 23.4" stroke-width="1.45"/></svg>`,
   },
   {
