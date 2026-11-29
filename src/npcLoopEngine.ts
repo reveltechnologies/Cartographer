@@ -582,12 +582,19 @@ export function computeMoveDurationMs(
   if (dist < 0.008) {
     return 0;
   }
-  return Math.round(clamp(dist * 5200, 650, 3800));
+  // Unhurried, realistic medieval walking pace (~0.057 map units/sec, steady across long journeys).
+  return Math.round(clamp(dist * 17500, 1400, 24000));
 }
 
-function easeInOutCubic(t: number): number {
+/**
+ * Gentle start/stop walking curve: softly accelerates in the first ~10% and
+ * decelerates in the last ~10% while holding a steady, unhurried stride across
+ * the middle of the journey (avoiding mid-walk speed surges).
+ */
+function easeWalkStride(t: number): number {
   const x = clamp(t, 0, 1);
-  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  const cubic = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  return x * 0.72 + cubic * 0.28;
 }
 
 export function getCurrentNpcStep(runtime: NpcRuntimeState): NpcLoopStep {
@@ -899,7 +906,7 @@ export function advanceNpcRuntime(
       };
     }
 
-    const eased = easeInOutCubic(runtime.moveElapsedMs / runtime.moveDurationMs);
+    const eased = easeWalkStride(runtime.moveElapsedMs / runtime.moveDurationMs);
     if (runtime.waypoints.length >= 2) {
       const pt = sampleWaypoints(runtime.waypoints, eased);
       return {

@@ -372,18 +372,28 @@ body {
   opacity: 0.5;
 }
 
-@keyframes npc-stride-bob {
+@keyframes npc-walk-sway {
   0%,
   100% {
-    transform: translateY(0);
+    transform: translate3d(0px, 0px, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(-1.4px, -2.2px, 0) rotate(-3.2deg);
   }
   50% {
-    transform: translateY(-2.5px);
+    transform: translate3d(0px, 0.3px, 0) rotate(0deg);
+  }
+  75% {
+    transform: translate3d(1.4px, -2.2px, 0) rotate(3.2deg);
   }
 }
 
+.parchment-item[data-role="npc"] .parchment-item-img {
+  transform-origin: 50% 92%;
+}
+
 .parchment-item[data-role="npc"][data-moving="true"] .parchment-item-img {
-  animation: npc-stride-bob 420ms ease-in-out infinite;
+  animation: npc-walk-sway 680ms ease-in-out infinite;
 }
 
 /* Interior concealment: NPC is recorded inside a roofed building without cluttering its interior */
