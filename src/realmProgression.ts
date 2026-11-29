@@ -1,0 +1,1174 @@
+import type { MapScale } from "./inkStyle";
+import type { LevelBoundary } from "./mapCamera";
+import type { ResourceBundle } from "./progressionEngine";
+import type { RoadPoint } from "./roadNetwork";
+
+export type TownSizeTier = 0 | 1 | 2;
+export type CapitalUpgradeTier = 0 | 1 | 2 | 3;
+
+export type WorldMapStage =
+  | "town_0"
+  | "town_1"
+  | "town_2"
+  | "wilderness_5x"
+  | "continents"
+  | "folded_parchment"
+  | "wooden_table";
+
+export type ParchmentSurfaceMode = "normal" | "folded" | "wooden_table";
+
+export interface WorldRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export interface TownRecord {
+  id: string;
+  name: string;
+  centerX: number;
+  centerY: number;
+  /** 0 = initial Level-1 town, 1 = after cheap upgrade 1, 2 = max Level-2 town. */
+  sizeTier: TownSizeTier;
+  isCapital: boolean;
+  /** Only tracked on the Main Town / Capital (0..3 before Continent Charter 4th upgrade). */
+  capitalTier: CapitalUpgradeTier;
+  continentId?: string;
+  createdAt: number;
+}
+
+export interface ContinentRecord {
+  id: string;
+  name: string;
+  /** Closed smoothed polygon in normalized world coordinates (last point === first point). */
+  points: RoadPoint[];
+  centroid: { x: number; y: number };
+  bounds: WorldRect;
+  createdAt: number;
+}
+
+export interface RealmUpgradeAction {
+  kind:
+    | "town_size"
+    | "wilderness_5x"
+    | "capital_tier"
+    | "unlock_continents"
+    | "folded_parchment"
+    | "wooden_table";
+  label: string;
+  shortLabel: string;
+  description: string;
+  cost: ResourceBundle;
+  targetTownId?: string;
+  requiresContinent?: boolean;
+  blockedReason?: string;
+}
+
+export interface NewTownPlacementCheck {
+  valid: boolean;
+  reason?: string;
+  conflictingTownId?: string;
+  conflictingTownName?: string;
+  candidateBaseBounds: WorldRect;
+  candidateMaxBounds: WorldRect;
+}
+
+export interface ContinentLoopValidation {
+  valid: boolean;
+  reason?: string;
+  points: RoadPoint[];
+  centroid: { x: number; y: number };
+  bounds: WorldRect;
+  area: number;
+}
+
+export interface WildernessNatureCheck {
+  allowed: boolean;
+  warning?: string;
+}
+
+export interface RealmProgressionState {
+  worldStage: WorldMapStage;
+  towns: TownRecord[];
+  continents: ContinentRecord[];
+  activeContinentId: string | null;
+}
+
+/** Zoom threshold below which towns switch to overview LOD (hide NPCs, clear borders, whole-town click). */
+export const TOWN_OVERVIEW_ZOOM_THRESHOLD = 0.62;
+
+/** Minimum clearance gap (in normalized world units) between two towns' max level-2 footprints. */
+export const TOWN_CLEARANCE_GAP = 0.06;
+
+/** Base Level-1 town dimensions plus two cheap town size upgrades (Tier 0 -> Tier 1 -> Tier 2 max). */
+export const TOWN_TIER_DIMENSIONS: Readonly<
+  Record<TownSizeTier, { width: number; height: number; label: string }>
+> = {
+  0: { width: 0.92, height: 0.86, label: "Level 1 Town" },
+  1: { width: 1.18, height: 1.1, label: "Level 2 Town" },
+  2: { width: 1.46, height: 1.36, label: "Max Town" },
+};
+
+/** Two low-cost town size upgrades available independently on every town. */
+export const TOWN_SIZE_UPGRADE_COSTS: Readonly<Record<1 | 2, ResourceBundle>> = {
+  1: { ink: 12, coins: 18, supplies: 6 },
+  2: { ink: 18, coins: 28, supplies: 10 },
+};
+
+/** Cost to found a new Level-1 town in the wilderness. */
+export const FOUND_TOWN_COST: Readonly<ResourceBundle> = {
+  ink: 25,
+  coins: 40,
+  supplies: 15,
+};
+
+/** Higher-cost milestone upgrade after both town size upgrades: expands playable map 5x and opens wilderness. */
+export const WILDERNESS_5X_UPGRADE_COST: Readonly<ResourceBundle> = {
+  ink: 45,
+  coins: 75,
+  supplies: 30,
+};
+
+/** Three higher-cost late-game upgrades on the Main Town / Capital. */
+export const CAPITAL_UPGRADE_TIERS: Readonly<
+  Record<
+    1 | 2 | 3,
+    { label: string; description: string; cost: ResourceBundle; bonusStructures: number; bonusNpcs: number }
+  >
+> = {
+  1: {
+    label: "Capital Upgrade I · Royal Charter",
+    description: "Strengthens the Capital's royal treasury, passive tribute, and realm capacity.",
+    cost: { ink: 70, coins: 120, supplies: 45 },
+    bonusStructures: 8,
+    bonusNpcs: 6,
+  },
+  2: {
+    label: "Capital Upgrade II · Grand Citadel",
+    description: "Elevates the Capital into a Grand Citadel with richer tributes and guild quarters.",
+    cost: { ink: 110, coins: 190, supplies: 75 },
+    bonusStructures: 12,
+    bonusNpcs: 8,
+  },
+  3: {
+    label: "Capital Upgrade III · Imperial Seat",
+    description: "Crowns the Capital as an Imperial Seat, preparing cartographers to chart continents.",
+    cost: { ink: 160, coins: 280, supplies: 110 },
+    bonusStructures: 16,
+    bonusNpcs: 10,
+  },
+};
+
+/** 4th Capital upgrade: unlocks closed-loop continent charting. */
+export const UNLOCK_CONTINENTS_COST: Readonly<ResourceBundle> = {
+  ink: 220,
+  coins: 380,
+  supplies: 150,
+};
+
+/** Cost to chart a new closed-loop continent. */
+export const CHART_CONTINENT_COST: Readonly<ResourceBundle> = {
+  ink: 35,
+  coins: 55,
+  supplies: 20,
+};
+
+/** Post-continent upgrade revealing folded parchment edges on a grand atlas sheet. */
+export const FOLDED_PARCHMENT_UPGRADE_COST: Readonly<ResourceBundle> = {
+  ink: 300,
+  coins: 520,
+  supplies: 210,
+};
+
+/** Final upgrade maxing out map size and displaying the parchment resting on a wooden table. */
+export const WOODEN_TABLE_UPGRADE_COST: Readonly<ResourceBundle> = {
+  ink: 420,
+  coins: 750,
+  supplies: 300,
+};
+
+export const WORLD_STAGE_ORDER: ReadonlyArray<WorldMapStage> = [
+  "town_0",
+  "town_1",
+  "town_2",
+  "wilderness_5x",
+  "continents",
+  "folded_parchment",
+  "wooden_table",
+];
+
+const DEFAULT_NEW_TOWN_NAMES: ReadonlyArray<string> = [
+  "Eastbrook",
+  "Oakhold",
+  "Riverwatch",
+  "Millford",
+  "Briarvale",
+  "Stonebridge",
+  "Highmoor",
+  "Ashwick",
+  "Alderglen",
+  "Ravenhurst",
+  "Thornfield",
+  "Goldcrest",
+];
+
+const DEFAULT_CONTINENT_NAMES: ReadonlyArray<string> = [
+  "Valoria",
+  "Aurelia",
+  "Eldermere",
+  "Northreach",
+  "Solis Isle",
+  "Highmark",
+  "Cindercoast",
+  "Verdant Reach",
+];
+
+function makeCenteredWorldBoundary(
+  scale: MapScale,
+  width: number,
+  height: number,
+): LevelBoundary {
+  const halfW = width * 0.5;
+  const halfH = height * 0.5;
+  return {
+    scale,
+    minX: Number((0.5 - halfW).toFixed(4)),
+    maxX: Number((0.5 + halfW).toFixed(4)),
+    minY: Number((0.5 - halfH).toFixed(4)),
+    maxY: Number((0.5 + halfH).toFixed(4)),
+    width: Number(width.toFixed(4)),
+    height: Number(height.toFixed(4)),
+  };
+}
+
+/**
+ * Exact playable world boundaries for each progression stage.
+ * Notice `wilderness_5x` is an exact 5x linear expansion of `town_0` (0.92 * 5 = 4.60, 0.86 * 5 = 4.30).
+ */
+export const WORLD_STAGE_BOUNDARIES: Readonly<Record<WorldMapStage, LevelBoundary>> = {
+  town_0: makeCenteredWorldBoundary("town", 0.92, 0.86),
+  town_1: makeCenteredWorldBoundary("town", 1.18, 1.1),
+  town_2: makeCenteredWorldBoundary("city", 1.46, 1.36),
+  wilderness_5x: makeCenteredWorldBoundary("region", 4.6, 4.3),
+  continents: makeCenteredWorldBoundary("continent", 6.4, 5.9),
+  folded_parchment: makeCenteredWorldBoundary("continent", 8.2, 7.5),
+  wooden_table: makeCenteredWorldBoundary("continent", 10.2, 9.2),
+};
+
+export function getWorldStageBoundary(stage: WorldMapStage): LevelBoundary {
+  return WORLD_STAGE_BOUNDARIES[stage];
+}
+
+export function getMapScaleForWorldStage(stage: WorldMapStage): MapScale {
+  return WORLD_STAGE_BOUNDARIES[stage].scale;
+}
+
+export function getParchmentSurfaceMode(stage: WorldMapStage): ParchmentSurfaceMode {
+  if (stage === "wooden_table") {
+    return "wooden_table";
+  }
+  if (stage === "folded_parchment") {
+    return "folded";
+  }
+  return "normal";
+}
+
+export function isWildernessUnlocked(stage: WorldMapStage): boolean {
+  return (
+    stage === "wilderness_5x" ||
+    stage === "continents" ||
+    stage === "folded_parchment" ||
+    stage === "wooden_table"
+  );
+}
+
+export function areContinentsUnlocked(stage: WorldMapStage): boolean {
+  return (
+    stage === "continents" ||
+    stage === "folded_parchment" ||
+    stage === "wooden_table"
+  );
+}
+
+export function isWorldSizeMaxed(stage: WorldMapStage): boolean {
+  return stage === "wooden_table";
+}
+
+export function getWorldStageLabel(stage: WorldMapStage): string {
+  switch (stage) {
+    case "town_0":
+      return "Town · Tier I";
+    case "town_1":
+      return "Town · Tier II";
+    case "town_2":
+      return "Max Town";
+    case "wilderness_5x":
+      return "Wilderness Realm (5×)";
+    case "continents":
+      return "Continental Chart";
+    case "folded_parchment":
+      return "Folded Grand Atlas";
+    case "wooden_table":
+      return "Master's Oak Table (Max)";
+  }
+}
+
+export function createInitialRealmState(): RealmProgressionState {
+  return {
+    worldStage: "town_0",
+    towns: [
+      {
+        id: "town-capital",
+        name: "Capital",
+        centerX: 0.5,
+        centerY: 0.5,
+        sizeTier: 0,
+        isCapital: true,
+        capitalTier: 0,
+        createdAt: 0,
+      },
+    ],
+    continents: [],
+    activeContinentId: null,
+  };
+}
+
+export function getCapitalTown(state: Readonly<RealmProgressionState>): TownRecord {
+  return state.towns.find((t) => t.isCapital) ?? state.towns[0]!;
+}
+
+export function getTownBounds(
+  town: Pick<TownRecord, "centerX" | "centerY" | "sizeTier">,
+  overrideTier?: TownSizeTier,
+): WorldRect {
+  const tier = overrideTier ?? town.sizeTier;
+  const dims = TOWN_TIER_DIMENSIONS[tier];
+  const halfW = dims.width * 0.5;
+  const halfH = dims.height * 0.5;
+  return {
+    minX: Number((town.centerX - halfW).toFixed(4)),
+    maxX: Number((town.centerX + halfW).toFixed(4)),
+    minY: Number((town.centerY - halfH).toFixed(4)),
+    maxY: Number((town.centerY + halfH).toFixed(4)),
+    width: dims.width,
+    height: dims.height,
+  };
+}
+
+export function isPointInsideRect(
+  x: number,
+  y: number,
+  rect: Readonly<WorldRect>,
+  inset = 0,
+): boolean {
+  return (
+    x >= rect.minX + inset &&
+    x <= rect.maxX - inset &&
+    y >= rect.minY + inset &&
+    y <= rect.maxY - inset
+  );
+}
+
+export function findTownContainingPoint(
+  x: number,
+  y: number,
+  towns: ReadonlyArray<TownRecord>,
+): TownRecord | undefined {
+  for (let i = towns.length - 1; i >= 0; i -= 1) {
+    const town = towns[i]!;
+    if (isPointInsideRect(x, y, getTownBounds(town))) {
+      return town;
+    }
+  }
+  return undefined;
+}
+
+export function isPointInWilderness(
+  x: number,
+  y: number,
+  state: Readonly<RealmProgressionState>,
+): boolean {
+  if (!isWildernessUnlocked(state.worldStage)) {
+    return false;
+  }
+  return findTownContainingPoint(x, y, state.towns) === undefined;
+}
+
+export function isRectFullyInsideAnyTown(
+  rect: Readonly<WorldRect>,
+  towns: ReadonlyArray<TownRecord>,
+): TownRecord | undefined {
+  for (const town of towns) {
+    const b = getTownBounds(town);
+    if (
+      rect.minX >= b.minX - 0.004 &&
+      rect.maxX <= b.maxX + 0.004 &&
+      rect.minY >= b.minY - 0.004 &&
+      rect.maxY <= b.maxY + 0.004
+    ) {
+      return town;
+    }
+  }
+  return undefined;
+}
+
+export function isTownOverviewLod(
+  zoom: number,
+  worldStage: WorldMapStage,
+): boolean {
+  if (!Number.isFinite(zoom)) {
+    return false;
+  }
+  // Activate whole-town overview LOD whenever zoomed out past threshold.
+  // Before wilderness unlocks, zooming below threshold is only reachable on larger bounds,
+  // so this smoothly engages as soon as the player pulls back to overview zoom.
+  return zoom < TOWN_OVERVIEW_ZOOM_THRESHOLD && (isWildernessUnlocked(worldStage) || zoom < 0.56);
+}
+
+/**
+ * Computes spacing/overlap checks for founding a new Level-1 town as if BOTH
+ * every existing town AND the candidate new town are already upgraded to
+ * max level-2 size (`sizeTier = 2`), plus a clean clearance buffer.
+ */
+export function validateNewTownPlacement(
+  centerX: number,
+  centerY: number,
+  existingTowns: ReadonlyArray<TownRecord>,
+  playableBoundary: Readonly<LevelBoundary>,
+  clearanceGap = TOWN_CLEARANCE_GAP,
+): NewTownPlacementCheck {
+  const candidateBaseBounds = getTownBounds({ centerX, centerY, sizeTier: 0 }, 0);
+  const candidateMaxBounds = getTownBounds({ centerX, centerY, sizeTier: 2 }, 2);
+
+  const borderInset = 0.015;
+  if (
+    candidateMaxBounds.minX < playableBoundary.minX + borderInset ||
+    candidateMaxBounds.maxX > playableBoundary.maxX - borderInset ||
+    candidateMaxBounds.minY < playableBoundary.minY + borderInset ||
+    candidateMaxBounds.maxY > playableBoundary.maxY - borderInset
+  ) {
+    return {
+      valid: false,
+      reason:
+        "Too close to the map edge — leave room for this town to expand to max level-2 size.",
+      candidateBaseBounds,
+      candidateMaxBounds,
+    };
+  }
+
+  for (const town of existingTowns) {
+    const existingMax = getTownBounds(town, 2);
+    const overlapsX =
+      candidateMaxBounds.minX < existingMax.maxX + clearanceGap &&
+      candidateMaxBounds.maxX > existingMax.minX - clearanceGap;
+    const overlapsY =
+      candidateMaxBounds.minY < existingMax.maxY + clearanceGap &&
+      candidateMaxBounds.maxY > existingMax.minY - clearanceGap;
+
+    if (overlapsX && overlapsY) {
+      return {
+        valid: false,
+        reason: `Too close to ${town.name} — both towns need full clearance at max level-2 size.`,
+        conflictingTownId: town.id,
+        conflictingTownName: town.name,
+        candidateBaseBounds,
+        candidateMaxBounds,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    candidateBaseBounds,
+    candidateMaxBounds,
+  };
+}
+
+export function suggestNextTownName(towns: ReadonlyArray<TownRecord>): string {
+  const used = new Set(towns.map((t) => t.name.trim().toLowerCase()));
+  for (const name of DEFAULT_NEW_TOWN_NAMES) {
+    if (!used.has(name.toLowerCase())) {
+      return name;
+    }
+  }
+  return `Shire ${towns.length}`;
+}
+
+export function suggestNextContinentName(
+  continents: ReadonlyArray<ContinentRecord>,
+): string {
+  const used = new Set(continents.map((c) => c.name.trim().toLowerCase()));
+  for (const name of DEFAULT_CONTINENT_NAMES) {
+    if (!used.has(name.toLowerCase())) {
+      return name;
+    }
+  }
+  return `Continent ${continents.length + 1}`;
+}
+
+export function getNextTownSizeUpgrade(
+  town: Readonly<TownRecord>,
+): RealmUpgradeAction | null {
+  if (town.sizeTier >= 2) {
+    return null;
+  }
+  const nextTier = (town.sizeTier + 1) as 1 | 2;
+  const cost = TOWN_SIZE_UPGRADE_COSTS[nextTier];
+  const dims = TOWN_TIER_DIMENSIONS[nextTier];
+  return {
+    kind: "town_size",
+    targetTownId: town.id,
+    label:
+      nextTier === 1
+        ? `Expand ${town.name} → Size II`
+        : `Expand ${town.name} → Max Size`,
+    shortLabel: nextTier === 1 ? "Town Size II" : "Max Town Size",
+    description: `Enlarges ${town.name}'s borders to ${dims.label} for more structures and townsfolk.`,
+    cost: { ...cost },
+  };
+}
+
+/**
+ * Returns the next available progression upgrade on the Main Town / Capital (or active Continent).
+ * Returns `null` once the world reaches `"wooden_table"` (max-size cap) so all world upgrade
+ * buttons are cleanly removed while town/continent creation continues.
+ */
+export function getNextCapitalOrWorldUpgrade(
+  state: Readonly<RealmProgressionState>,
+): RealmUpgradeAction | null {
+  if (isWorldSizeMaxed(state.worldStage)) {
+    return null;
+  }
+
+  const capital = getCapitalTown(state);
+
+  // Stage 1: First two cheap size upgrades on the starting town.
+  if (capital.sizeTier < 2) {
+    return getNextTownSizeUpgrade(capital);
+  }
+
+  // Stage 2: 5x Wilderness expansion after both town size upgrades.
+  if (state.worldStage === "town_2" || state.worldStage === "town_0" || state.worldStage === "town_1") {
+    return {
+      kind: "wilderness_5x",
+      targetTownId: capital.id,
+      label: "Expand Realm 5× (Wilderness)",
+      shortLabel: "5× Wilderness",
+      description:
+        "Increases playable map size 5×, zooms out to reveal wild lands, and unlocks roads, wilderness nature & new towns.",
+      cost: { ...WILDERNESS_5X_UPGRADE_COST },
+    };
+  }
+
+  // Stage 3: 3 higher-cost late-game Capital upgrades + 4th Continent Charter upgrade.
+  if (state.worldStage === "wilderness_5x") {
+    if (capital.capitalTier < 3) {
+      const nextTier = (capital.capitalTier + 1) as 1 | 2 | 3;
+      const spec = CAPITAL_UPGRADE_TIERS[nextTier];
+      return {
+        kind: "capital_tier",
+        targetTownId: capital.id,
+        label: spec.label,
+        shortLabel: `Capital ${nextTier}/3`,
+        description: spec.description,
+        cost: { ...spec.cost },
+      };
+    }
+
+    return {
+      kind: "unlock_continents",
+      targetTownId: capital.id,
+      label: "Capital Upgrade IV · Continent Charter",
+      shortLabel: "Unlock Continents",
+      description:
+        "Unlocks closed-loop Continent charting using the ink pen path tool and expands the realm sea chart.",
+      cost: { ...UNLOCK_CONTINENTS_COST },
+    };
+  }
+
+  // Stage 4: After Continent progression -> Folded Parchment edges.
+  if (state.worldStage === "continents") {
+    const hasContinent = state.continents.length > 0;
+    return {
+      kind: "folded_parchment",
+      label: "Unfold Grand Parchment",
+      shortLabel: "Folded Parchment",
+      description:
+        "Unfolds the grand cartographer's sheet, expanding map size and revealing folded parchment edges.",
+      cost: { ...FOLDED_PARCHMENT_UPGRADE_COST },
+      requiresContinent: true,
+      ...(hasContinent
+        ? {}
+        : { blockedReason: "Chart at least 1 closed-loop Continent first." }),
+    };
+  }
+
+  // Stage 5: Final upgrade -> Wooden Table max-size cap.
+  if (state.worldStage === "folded_parchment") {
+    return {
+      kind: "wooden_table",
+      label: "Master's Wooden Table (Max Size)",
+      shortLabel: "Wooden Table Cap",
+      description:
+        "Maxes out the map sheet resting on the cartographer's oak table. No further map size upgrades after this.",
+      cost: { ...WOODEN_TABLE_UPGRADE_COST },
+    };
+  }
+
+  return null;
+}
+
+export function applyTownSizeUpgrade(
+  state: RealmProgressionState,
+  townId: string,
+): { ok: boolean; town?: TownRecord; stageChanged: boolean } {
+  const town = state.towns.find((t) => t.id === townId);
+  if (!town || town.sizeTier >= 2) {
+    return { ok: false, stageChanged: false };
+  }
+  town.sizeTier = (town.sizeTier + 1) as TownSizeTier;
+
+  let stageChanged = false;
+  if (town.isCapital && !isWildernessUnlocked(state.worldStage)) {
+    const nextStage: WorldMapStage = town.sizeTier === 1 ? "town_1" : "town_2";
+    if (state.worldStage !== nextStage) {
+      state.worldStage = nextStage;
+      stageChanged = true;
+    }
+  }
+  return { ok: true, town, stageChanged };
+}
+
+export function applyCapitalOrWorldUpgrade(
+  state: RealmProgressionState,
+): { ok: boolean; applied?: RealmUpgradeAction; boundaryExpanded: boolean; reason?: string } {
+  const next = getNextCapitalOrWorldUpgrade(state);
+  if (!next) {
+    return { ok: false, boundaryExpanded: false, reason: "Maximum map size already reached." };
+  }
+  if (next.blockedReason) {
+    return { ok: false, boundaryExpanded: false, reason: next.blockedReason };
+  }
+
+  const capital = getCapitalTown(state);
+  switch (next.kind) {
+    case "town_size": {
+      const res = applyTownSizeUpgrade(state, capital.id);
+      return { ok: res.ok, applied: next, boundaryExpanded: res.stageChanged };
+    }
+    case "wilderness_5x":
+      state.worldStage = "wilderness_5x";
+      return { ok: true, applied: next, boundaryExpanded: true };
+    case "capital_tier":
+      capital.capitalTier = Math.min(3, capital.capitalTier + 1) as CapitalUpgradeTier;
+      return { ok: true, applied: next, boundaryExpanded: false };
+    case "unlock_continents":
+      state.worldStage = "continents";
+      return { ok: true, applied: next, boundaryExpanded: true };
+    case "folded_parchment":
+      state.worldStage = "folded_parchment";
+      return { ok: true, applied: next, boundaryExpanded: true };
+    case "wooden_table":
+      state.worldStage = "wooden_table";
+      return { ok: true, applied: next, boundaryExpanded: true };
+  }
+}
+
+export function computePolygonAreaAndCentroid(
+  points: ReadonlyArray<RoadPoint>,
+): { area: number; centroid: { x: number; y: number }; bounds: WorldRect } {
+  if (points.length < 3) {
+    const p = points[0] ?? { x: 0.5, y: 0.5 };
+    return {
+      area: 0,
+      centroid: { x: p.x, y: p.y },
+      bounds: { minX: p.x, maxX: p.x, minY: p.y, maxY: p.y, width: 0, height: 0 },
+    };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  let signedArea2 = 0;
+  let cx = 0;
+  let cy = 0;
+  const n = points.length;
+  for (let i = 0; i < n; i += 1) {
+    const a = points[i]!;
+    const b = points[(i + 1) % n]!;
+    const cross = a.x * b.y - b.x * a.y;
+    signedArea2 += cross;
+    cx += (a.x + b.x) * cross;
+    cy += (a.y + b.y) * cross;
+  }
+
+  const area = Math.abs(signedArea2) * 0.5;
+  const centroid =
+    Math.abs(signedArea2) > 1e-6
+      ? { x: cx / (3 * signedArea2), y: cy / (3 * signedArea2) }
+      : { x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5 };
+
+  return {
+    area,
+    centroid,
+    bounds: {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      width: Math.max(0, maxX - minX),
+      height: Math.max(0, maxY - minY),
+    },
+  };
+}
+
+function computeLoopLength(points: ReadonlyArray<RoadPoint>): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    total += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return total;
+}
+
+function smoothAndResampleClosedRing(
+  rawPoints: ReadonlyArray<RoadPoint>,
+  stepDist: number,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+): RoadPoint[] {
+  const clampVal = (v: number, lo: number, hi: number): number =>
+    Math.min(hi, Math.max(lo, v));
+  const ring: RoadPoint[] = [];
+  for (const pt of rawPoints) {
+    const c = {
+      x: clampVal(pt.x, bounds.minX, bounds.maxX),
+      y: clampVal(pt.y, bounds.minY, bounds.maxY),
+    };
+    const prev = ring[ring.length - 1];
+    if (!prev || Math.hypot(c.x - prev.x, c.y - prev.y) >= 0.006) {
+      ring.push(c);
+    }
+  }
+  if (ring.length > 4) {
+    const first = ring[0]!;
+    const last = ring[ring.length - 1]!;
+    if (Math.hypot(last.x - first.x, last.y - first.y) < 0.02) {
+      ring.pop();
+    }
+  }
+  if (ring.length < 4) {
+    return ring;
+  }
+
+  // Three periodic Laplacian smoothing passes so the continent coastline seam has zero pinch.
+  let smoothed = ring;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const n = smoothed.length;
+    const next: RoadPoint[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const prev = smoothed[(i - 1 + n) % n]!;
+      const curr = smoothed[i]!;
+      const after = smoothed[(i + 1) % n]!;
+      next.push({
+        x: clampVal(prev.x * 0.25 + curr.x * 0.5 + after.x * 0.25, bounds.minX, bounds.maxX),
+        y: clampVal(prev.y * 0.25 + curr.y * 0.5 + after.y * 0.25, bounds.minY, bounds.maxY),
+      });
+    }
+    smoothed = next;
+  }
+
+  const closedSource = [...smoothed, { x: smoothed[0]!.x, y: smoothed[0]!.y }];
+  const totalLen = computeLoopLength(closedSource);
+  if (totalLen < 1e-4) {
+    return closedSource;
+  }
+  const segCount = Math.max(12, Math.min(64, Math.ceil(totalLen / Math.max(0.02, stepDist))));
+  const out: RoadPoint[] = [];
+  for (let i = 0; i < segCount; i += 1) {
+    const targetDist = (i / segCount) * totalLen;
+    let accum = 0;
+    let picked = closedSource[0]!;
+    for (let j = 1; j < closedSource.length; j += 1) {
+      const a = closedSource[j - 1]!;
+      const b = closedSource[j]!;
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (accum + d >= targetDist || j === closedSource.length - 1) {
+        const localT = d > 1e-6 ? Math.min(1, Math.max(0, (targetDist - accum) / d)) : 0;
+        picked = { x: a.x + (b.x - a.x) * localT, y: a.y + (b.y - a.y) * localT };
+        break;
+      }
+      accum += d;
+    }
+    out.push(picked);
+  }
+  out.push({ x: out[0]!.x, y: out[0]!.y });
+  return out;
+}
+
+/**
+ * Validates that a player-traced continent coastline is properly closed from start to end
+ * and encloses enough landmass to form a valid continent.
+ */
+export function validateClosedContinentLoop(
+  rawPoints: ReadonlyArray<RoadPoint>,
+  playableBoundary: Readonly<LevelBoundary>,
+): ContinentLoopValidation {
+  const emptyBounds: WorldRect = {
+    minX: 0.5,
+    maxX: 0.5,
+    minY: 0.5,
+    maxY: 0.5,
+    width: 0,
+    height: 0,
+  };
+  if (rawPoints.length < 6) {
+    return {
+      valid: false,
+      reason: "Trace a full coastline and bring your pen back to the starting point to close the continent.",
+      points: [],
+      centroid: { x: 0.5, y: 0.5 },
+      bounds: emptyBounds,
+      area: 0,
+    };
+  }
+
+  const totalLen = computeLoopLength(rawPoints);
+  const first = rawPoints[0]!;
+  const last = rawPoints[rawPoints.length - 1]!;
+  const endGap = Math.hypot(last.x - first.x, last.y - first.y);
+  // Allow natural hand-drawn closing tolerance on large continent canvases while strictly requiring start-to-end loop closure.
+  const closeTolerance = Math.min(0.45, Math.max(0.11, totalLen * 0.14));
+  const isClosed = totalLen >= 0.4 && endGap <= closeTolerance;
+
+  if (!isClosed) {
+    return {
+      valid: false,
+      reason: "Continents must be a closed shape — connect the end of your coastline back to the start point.",
+      points: [],
+      centroid: { x: first.x, y: first.y },
+      bounds: emptyBounds,
+      area: 0,
+    };
+  }
+
+  const smoothed = smoothAndResampleClosedRing(
+    rawPoints,
+    Math.max(0.05, totalLen / 56),
+    {
+      minX: playableBoundary.minX + 0.02,
+      maxX: playableBoundary.maxX - 0.02,
+      minY: playableBoundary.minY + 0.02,
+      maxY: playableBoundary.maxY - 0.02,
+    },
+  );
+
+  if (smoothed.length < 6) {
+    return {
+      valid: false,
+      reason: "Continent coastline is too small — trace a wider closed landmass.",
+      points: [],
+      centroid: { x: first.x, y: first.y },
+      bounds: emptyBounds,
+      area: 0,
+    };
+  }
+
+  // Ensure exact start/end closure.
+  const closedRing = smoothed.slice();
+  closedRing[closedRing.length - 1] = { x: closedRing[0]!.x, y: closedRing[0]!.y };
+  const ringVertices = closedRing.slice(0, -1);
+  const { area, centroid, bounds } = computePolygonAreaAndCentroid(ringVertices);
+
+  if (area < 0.25 || bounds.width < 0.55 || bounds.height < 0.5) {
+    return {
+      valid: false,
+      reason: "Continent is too small — trace a larger closed landmass to hold towns and wilderness.",
+      points: closedRing,
+      centroid,
+      bounds,
+      area,
+    };
+  }
+
+  return {
+    valid: true,
+    points: closedRing,
+    centroid,
+    bounds,
+    area,
+  };
+}
+
+/** Ray-casting point-in-polygon check for clicking a continent or locating towns inside a continent. */
+export function isPointInsideContinent(
+  x: number,
+  y: number,
+  continent: Readonly<ContinentRecord>,
+): boolean {
+  if (!isPointInsideRect(x, y, continent.bounds)) {
+    return false;
+  }
+  const pts = continent.points;
+  const n = pts.length;
+  if (n < 3) {
+    return false;
+  }
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = pts[i]!.x;
+    const yi = pts[i]!.y;
+    const xj = pts[j]!.x;
+    const yj = pts[j]!.y;
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+export function findContinentAtPoint(
+  x: number,
+  y: number,
+  continents: ReadonlyArray<ContinentRecord>,
+): ContinentRecord | undefined {
+  for (let i = continents.length - 1; i >= 0; i -= 1) {
+    const c = continents[i]!;
+    if (isPointInsideContinent(x, y, c)) {
+      return c;
+    }
+  }
+  return undefined;
+}
+
+const WILDERNESS_URBAN_REJECT_RE =
+  /\b(tavern|inn|blacksmith|smithy|forge|bakery|cottage|house|home|castle|keep|cathedral|church|market|stall|guildhall|shop|store|warehouse|barracks|manor|palace|university|hospital|factory|skyscraper|mall|office|apartment|bank|prison|jail|theater|arena|stadium)\b/i;
+
+const WILDERNESS_NATURE_ALLOW_RE =
+  /\b(tree|oak|pine|birch|willow|forest|woods|woodland|grove|glade|meadow|grass|flower|bush|shrub|hedge|mushroom|fungi|mountain|peak|hill|ridge|cliff|crag|rock|boulder|stone\s*circle|standing\s*stones|cave|cavern|river|stream|brook|creek|lake|pond|spring|waterfall|cascade|swamp|marsh|bog|oasis|island|dune|canyon|valley|volcano|geyser|crystal|enchanted|ancient|ruin|shrine|clearing|log|stump|vine|fern)\b/i;
+
+/**
+ * Local fallback validator for wilderness natural features when Gemini is unavailable
+ * (complements Gemini's full wilderness suitability evaluation).
+ */
+export function evaluateWildernessNatureFallback(
+  subject: string,
+  category?: string,
+): WildernessNatureCheck {
+  const clean = subject.trim();
+  if (!clean) {
+    return { allowed: true };
+  }
+  if (WILDERNESS_URBAN_REJECT_RE.test(clean) && !WILDERNESS_NATURE_ALLOW_RE.test(clean)) {
+    return {
+      allowed: false,
+      warning: `"${clean}" is a town building — place buildings inside a town, or chart natural features (forests, mountains, lakes, groves) in the wilderness.`,
+    };
+  }
+  if (category === "structure" && !WILDERNESS_NATURE_ALLOW_RE.test(clean)) {
+    return {
+      allowed: false,
+      warning: `Wilderness only accepts natural features (trees, mountains, rivers, cliffs, groves). Place "${clean}" inside a town or found a new town first.`,
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Computes extra structure & NPC capacity bonuses granted by additional towns,
+ * town size upgrades, and Capital upgrades so large multi-town realms scale cleanly.
+ */
+export function computeRealmCapacityBonus(
+  state: Readonly<RealmProgressionState>,
+): { bonusStructures: number; bonusNpcs: number } {
+  let bonusStructures = 0;
+  let bonusNpcs = 0;
+
+  for (const town of state.towns) {
+    if (!town.isCapital) {
+      bonusStructures += 6;
+      bonusNpcs += 4;
+    }
+    bonusStructures += town.sizeTier * 4;
+    bonusNpcs += town.sizeTier * 3;
+    if (town.isCapital) {
+      for (let t = 1; t <= town.capitalTier; t += 1) {
+        const tierSpec = CAPITAL_UPGRADE_TIERS[t as 1 | 2 | 3];
+        bonusStructures += tierSpec.bonusStructures;
+        bonusNpcs += tierSpec.bonusNpcs;
+      }
+    }
+  }
+
+  bonusStructures += state.continents.length * 10;
+  bonusNpcs += state.continents.length * 6;
+
+  return { bonusStructures, bonusNpcs };
+}
+
+function seededRand(seed: number): () => number {
+  let s = (seed >>> 0) || 1;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+export function hashTownSeed(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Builds hand-inked dark sepia perimeter strokes for a town border rectangle
+ * (organic dip-pen curves with calligraphic corner ticks — never CSS dashed borders).
+ */
+export function buildTownBorderSvgPaths(
+  bounds: Readonly<WorldRect>,
+  stageW: number,
+  stageH: number,
+  seed: number,
+): { perimeterD: string; cornerTicksD: string } {
+  const rand = seededRand(seed);
+  const left = bounds.minX * stageW;
+  const right = bounds.maxX * stageW;
+  const top = bounds.minY * stageH;
+  const bottom = bounds.maxY * stageH;
+
+  const edges: Array<[number, number, number, number, number, number]> = [
+    [left, top, right, top, 0, -1],
+    [right, top, right, bottom, 1, 0],
+    [right, bottom, left, bottom, 0, 1],
+    [left, bottom, left, top, -1, 0],
+  ];
+
+  const dashParts: string[] = [];
+  const baseDash = 26;
+  const baseGap = 11;
+
+  for (const [x0, y0, x1, y1, nx, ny] of edges) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    if (len < 2) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    let cursor = -3;
+    while (cursor < len + 3) {
+      const seg = Math.min(len + 3 - cursor, baseDash * (0.85 + rand() * 0.3));
+      const t1 = cursor + seg;
+      const tm = cursor + seg * 0.5;
+      const bow = (rand() - 0.5) * 2.4;
+      const sx = x0 + ux * cursor;
+      const sy = y0 + uy * cursor;
+      const mx = x0 + ux * tm + nx * bow;
+      const my = y0 + uy * tm + ny * bow;
+      const ex = x0 + ux * t1;
+      const ey = y0 + uy * t1;
+      dashParts.push(
+        `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+      );
+      cursor = t1 + baseGap * (0.85 + rand() * 0.3);
+    }
+  }
+
+  // Crisp double-inked corner brackets
+  const arm = 18;
+  const cornerTicksD = [
+    `M ${(left - 3).toFixed(1)} ${(top + arm).toFixed(1)} L ${(left - 3).toFixed(1)} ${(top - 3).toFixed(1)} L ${(left + arm).toFixed(1)} ${(top - 3).toFixed(1)}`,
+    `M ${(right - arm).toFixed(1)} ${(top - 3).toFixed(1)} L ${(right + 3).toFixed(1)} ${(top - 3).toFixed(1)} L ${(right + 3).toFixed(1)} ${(top + arm).toFixed(1)}`,
+    `M ${(right + 3).toFixed(1)} ${(bottom - arm).toFixed(1)} L ${(right + 3).toFixed(1)} ${(bottom + 3).toFixed(1)} L ${(right - arm).toFixed(1)} ${(bottom + 3).toFixed(1)}`,
+    `M ${(left + arm).toFixed(1)} ${(bottom + 3).toFixed(1)} L ${(left - 3).toFixed(1)} ${(bottom + 3).toFixed(1)} L ${(left - 3).toFixed(1)} ${(bottom - arm).toFixed(1)}`,
+  ].join(" ");
+
+  return { perimeterD: dashParts.join(" "), cornerTicksD };
+}
+
+/**
+ * Builds hand-inked medieval cartography coastline paths (main shoreline + coastal wave ripple hachures).
+ */
+export function buildContinentCoastlineSvgPaths(
+  continent: Readonly<ContinentRecord>,
+  stageW: number,
+  stageH: number,
+): { outlineD: string; rippleD: string } {
+  const pts = continent.points;
+  if (pts.length < 4) {
+    return { outlineD: "", rippleD: "" };
+  }
+  const n = pts.length - 1; // last === first
+  const px = (p: RoadPoint) => ({ x: p.x * stageW, y: p.y * stageH });
+
+  const outlineParts: string[] = [];
+  const start = px(pts[0]!);
+  const last = px(pts[n - 1]!);
+  const startMidX = (last.x + start.x) * 0.5;
+  const startMidY = (last.y + start.y) * 0.5;
+  outlineParts.push(`M ${startMidX.toFixed(1)} ${startMidY.toFixed(1)}`);
+  for (let i = 0; i < n; i += 1) {
+    const curr = px(pts[i]!);
+    const next = px(pts[(i + 1) % n]!);
+    const mx = (curr.x + next.x) * 0.5;
+    const my = (curr.y + next.y) * 0.5;
+    outlineParts.push(`Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)}`);
+  }
+  outlineParts.push("Z");
+
+  // Outward coastal sea-ripple hachures (classic antique map water lines)
+  const cx = continent.centroid.x * stageW;
+  const cy = continent.centroid.y * stageH;
+  const rippleParts: string[] = [];
+  const step = Math.max(1, Math.floor(n / 28));
+  for (let i = 0; i < n; i += step) {
+    const a = px(pts[i]!);
+    const b = px(pts[(i + 1) % n]!);
+    const tx = b.x - a.x;
+    const ty = b.y - a.y;
+    const len = Math.hypot(tx, ty);
+    if (len < 4) continue;
+    // Outward normal away from centroid
+    let nx = -ty / len;
+    let ny = tx / len;
+    if ((a.x - cx) * nx + (a.y - cy) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    const mx = (a.x + b.x) * 0.5;
+    const my = (a.y + b.y) * 0.5;
+    const ux = tx / len;
+    const uy = ty / len;
+    for (const [offset, halfSpan] of [
+      [12, 16],
+      [23, 10],
+    ] as const) {
+      const x1 = mx + nx * offset - ux * halfSpan;
+      const y1 = my + ny * offset - uy * halfSpan;
+      const x2 = mx + nx * (offset + 2.2);
+      const y2 = my + ny * (offset + 2.2);
+      const x3 = mx + nx * offset + ux * halfSpan;
+      const y3 = my + ny * offset + uy * halfSpan;
+      rippleParts.push(
+        `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${x2.toFixed(1)} ${y2.toFixed(1)} ${x3.toFixed(1)} ${y3.toFixed(1)}`,
+      );
+    }
+  }
+
+  return { outlineD: outlineParts.join(" "), rippleD: rippleParts.join(" ") };
+}

@@ -2948,6 +2948,321 @@ body {
   height: 14px !important;
 }
 
+/* --- Multi-Stage Realm Progression: Continents, Town Borders, Overview LOD & Docks --- */
+
+.parchment-continents-layer,
+.parchment-towns-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.parchment-continent-group {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.parchment-continent-fill {
+  fill: rgba(152, 114, 62, 0.045);
+  transition: fill 180ms ease;
+}
+
+.parchment-continent-group[data-active="true"] .parchment-continent-fill,
+.parchment-continent-group[data-selected="true"] .parchment-continent-fill {
+  fill: rgba(132, 92, 42, 0.09);
+}
+
+.parchment-continent-outline {
+  stroke: #24160b;
+  stroke-width: 5.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.92;
+  transition: stroke-width 180ms ease, stroke 180ms ease;
+}
+
+.parchment-continent-group[data-active="true"] .parchment-continent-outline,
+.parchment-continent-group[data-selected="true"] .parchment-continent-outline {
+  stroke: #170d06;
+  stroke-width: 7.5px;
+}
+
+.parchment-continent-ripples {
+  stroke: #3c2512;
+  stroke-width: 2.2px;
+  stroke-linecap: round;
+  opacity: 0.56;
+}
+
+.parchment-continent-label {
+  fill: #24160b;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.62;
+  pointer-events: none;
+  user-select: none;
+}
+
+.parchment-continent-group[data-active="true"] .parchment-continent-label {
+  opacity: 0.88;
+}
+
+.parchment-continent-trace {
+  stroke: #24160b;
+  stroke-width: 4.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 16 10;
+  opacity: 0.85;
+}
+
+.parchment-continent-trace--closed {
+  stroke-dasharray: none;
+  stroke-width: 5.5px;
+  opacity: 0.96;
+}
+
+.parchment-continent-start-ring {
+  fill: rgba(247, 238, 214, 0.45);
+  stroke: #24160b;
+  stroke-width: 3.5px;
+  transition: stroke 140ms ease, fill 140ms ease;
+}
+
+.parchment-continent-start-ring--ready {
+  fill: rgba(74, 128, 52, 0.25);
+  stroke: #2d5c1e;
+  stroke-width: 4.5px;
+}
+
+/* Town Perimeter Borders & Overview Banners */
+.parchment-town-group {
+  pointer-events: none;
+}
+
+.parchment-town-hit {
+  fill: transparent;
+  pointer-events: none;
+  transition: fill 180ms ease;
+}
+
+[data-town-overview="true"][data-tool="select"] .parchment-town-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+[data-town-overview="true"] .parchment-town-group[data-selected="true"] .parchment-town-hit,
+[data-town-overview="true"][data-tool="select"] .parchment-town-group:hover .parchment-town-hit {
+  fill: rgba(138, 96, 44, 0.085);
+}
+
+.parchment-town-border {
+  stroke: #24160b;
+  stroke-width: 2.6px;
+  stroke-linecap: round;
+  opacity: 0.52;
+  transition: opacity 220ms ease, stroke-width 220ms ease;
+}
+
+.parchment-town-corners {
+  stroke: #24160b;
+  stroke-width: 3.4px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.72;
+  transition: opacity 220ms ease, stroke-width 220ms ease;
+}
+
+.parchment-town-group[data-capital="true"] .parchment-town-border,
+.parchment-town-group[data-capital="true"] .parchment-town-corners {
+  stroke: #1d1007;
+}
+
+[data-town-overview="true"] .parchment-town-border {
+  opacity: 0.94;
+  stroke-width: 4.4px;
+}
+
+[data-town-overview="true"] .parchment-town-corners {
+  opacity: 1;
+  stroke-width: 5.4px;
+}
+
+.parchment-town-group[data-selected="true"] .parchment-town-border,
+.parchment-town-group[data-selected="true"] .parchment-town-corners {
+  opacity: 1;
+  stroke: #140a04;
+  stroke-width: 5.8px;
+}
+
+.parchment-town-banner-label {
+  fill: #24160b;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 220ms ease;
+}
+
+[data-town-overview="true"] .parchment-town-banner-label,
+.parchment-town-group[data-selected="true"] .parchment-town-banner-label {
+  opacity: 0.96;
+}
+
+/* Town Founding Ghost Preview (Level-1 Footprint + Outer Max Level-2 Clearance Halo) */
+.parchment-town-ghost-max {
+  fill: rgba(45, 92, 30, 0.06);
+  stroke: #2c5a1e;
+  stroke-width: 3.4px;
+  stroke-dasharray: 14 9;
+  opacity: 0.85;
+}
+
+.parchment-town-ghost-base {
+  fill: rgba(45, 92, 30, 0.12);
+  stroke: #24160b;
+  stroke-width: 3.8px;
+  opacity: 0.95;
+}
+
+.parchment-town-ghost--invalid .parchment-town-ghost-max {
+  fill: rgba(154, 34, 24, 0.09);
+  stroke: #8f2218;
+}
+
+.parchment-town-ghost--invalid .parchment-town-ghost-base {
+  fill: rgba(154, 34, 24, 0.16);
+  stroke: #8f2218;
+}
+
+.parchment-town-ghost-label {
+  fill: #1f1208;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 22px;
+  font-weight: 700;
+  user-select: none;
+  pointer-events: none;
+}
+
+.parchment-town-ghost--invalid .parchment-town-ghost-label {
+  fill: #8f2218;
+}
+
+/* Zoom-Out Town Overview LOD: smoothly fade fine NPC details & restore cleanly when zooming in */
+.parchment-item[data-role="npc"] {
+  transition: opacity 220ms ease;
+}
+
+[data-town-overview="true"] .parchment-item[data-role="npc"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+[data-town-overview="true"] .parchment-npc-badges,
+[data-town-overview="true"] .parchment-npc-status-layer {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+/* World-Anchored Whole-Town & Continent Selection Docks + Inline Confirm Cards */
+.parchment-realm-dock[hidden],
+.parchment-realm-confirm-card[hidden],
+.parchment-pen-sub-btn[hidden] {
+  display: none;
+}
+
+.parchment-realm-dock {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 34;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 12px 9px;
+  background: rgba(246, 236, 212, 0.96);
+  border: 1.5px solid #24160b;
+  box-shadow: 0 5px 16px rgba(32, 18, 8, 0.28);
+  pointer-events: auto;
+  transform-origin: center bottom;
+  min-width: 196px;
+}
+
+.parchment-realm-dock-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1c1007;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.parchment-realm-dock-meta {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 10.5px;
+  font-style: italic;
+  color: #4f341b;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.parchment-realm-dock-ring {
+  margin-top: 2px;
+}
+
+.parchment-realm-confirm-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 38;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 10px 12px;
+  width: 248px;
+  background: rgba(248, 239, 218, 0.98);
+  border: 1.5px solid #24160b;
+  box-shadow: 0 6px 20px rgba(32, 18, 8, 0.32);
+  pointer-events: auto;
+  transform-origin: center center;
+}
+
+.parchment-realm-confirm-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1c1007;
+  text-align: center;
+}
+
+.parchment-realm-confirm-costs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.parchment-realm-confirm-btns {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+
+
 .parchment-catalog-stat-tag {
   font-size: 10px;
   font-style: italic;

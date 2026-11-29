@@ -178,6 +178,8 @@ export interface EvaluateStructureRequest {
   existingLandmarks?: string;
   existingCategories?: string[];
   isMainBuilding?: boolean;
+  /** Whether the placement lies inside a town or out in open wilderness. */
+  placementZone?: "town" | "wilderness";
 }
 
 export interface EvaluateStructureResult {

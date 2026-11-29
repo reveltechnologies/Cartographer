@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  applyCapitalOrWorldUpgrade,
+  applyTownSizeUpgrade,
+  areContinentsUnlocked,
+  buildContinentCoastlineSvgPaths,
+  buildTownBorderSvgPaths,
+  createInitialRealmState,
+  evaluateWildernessNatureFallback,
+  findContinentAtPoint,
+  findTownContainingPoint,
+  getCapitalTown,
+  getNextCapitalOrWorldUpgrade,
+  getNextTownSizeUpgrade,
+  getParchmentSurfaceMode,
+  getTownBounds,
+  getWorldStageBoundary,
+  isPointInWilderness,
+  isTownOverviewLod,
+  isWildernessUnlocked,
+  isWorldSizeMaxed,
+  TOWN_CLEARANCE_GAP,
+  TOWN_SIZE_UPGRADE_COSTS,
+  TOWN_TIER_DIMENSIONS,
+  validateClosedContinentLoop,
+  validateNewTownPlacement,
+  WILDERNESS_5X_UPGRADE_COST,
+} from "../src/realmProgression.ts";
+
+test("two cheap town size upgrades expand town bounds independently and unlock 5x wilderness expansion", () => {
+  const state = createInitialRealmState();
+  const capital = getCapitalTown(state);
+
+  assert.equal(state.worldStage, "town_0");
+  assert.equal(capital.sizeTier, 0);
+  assert.equal(isWildernessUnlocked(state.worldStage), false);
+
+  const baseBounds = getWorldStageBoundary("town_0");
+
+  // Upgrade 1 (cheap)
+  const up1 = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(up1?.kind, "town_size");
+  assert.deepEqual(up1?.cost, TOWN_SIZE_UPGRADE_COSTS[1]);
+  assert.ok((up1?.cost.coins ?? 9999) < WILDERNESS_5X_UPGRADE_COST.coins);
+  const res1 = applyCapitalOrWorldUpgrade(state);
+  assert.equal(res1.ok, true);
+  assert.equal(capital.sizeTier, 1);
+  assert.equal(state.worldStage, "town_1");
+  assert.ok(getWorldStageBoundary("town_1").width > baseBounds.width);
+
+  // Upgrade 2 (cheap)
+  const up2 = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(up2?.kind, "town_size");
+  assert.deepEqual(up2?.cost, TOWN_SIZE_UPGRADE_COSTS[2]);
+  const res2 = applyCapitalOrWorldUpgrade(state);
+  assert.equal(res2.ok, true);
+  assert.equal(capital.sizeTier, 2);
+  assert.equal(state.worldStage, "town_2");
+  assert.ok(getWorldStageBoundary("town_2").width > getWorldStageBoundary("town_1").width);
+  assert.equal(getNextTownSizeUpgrade(capital), null);
+
+  // Next milestone: 5x map expansion & wilderness
+  const up5x = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(up5x?.kind, "wilderness_5x");
+  assert.deepEqual(up5x?.cost, WILDERNESS_5X_UPGRADE_COST);
+  const res5x = applyCapitalOrWorldUpgrade(state);
+  assert.equal(res5x.ok, true);
+  assert.equal(res5x.boundaryExpanded, true);
+  assert.equal(state.worldStage, "wilderness_5x");
+  assert.equal(isWildernessUnlocked(state.worldStage), true);
+
+  // Playable map is an exact 5x linear expansion of initial town dimensions
+  const wildBounds = getWorldStageBoundary("wilderness_5x");
+  assert.ok(Math.abs(wildBounds.width - baseBounds.width * 5) < 1e-6);
+  assert.ok(Math.abs(wildBounds.height - baseBounds.height * 5) < 1e-6);
+
+  // Points inside Capital are not wilderness; points outside Capital are wilderness
+  assert.equal(isPointInWilderness(0.5, 0.5, state), false);
+  assert.equal(isPointInWilderness(2.1, 0.5, state), true);
+
+  // Wilderness accepts natural features and rejects urban town buildings
+  assert.equal(evaluateWildernessNatureFallback("ancient oak forest", "nature").allowed, true);
+  assert.equal(evaluateWildernessNatureFallback("waterfall cliff", "nature").allowed, true);
+  const badBuilding = evaluateWildernessNatureFallback("medieval tavern", "structure");
+  assert.equal(badBuilding.allowed, false);
+  assert.ok(badBuilding.warning && badBuilding.warning.length > 10);
+});
+
+test("founding new level-1 towns enforces max level-2 clearance math for both existing and candidate towns", () => {
+  const state = createInitialRealmState();
+  // Advance to 5x wilderness
+  applyCapitalOrWorldUpgrade(state);
+  applyCapitalOrWorldUpgrade(state);
+  applyCapitalOrWorldUpgrade(state);
+  const wildBounds = getWorldStageBoundary(state.worldStage);
+
+  // Even if Capital were still level 0, clearance checks expand BOTH to max level-2 size
+  const level0Capital = { ...getCapitalTown(state), sizeTier: 0 };
+  const maxW = TOWN_TIER_DIMENSIONS[2].width;
+
+  // Placing right outside level-0 width (0.92 + 0.1 = 1.02 away) would NOT overlap level-0,
+  // but DOES overlap when both are expanded to max level-2 (1.46 + gap 0.08 = 1.54 required!)
+  const tooClose = validateNewTownPlacement(
+    0.5 + 1.12,
+    0.5,
+    [level0Capital],
+    wildBounds,
+  );
+  assert.equal(tooClose.valid, false);
+  assert.equal(tooClose.conflictingTownName, "Capital");
+  assert.ok(tooClose.reason?.includes("max level-2"));
+
+  // Placing cleanly beyond max level-2 width + clearance gap succeeds
+  const safeOffset = maxW + TOWN_CLEARANCE_GAP + 0.02;
+  const validSpot = validateNewTownPlacement(
+    0.5 + safeOffset,
+    0.5,
+    [level0Capital],
+    wildBounds,
+  );
+  assert.equal(validSpot.valid, true);
+
+  // Placing too close to the outer playable map edge (so max level-2 would clip) is rejected
+  const nearEdge = validateNewTownPlacement(
+    wildBounds.maxX - 0.3,
+    0.5,
+    [level0Capital],
+    wildBounds,
+  );
+  assert.equal(nearEdge.valid, false);
+
+  // Newly founded level-1 town tracks its own independent 2 size upgrades
+  const newTown = {
+    id: "town-eastbrook",
+    name: "Eastbrook",
+    centerX: 0.5 + safeOffset,
+    centerY: 0.5,
+    sizeTier: 0,
+    isCapital: false,
+    capitalTier: 0,
+    createdAt: 1,
+  };
+  state.towns.push(newTown);
+  assert.equal(findTownContainingPoint(newTown.centerX, newTown.centerY, state.towns)?.id, "town-eastbrook");
+
+  const tUp1 = applyTownSizeUpgrade(state, newTown.id);
+  assert.equal(tUp1.ok, true);
+  assert.equal(newTown.sizeTier, 1);
+  assert.equal(getTownBounds(newTown).width, TOWN_TIER_DIMENSIONS[1].width);
+
+  const tUp2 = applyTownSizeUpgrade(state, newTown.id);
+  assert.equal(tUp2.ok, true);
+  assert.equal(newTown.sizeTier, 2);
+  assert.equal(getTownBounds(newTown).width, TOWN_TIER_DIMENSIONS[2].width);
+  assert.equal(getNextTownSizeUpgrade(newTown), null);
+});
+
+test("Capital 3 upgrades -> 4th Continent Charter -> closed-loop continents -> Folded Parchment -> Wooden Table cap", () => {
+  const state = createInitialRealmState();
+  // Town 1 -> Town 2 -> 5x Wilderness
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(applyCapitalOrWorldUpgrade(state).ok, true);
+  }
+  assert.equal(state.worldStage, "wilderness_5x");
+
+  // 3 late-game Capital upgrades
+  for (let tier = 1; tier <= 3; tier += 1) {
+    const next = getNextCapitalOrWorldUpgrade(state);
+    assert.equal(next?.kind, "capital_tier");
+    assert.equal(applyCapitalOrWorldUpgrade(state).ok, true);
+    assert.equal(getCapitalTown(state).capitalTier, tier);
+  }
+
+  // 4th Capital upgrade unlocks Continents
+  const upContinent = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(upContinent?.kind, "unlock_continents");
+  assert.equal(applyCapitalOrWorldUpgrade(state).ok, true);
+  assert.equal(state.worldStage, "continents");
+  assert.equal(areContinentsUnlocked(state.worldStage), true);
+
+  // Folded parchment requires charting at least 1 closed-loop continent first
+  const blockedFolded = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(blockedFolded?.kind, "folded_parchment");
+  assert.ok(blockedFolded?.blockedReason);
+  assert.equal(applyCapitalOrWorldUpgrade(state).ok, false);
+
+  const contBounds = getWorldStageBoundary("continents");
+
+  // Open unclosed coastline MUST fail closed-loop validation
+  const openLine = [
+    { x: -1.2, y: -0.8 },
+    { x: -0.4, y: -1.1 },
+    { x: 0.4, y: -0.9 },
+    { x: 1.0, y: -0.2 },
+    { x: 0.9, y: 0.6 },
+    { x: 0.2, y: 1.1 },
+  ];
+  const openRes = validateClosedContinentLoop(openLine, contBounds);
+  assert.equal(openRes.valid, false);
+  assert.ok(openRes.reason?.toLowerCase().includes("closed"));
+
+  // Closed loop around a large landmass succeeds and is clickable via point-in-polygon
+  const closedRing = [];
+  for (let i = 0; i <= 16; i += 1) {
+    const a = (i / 16) * Math.PI * 2;
+    closedRing.push({ x: 0.5 + Math.cos(a) * 1.4, y: 0.5 + Math.sin(a) * 1.2 });
+  }
+  const closedRes = validateClosedContinentLoop(closedRing, contBounds);
+  assert.equal(closedRes.valid, true);
+  assert.ok(closedRes.area > 1.0);
+
+  const continent = {
+    id: "cont-valoria",
+    name: "Valoria",
+    points: closedRes.points,
+    centroid: closedRes.centroid,
+    bounds: closedRes.bounds,
+    createdAt: 10,
+  };
+  state.continents.push(continent);
+  state.activeContinentId = continent.id;
+
+  assert.equal(findContinentAtPoint(0.5, 0.5, state.continents)?.id, "cont-valoria");
+  assert.equal(findContinentAtPoint(2.9, 2.9, state.continents), undefined);
+
+  const coastPaths = buildContinentCoastlineSvgPaths(continent, 1280, 800);
+  assert.ok(coastPaths.outlineD.endsWith("Z"));
+  assert.ok(coastPaths.rippleD.includes("Q"));
+
+  // Folded Parchment upgrade succeeds once a continent is charted
+  const foldedUpgrade = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(foldedUpgrade?.kind, "folded_parchment");
+  assert.equal(foldedUpgrade?.blockedReason, undefined);
+  assert.equal(applyCapitalOrWorldUpgrade(state).ok, true);
+  assert.equal(state.worldStage, "folded_parchment");
+  assert.equal(getParchmentSurfaceMode(state.worldStage), "folded");
+
+  // Final upgrade -> Wooden Table max-size cap
+  const tableUpgrade = getNextCapitalOrWorldUpgrade(state);
+  assert.equal(tableUpgrade?.kind, "wooden_table");
+  assert.equal(applyCapitalOrWorldUpgrade(state).ok, true);
+  assert.equal(state.worldStage, "wooden_table");
+  assert.equal(getParchmentSurfaceMode(state.worldStage), "wooden_table");
+  assert.equal(isWorldSizeMaxed(state.worldStage), true);
+
+  // No further world/scale upgrades exist once maxed
+  assert.equal(getNextCapitalOrWorldUpgrade(state), null);
+  assert.equal(applyCapitalOrWorldUpgrade(state).ok, false);
+});
+
+test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gameplay contracts", () => {
+  assert.equal(isTownOverviewLod(0.45, "wilderness_5x"), true);
+  assert.equal(isTownOverviewLod(0.85, "wilderness_5x"), false);
+
+  const townPaths = buildTownBorderSvgPaths(
+    getTownBounds({ centerX: 0.5, centerY: 0.5, sizeTier: 1 }),
+    1280,
+    800,
+    777,
+  );
+  assert.ok(townPaths.perimeterD.includes(" Q "));
+  assert.ok(townPaths.cornerTicksD.includes(" L "));
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const layerSrc = fs.readFileSync(path.resolve(__dirname, "../src/parchmentLayer.ts"), "utf8");
+  const parchmentSrc = fs.readFileSync(path.resolve(__dirname, "../src/parchment.ts"), "utf8");
+  const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/style.css"), "utf8");
+
+  assert.ok(layerSrc.includes("parchment-towns-layer"));
+  assert.ok(layerSrc.includes("parchment-continents-layer"));
+  assert.ok(layerSrc.includes("executeTownOrWorldUpgrade"));
+  assert.ok(layerSrc.includes("validateNewTownPlacement"));
+  assert.ok(layerSrc.includes("validateClosedContinentLoop"));
+  assert.ok(layerSrc.includes("placementZone: isInWilderness"));
+  assert.ok(parchmentSrc.includes("drawFoldedInnerCreases"));
+  assert.ok(parchmentSrc.includes("getOrCreateWoodTableTile"));
+  assert.ok(cssSrc.includes('[data-town-overview="true"]'));
+  assert.ok(cssSrc.includes(".parchment-realm-confirm-card[hidden]"));
+  assert.ok(cssSrc.includes(".parchment-realm-dock[hidden]"));
+});

@@ -269,6 +269,7 @@ const STRUCTURE_EVAL_SYSTEM_INSTRUCTION = [
   "MEDIEVAL ERA THEME & FAIR GUARDRAILS (CRITICAL):",
   "- Cartographer is set in a medieval world. ALLOW authentic medieval architecture, towns, castles, crafts, nature, classic medieval fantasy (fairies, dragons, wizards, enchanted trees, rune portals, healing springs, golems), AND occasional eccentric medieval-adapted tinkerers/inventors (such as a medieval Tesla-like brass-coil lightning workshop or Da Vinci-style wooden workshop) framed in stone, timber, parchment, and brass.",
   "- REJECT (set themeAllowed: false) clearly anachronistic modern/sci-fi tech or blatantly absurd off-theme requests that break the medieval world (e.g. skyscrapers, parking garages, neon malls, cars/trucks/highways, nuclear plants, airplanes, fighter jets, tanks, assault rifles, smartphones, computers, server farms, spaceships, internet memes, or nonsensical gibberish).",
+  "- WILDERNESS ZONE RULE: When Placement Zone is 'wilderness' (outside town borders), ONLY natural medieval landscape features are suitable (trees, forests, ancient oaks, pine groves, mountains, hills, cliffs, rivers, lakes, ponds, waterfalls, caves, boulders, wild meadows, swamps, enchanted glades, natural springs, standing stones). If the player tries to place an urban town building (tavern, cottage, house, blacksmith, castle, market stall, guildhall, shop, etc.) in wilderness, set themeAllowed: false and write a clear themeWarning instructing them to place buildings inside a town or found a new town first.",
   "- When themeAllowed is false, write a clear, polite 1-sentence themeWarning (max 135 chars) explaining why it is outside the medieval realm and suggesting a fitting medieval alternative. When themeAllowed is true, leave themeWarning empty.",
   "STRICT 2D FRONT PERSPECTIVE (CRITICAL):",
   "- Every drawingPrompt MUST depict a STRICTLY FLAT 2D ORTHOGRAPHIC FRONT-FACING ELEVATION VIEW (straight-on front facade, level ground line, front doorway facing directly forward). NEVER describe 3D angles, diagonal/three-quarter tilts, isometric projections, vanishing points, or far/distant foreshortening!",
@@ -1684,6 +1685,11 @@ export class GeminiNpcCompiler {
       ...(request.isMainBuilding
         ? [
             "Founding Main Building: YES — this is the player's founding Keep/Hall/Stronghold. Guarantee >= +1 Ink, >= +1 Coins, >= +1 Supplies, >= 2 housingSlots, supportsRest=true, and workRoles including king/queen/ruler/steward.",
+          ]
+        : []),
+      ...(request.placementZone === "wilderness"
+        ? [
+            "Placement Zone: WILDERNESS (outside any town border). Enforce wilderness suitability: allow natural features (forests, trees, mountains, lakes, rivers, waterfalls, cliffs, caves, meadows, enchanted groves, standing stones) with category='nature' and concealsInside=false; REJECT urban buildings/houses/shops/taverns/castles with themeAllowed=false and a polite themeWarning.",
           ]
         : []),
       ...(validatedImage

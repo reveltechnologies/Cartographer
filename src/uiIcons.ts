@@ -14,6 +14,8 @@ export type InkIconId =
   | "pen-road"
   | "pen-nature"
   | "pen-landmark"
+  | "pen-town"
+  | "pen-continent"
   | "action-city-upgrade"
   | "action-inspect"
   | "action-locate"
@@ -161,6 +163,22 @@ export const INK_UI_ICONS: ReadonlyArray<InkIconDefinition> = [
     assetPath: "./assets/ink-icons/pen-landmark.svg",
     prompt: `small medieval stone archway monument, ${ICON_STYLE_SUFFIX}`,
     fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 23.4 H23.2" stroke-width="2.1"/><path d="M6.8 23.4 V11.4 Q14 4.8 21.2 11.4 V23.4" stroke-width="2.25"/><path d="M10.4 23.4 V14.6 Q14 11.4 17.6 14.6 V23.4" stroke-width="1.95"/><path d="M14 5.4 V9.2" stroke-width="1.65"/></svg>`,
+  },
+  {
+    id: "pen-town",
+    label: "Found Town",
+    filename: "pen-town.svg",
+    assetPath: "./assets/ink-icons/pen-town.svg",
+    prompt: `small medieval walled town cluster with two cottages and banner flag, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 22.8 H24.8" stroke-width="2.0"/><path d="M4.4 14.2 L9.6 9.4 L14.8 14.2 M6.0 13.4 V22.8 M13.2 13.4 V22.8" stroke-width="2.0"/><path d="M13.6 12.6 L19.2 7.4 L24.6 12.6 M15.2 11.8 V22.8 M23.0 11.8 V22.8" stroke-width="2.05"/><path d="M19.2 7.4 V3.6 L23.2 5.0 L19.2 6.4" stroke-width="1.75"/></svg>`,
+  },
+  {
+    id: "pen-continent",
+    label: "Continent",
+    filename: "pen-continent.svg",
+    assetPath: "./assets/ink-icons/pen-continent.svg",
+    prompt: `small medieval hand-drawn island continent coastline map with tiny mountains and sea ripples, ${ICON_STYLE_SUFFIX}`,
+    fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 15.2 Q4.4 9.8 10.2 7.2 Q16.6 5.2 21.8 9.2 Q25.0 13.2 22.0 18.2 Q17.6 22.2 10.8 20.6 Q6.4 19.6 5.4 15.2 Z" stroke-width="2.15"/><path d="M9.6 14.8 L12.4 11.2 L15.2 14.8 M14.2 14.8 L16.8 11.8 L19.2 14.8" stroke-width="1.65"/><path d="M4.6 23.6 Q9.4 22.4 14.2 23.6 Q19.0 24.6 23.6 23.4" stroke-width="1.45"/></svg>`,
   },
   {
     id: "action-city-upgrade",

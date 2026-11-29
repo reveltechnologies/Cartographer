@@ -122,20 +122,38 @@ export const MAIN_CASTLE_PASSIVE_INTERVAL_MS = 6000;
  * Computes the passive core-resource yield generated over time by the Main Castle
  * so the player never gets permanently stuck at zero resources.
  */
-export function computeMainCastlePassiveYield(scale: MapScale): ResourceBundle {
+export function computeMainCastlePassiveYield(
+  scale: MapScale,
+  capitalTier = 0,
+): ResourceBundle {
+  const tierBonus = Math.max(0, Math.min(3, Math.floor(capitalTier)));
+  let base: ResourceBundle;
   switch (scale) {
     case "city":
-      return { ink: 2, coins: 3, supplies: 3 };
+      base = { ink: 2, coins: 3, supplies: 3 };
+      break;
     case "district":
-      return { ink: 2, coins: 4, supplies: 3 };
+      base = { ink: 2, coins: 4, supplies: 3 };
+      break;
     case "region":
-      return { ink: 3, coins: 5, supplies: 4 };
+      base = { ink: 3, coins: 5, supplies: 4 };
+      break;
     case "continent":
-      return { ink: 4, coins: 6, supplies: 5 };
+      base = { ink: 4, coins: 6, supplies: 5 };
+      break;
     case "town":
     default:
-      return { ink: 1, coins: 2, supplies: 2 };
+      base = { ink: 1, coins: 2, supplies: 2 };
+      break;
   }
+  if (tierBonus <= 0) {
+    return base;
+  }
+  return {
+    ink: base.ink + tierBonus * 2,
+    coins: base.coins + tierBonus * 4,
+    supplies: base.supplies + tierBonus * 2,
+  };
 }
 
 export const SCALE_RULES: Readonly<Record<MapScale, ScaleRule>> = {
@@ -1278,20 +1296,25 @@ export function checkPlacementCapacity(
   role: "map" | "structure" | "npc",
   counts: Readonly<SettlementCounts>,
   neededHousingSlots = 1,
+  bonusLimits?: { bonusStructures?: number; bonusNpcs?: number },
 ): { allowed: true } | { allowed: false; message: string } {
   if (state.sandboxMode || role === "map") {
     return { allowed: true };
   }
-  const limits = getActiveLimits(state);
-  const nextScale = MAP_SCALE_ORDER[SCALE_RULES[limits.highestScale].order + 1];
+  const baseLimits = getActiveLimits(state);
+  const maxStructures =
+    baseLimits.maxStructures + Math.max(0, bonusLimits?.bonusStructures ?? 0);
+  const maxNpcs =
+    baseLimits.maxNpcs + Math.max(0, bonusLimits?.bonusNpcs ?? 0);
+  const nextScale = MAP_SCALE_ORDER[SCALE_RULES[baseLimits.highestScale].order + 1];
   const expandHint = nextScale
-    ? ` Expand to ${SCALE_RULES[nextScale].label} scale to increase capacity.`
+    ? ` Upgrade your Town or Capital to increase capacity.`
     : "";
 
-  if (role === "structure" && counts.structures >= limits.maxStructures) {
+  if (role === "structure" && counts.structures >= maxStructures) {
     return {
       allowed: false,
-      message: `${SCALE_RULES[limits.highestScale].label} structure capacity reached (${counts.structures}/${limits.maxStructures}).${expandHint}`,
+      message: `${SCALE_RULES[baseLimits.highestScale].label} structure capacity reached (${counts.structures}/${maxStructures}).${expandHint}`,
     };
   }
   if (role === "npc") {
@@ -1307,10 +1330,10 @@ export function checkPlacementCapacity(
         return housingCheck;
       }
     }
-    if (counts.npcs >= limits.maxNpcs) {
+    if (counts.npcs >= maxNpcs) {
       return {
         allowed: false,
-        message: `${SCALE_RULES[limits.highestScale].label} NPC capacity reached (${counts.npcs}/${limits.maxNpcs}).${expandHint}`,
+        message: `${SCALE_RULES[baseLimits.highestScale].label} NPC capacity reached (${counts.npcs}/${maxNpcs}).${expandHint}`,
       };
     }
   }

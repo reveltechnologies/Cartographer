@@ -178,6 +178,7 @@ export interface EvaluateStructureRequest {
   existingLandmarks?: string;
   existingCategories?: string[];
   isMainBuilding?: boolean;
+  placementZone?: "town" | "wilderness";
 }
 
 export interface EvaluateStructureResult {

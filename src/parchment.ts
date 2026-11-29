@@ -1,5 +1,13 @@
 export interface ParchmentOptions {
   seed?: number;
+  surfaceMode?: "normal" | "folded" | "wooden_table";
+  /** World-pixel rectangle of the active playable boundary for folded edges & wooden table framing. */
+  sheetBoundsPx?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  };
 }
 
 export interface ParchmentCameraTransform {
@@ -634,6 +642,247 @@ const cachedPatternByCtx = new WeakMap<
   { tileCanvas: HTMLCanvasElement; pattern: CanvasPattern | null }
 >();
 
+let cachedWoodTile: HTMLCanvasElement | undefined;
+const cachedWoodPatternByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  { tileCanvas: HTMLCanvasElement; pattern: CanvasPattern | null }
+>();
+
+function getOrCreateWoodTableTile(): HTMLCanvasElement {
+  if (cachedWoodTile) {
+    return cachedWoodTile;
+  }
+  const size = 512;
+  const tile = document.createElement("canvas");
+  tile.width = size;
+  tile.height = size;
+  const wctx = tile.getContext("2d");
+  if (wctx) {
+    const rng = createRng(918273);
+    // Rich warm medieval dark oak base
+    wctx.fillStyle = "#3f2716";
+    wctx.fillRect(0, 0, size, size);
+
+    const plankCount = 4;
+    const plankH = size / plankCount;
+    for (let p = 0; p < plankCount; p += 1) {
+      const y0 = p * plankH;
+      const toneShift = (p % 2 === 0 ? 1 : -1) * (5 + rng() * 6);
+      const r = Math.round(66 + toneShift);
+      const g = Math.round(41 + toneShift * 0.72);
+      const b = Math.round(23 + toneShift * 0.45);
+      const grad = wctx.createLinearGradient(0, y0, 0, y0 + plankH);
+      grad.addColorStop(0, `rgb(${r + 6}, ${g + 4}, ${b + 2})`);
+      grad.addColorStop(0.5, `rgb(${r}, ${g}, ${b})`);
+      grad.addColorStop(1, `rgb(${r - 9}, ${g - 6}, ${b - 4})`);
+      wctx.fillStyle = grad;
+      wctx.fillRect(0, y0, size, plankH);
+
+      // Periodic wavy horizontal wood grain fibers
+      for (let gIdx = 0; gIdx < 34; gIdx += 1) {
+        const gy = y0 + 4 + rng() * (plankH - 8);
+        const amp = 0.8 + rng() * 2.2;
+        const phase = rng() * Math.PI * 2;
+        const dark = rng() < 0.72;
+        wctx.strokeStyle = dark
+          ? `rgba(26, 14, 6, ${(0.12 + rng() * 0.16).toFixed(3)})`
+          : `rgba(118, 80, 46, ${(0.08 + rng() * 0.11).toFixed(3)})`;
+        wctx.lineWidth = 0.7 + rng() * 1.4;
+        wctx.beginPath();
+        for (let sx = 0; sx <= size; sx += 16) {
+          const t = sx / size;
+          const wy = gy + Math.sin(t * Math.PI * 2 + phase) * amp;
+          if (sx === 0) wctx.moveTo(sx, wy);
+          else wctx.lineTo(sx, wy);
+        }
+        wctx.stroke();
+      }
+
+      // Subtle wood knot on alternating planks
+      if (p % 2 === 0) {
+        const kx = (0.25 + p * 0.28 + rng() * 0.12) * size;
+        const ky = y0 + plankH * (0.38 + rng() * 0.24);
+        const krx = 16 + rng() * 10;
+        const kry = 6 + rng() * 4;
+        for (let ring = 3; ring >= 1; ring -= 1) {
+          wctx.strokeStyle = `rgba(24, 13, 6, ${(0.18 + ring * 0.05).toFixed(2)})`;
+          wctx.lineWidth = 1.2;
+          wctx.beginPath();
+          wctx.ellipse(kx, ky, (krx * ring) / 3, (kry * ring) / 3, 0, 0, Math.PI * 2);
+          wctx.stroke();
+        }
+      }
+
+      // Plank bevel seam
+      wctx.fillStyle = "rgba(18, 9, 4, 0.56)";
+      wctx.fillRect(0, y0, size, 2.2);
+      wctx.fillStyle = "rgba(138, 96, 58, 0.16)";
+      wctx.fillRect(0, y0 + 2.2, size, 1.4);
+
+      // Vertical plank joint with subtle wrought-iron peg heads
+      const jointX = ((p * 193 + 96) % (size - 80)) + 40;
+      wctx.fillStyle = "rgba(18, 9, 4, 0.45)";
+      wctx.fillRect(jointX, y0 + 2, 1.8, plankH - 2);
+      for (const py of [y0 + 18, y0 + plankH - 18]) {
+        wctx.fillStyle = "rgba(22, 14, 9, 0.65)";
+        wctx.beginPath();
+        wctx.arc(jointX - 10, py, 3.0, 0, Math.PI * 2);
+        wctx.arc(jointX + 12, py, 3.0, 0, Math.PI * 2);
+        wctx.fill();
+      }
+    }
+  }
+  cachedWoodTile = tile;
+  return tile;
+}
+
+function drawDeckledParchmentRectPath(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+  wobblePx: number,
+): void {
+  const steps = 28;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = left + (right - left) * t;
+    const y = top + Math.sin(t * Math.PI * 10 + 0.7) * wobblePx + Math.cos(t * Math.PI * 22) * wobblePx * 0.45;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  for (let i = 1; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = right + Math.sin(t * Math.PI * 9 + 1.9) * wobblePx + Math.cos(t * Math.PI * 19) * wobblePx * 0.45;
+    const y = top + (bottom - top) * t;
+    ctx.lineTo(x, y);
+  }
+  for (let i = 1; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = right - (right - left) * t;
+    const y = bottom + Math.sin(t * Math.PI * 11 + 3.1) * wobblePx + Math.cos(t * Math.PI * 21) * wobblePx * 0.45;
+    ctx.lineTo(x, y);
+  }
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    const x = left + Math.sin(t * Math.PI * 8 + 4.3) * wobblePx + Math.cos(t * Math.PI * 17) * wobblePx * 0.45;
+    const y = bottom - (bottom - top) * t;
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawFoldedUnderFlaps(
+  ctx: CanvasRenderingContext2D,
+  sheetLeft: number,
+  sheetTop: number,
+  sheetRight: number,
+  sheetBottom: number,
+  foldBand: number,
+): void {
+  const w = sheetRight - sheetLeft;
+  const h = sheetBottom - sheetTop;
+  const underPad = foldBand * 0.46;
+  ctx.save();
+  ctx.fillStyle = "#c9b38a";
+  ctx.fillRect(
+    sheetLeft - underPad,
+    sheetTop - underPad * 0.85,
+    w + underPad * 2,
+    h + underPad * 1.85,
+  );
+  ctx.strokeStyle = "rgba(74, 48, 22, 0.55)";
+  ctx.lineWidth = Math.max(2, foldBand * 0.045);
+  ctx.strokeRect(
+    sheetLeft - underPad,
+    sheetTop - underPad * 0.85,
+    w + underPad * 2,
+    h + underPad * 1.85,
+  );
+
+  // Subtle folded paper stack lip shadow beneath each side
+  ctx.fillStyle = "rgba(24, 14, 6, 0.42)";
+  ctx.fillRect(sheetLeft - underPad * 0.72, sheetBottom + underPad * 0.98, w + underPad * 1.65, foldBand * 0.28);
+  ctx.fillRect(sheetRight + underPad * 0.98, sheetTop - underPad * 0.52, foldBand * 0.28, h + underPad * 1.65);
+  ctx.restore();
+}
+
+function drawFoldedInnerCreases(
+  ctx: CanvasRenderingContext2D,
+  sheetLeft: number,
+  sheetTop: number,
+  sheetRight: number,
+  sheetBottom: number,
+  foldBand: number,
+): void {
+  const w = sheetRight - sheetLeft;
+  const h = sheetBottom - sheetTop;
+  ctx.save();
+
+  // Crisp inner folded flap shadow along all four edges of the sheet
+  const topFold = ctx.createLinearGradient(0, sheetTop, 0, sheetTop + foldBand);
+  topFold.addColorStop(0, "rgba(72, 46, 20, 0.42)");
+  topFold.addColorStop(0.28, "rgba(255, 249, 232, 0.34)");
+  topFold.addColorStop(0.45, "rgba(88, 58, 28, 0.22)");
+  topFold.addColorStop(1, "rgba(88, 58, 28, 0)");
+  ctx.fillStyle = topFold;
+  ctx.fillRect(sheetLeft, sheetTop, w, foldBand);
+
+  const botFold = ctx.createLinearGradient(0, sheetBottom, 0, sheetBottom - foldBand);
+  botFold.addColorStop(0, "rgba(62, 38, 16, 0.48)");
+  botFold.addColorStop(0.26, "rgba(255, 248, 230, 0.3)");
+  botFold.addColorStop(0.45, "rgba(88, 58, 28, 0.22)");
+  botFold.addColorStop(1, "rgba(88, 58, 28, 0)");
+  ctx.fillStyle = botFold;
+  ctx.fillRect(sheetLeft, sheetBottom - foldBand, w, foldBand);
+
+  const leftFold = ctx.createLinearGradient(sheetLeft, 0, sheetLeft + foldBand, 0);
+  leftFold.addColorStop(0, "rgba(72, 46, 20, 0.42)");
+  leftFold.addColorStop(0.28, "rgba(255, 249, 232, 0.32)");
+  leftFold.addColorStop(0.45, "rgba(88, 58, 28, 0.2)");
+  leftFold.addColorStop(1, "rgba(88, 58, 28, 0)");
+  ctx.fillStyle = leftFold;
+  ctx.fillRect(sheetLeft, sheetTop, foldBand, h);
+
+  const rightFold = ctx.createLinearGradient(sheetRight, 0, sheetRight - foldBand, 0);
+  rightFold.addColorStop(0, "rgba(62, 38, 16, 0.46)");
+  rightFold.addColorStop(0.28, "rgba(255, 248, 230, 0.3)");
+  rightFold.addColorStop(0.45, "rgba(88, 58, 28, 0.2)");
+  rightFold.addColorStop(1, "rgba(88, 58, 28, 0)");
+  ctx.fillStyle = rightFold;
+  ctx.fillRect(sheetRight - foldBand, sheetTop, foldBand, h);
+
+  // Tucked dog-ear folded corner accents on all four corners
+  const dogEar = foldBand * 0.72;
+  const corners: Array<{ cx: number; cy: number; dx: number; dy: number }> = [
+    { cx: sheetLeft, cy: sheetTop, dx: 1, dy: 1 },
+    { cx: sheetRight, cy: sheetTop, dx: -1, dy: 1 },
+    { cx: sheetRight, cy: sheetBottom, dx: -1, dy: -1 },
+    { cx: sheetLeft, cy: sheetBottom, dx: 1, dy: -1 },
+  ];
+  for (const c of corners) {
+    ctx.beginPath();
+    ctx.moveTo(c.cx, c.cy);
+    ctx.lineTo(c.cx + c.dx * dogEar, c.cy);
+    ctx.lineTo(c.cx, c.cy + c.dy * dogEar);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(182, 148, 102, 0.48)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(72, 46, 20, 0.46)";
+    ctx.lineWidth = Math.max(1.5, foldBand * 0.035);
+    ctx.stroke();
+  }
+
+  // Crisp outer parchment crease border
+  ctx.strokeStyle = "rgba(56, 34, 15, 0.7)";
+  ctx.lineWidth = Math.max(2.4, foldBand * 0.05);
+  ctx.strokeRect(sheetLeft, sheetTop, w, h);
+
+  ctx.restore();
+}
+
 function getOrCreateSeamlessTile(
   seed: number,
   tileDpr: number,
@@ -715,11 +964,161 @@ export function renderParchment(
 
   const cam = options.camera ?? { tx: 0, ty: 0, zoom: 1 };
   const zoom = Math.max(0.05, cam.zoom);
+  const surfaceMode = options.surfaceMode ?? "normal";
+  const sheetBounds = options.sheetBoundsPx;
 
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  if (cachedPat.pattern) {
+  if (surfaceMode !== "normal" && sheetBounds) {
+    const padX = Math.max(70, (sheetBounds.right - sheetBounds.left) * 0.028);
+    const padY = Math.max(70, (sheetBounds.bottom - sheetBounds.top) * 0.028);
+    const sheetLeft = sheetBounds.left - padX;
+    const sheetTop = sheetBounds.top - padY;
+    const sheetRight = sheetBounds.right + padX;
+    const sheetBottom = sheetBounds.bottom + padY;
+
+    // 1) Draw backdrop outside the parchment sheet (dark oak wooden table OR deep folio shadow).
+    if (surfaceMode === "wooden_table") {
+      const woodTile = getOrCreateWoodTableTile();
+      let cachedWood = cachedWoodPatternByCtx.get(ctx);
+      if (!cachedWood || cachedWood.tileCanvas !== woodTile) {
+        cachedWood = {
+          tileCanvas: woodTile,
+          pattern: ctx.createPattern(woodTile, "repeat"),
+        };
+        cachedWoodPatternByCtx.set(ctx, cachedWood);
+      }
+      if (cachedWood.pattern) {
+        ctx.save();
+        ctx.translate(cam.tx, cam.ty);
+        // Slightly enlarge wood planks in world space so oak grain looks natural at grand atlas zoom.
+        const woodScale = zoom * 2.2;
+        ctx.scale(woodScale, woodScale);
+        ctx.fillStyle = cachedWood.pattern;
+        const invW = 1 / woodScale;
+        ctx.fillRect(-cam.tx * invW - 8, -cam.ty * invW - 8, width * invW + 16, height * invW + 16);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = "#3f2716";
+        ctx.fillRect(0, 0, width, height);
+      }
+    } else {
+      // Folded parchment rests over a deep warm archival desk backdrop.
+      ctx.fillStyle = "#2b1d12";
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    // 2) Draw parchment sheet clipped cleanly in world space with folded edges or oak table drop shadow.
+    ctx.save();
+    ctx.translate(cam.tx, cam.ty);
+    ctx.scale(zoom, zoom);
+
+    if (surfaceMode === "wooden_table") {
+      // Realistic multi-layered shadow cast by the heavy parchment onto the wooden table.
+      const shadowOffset = Math.max(18, padX * 0.34);
+      ctx.save();
+      drawDeckledParchmentRectPath(
+        ctx,
+        sheetLeft + shadowOffset * 0.6,
+        sheetTop + shadowOffset,
+        sheetRight + shadowOffset * 1.15,
+        sheetBottom + shadowOffset * 1.35,
+        Math.max(8, padX * 0.08),
+      );
+      ctx.fillStyle = "rgba(12, 6, 2, 0.44)";
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      drawDeckledParchmentRectPath(
+        ctx,
+        sheetLeft + shadowOffset * 0.25,
+        sheetTop + shadowOffset * 0.45,
+        sheetRight + shadowOffset * 0.5,
+        sheetBottom + shadowOffset * 0.65,
+        Math.max(7, padX * 0.07),
+      );
+      ctx.fillStyle = "rgba(16, 8, 3, 0.32)";
+      ctx.fill();
+      ctx.restore();
+
+      // Clip to deckled parchment sheet and tile crisp vellum grain inside.
+      ctx.save();
+      drawDeckledParchmentRectPath(
+        ctx,
+        sheetLeft,
+        sheetTop,
+        sheetRight,
+        sheetBottom,
+        Math.max(6, padX * 0.065),
+      );
+      ctx.clip();
+      if (cachedPat.pattern) {
+        ctx.save();
+        ctx.scale(1 / tileDpr, 1 / tileDpr);
+        ctx.fillStyle = cachedPat.pattern;
+        ctx.fillRect(
+          sheetLeft * tileDpr - 4,
+          sheetTop * tileDpr - 4,
+          (sheetRight - sheetLeft) * tileDpr + 8,
+          (sheetBottom - sheetTop) * tileDpr + 8,
+        );
+        ctx.restore();
+      } else {
+        ctx.fillStyle = "#e6d8b9";
+        ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
+      }
+      ctx.restore();
+
+      // Crisp hand-cut deckled paper rim & warm bevel highlight against the oak table.
+      ctx.save();
+      drawDeckledParchmentRectPath(
+        ctx,
+        sheetLeft,
+        sheetTop,
+        sheetRight,
+        sheetBottom,
+        Math.max(6, padX * 0.065),
+      );
+      ctx.strokeStyle = "rgba(86, 56, 26, 0.72)";
+      ctx.lineWidth = Math.max(4, padX * 0.042);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255, 248, 232, 0.36)";
+      ctx.lineWidth = Math.max(2, padX * 0.02);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // Folded parchment surface: draw folded under-flaps, then clipped crisp vellum sheet, then folded edge creases.
+      const foldBand = Math.max(54, padX * 0.68);
+      drawFoldedUnderFlaps(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
+      ctx.clip();
+      if (cachedPat.pattern) {
+        ctx.save();
+        ctx.scale(1 / tileDpr, 1 / tileDpr);
+        ctx.fillStyle = cachedPat.pattern;
+        ctx.fillRect(
+          sheetLeft * tileDpr - 4,
+          sheetTop * tileDpr - 4,
+          (sheetRight - sheetLeft) * tileDpr + 8,
+          (sheetBottom - sheetTop) * tileDpr + 8,
+        );
+        ctx.restore();
+      } else {
+        ctx.fillStyle = "#e6d8b9";
+        ctx.fillRect(sheetLeft, sheetTop, sheetRight - sheetLeft, sheetBottom - sheetTop);
+      }
+      // Overlay fold crease gradients on top of the sheet edges
+      drawFoldedInnerCreases(ctx, sheetLeft, sheetTop, sheetRight, sheetBottom, foldBand);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  } else if (cachedPat.pattern) {
     ctx.save();
     ctx.translate(cam.tx, cam.ty);
     ctx.scale(zoom / tileDpr, zoom / tileDpr);

@@ -25,6 +25,8 @@ test("INK_UI_ICONS defines resource, fullscreen, and bottom dock tool icons with
     "pen-road",
     "pen-nature",
     "pen-landmark",
+    "pen-town",
+    "pen-continent",
     "action-city-upgrade",
     "action-inspect",
     "action-locate",

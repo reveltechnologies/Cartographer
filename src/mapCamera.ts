@@ -76,6 +76,19 @@ export const MAX_CAMERA_ZOOM = 2.8;
 /** Start cleanly inside the active level borders so borders are discovered via panning or zooming out. */
 export const DEFAULT_CAMERA_ZOOM = 1.38;
 
+/** Outer parchment margin tailored to the current sheet surface so folded edges & oak tabletop frame cleanly. */
+export function getCameraOuterMarginForSurface(
+  surfaceMode: "normal" | "folded" | "wooden_table" = "normal",
+): number {
+  if (surfaceMode === "wooden_table") {
+    return 0.72;
+  }
+  if (surfaceMode === "folded") {
+    return 0.36;
+  }
+  return CAMERA_OUTER_MARGIN;
+}
+
 function makeCenteredBoundary(
   scale: MapScale,
   width: number,
@@ -162,7 +175,7 @@ export function getCameraZoomBounds(
   const paddedW = Math.max(0.2, boundary.width + outerMargin * 2);
   const paddedH = Math.max(0.2, boundary.height + outerMargin * 2);
   const fitZoom = Math.min(1 / paddedW, 1 / paddedH);
-  const minZoom = Number(Math.max(0.22, Math.min(1.0, fitZoom)).toFixed(4));
+  const minZoom = Number(Math.max(0.06, Math.min(1.0, fitZoom)).toFixed(4));
   return {
     minZoom,
     maxZoom: MAX_CAMERA_ZOOM,
@@ -334,6 +347,7 @@ export function panCameraByScreenDelta(
   stageWidth: number,
   stageHeight: number,
   boundary: Readonly<LevelBoundary>,
+  outerMargin = CAMERA_OUTER_MARGIN,
 ): MapCameraState {
   const safeW = Math.max(1, stageWidth);
   const safeH = Math.max(1, stageHeight);
@@ -345,6 +359,7 @@ export function panCameraByScreenDelta(
       zoom: originCamera.zoom,
     },
     boundary,
+    outerMargin,
   );
 }
 
@@ -360,10 +375,11 @@ export function zoomCameraAtScreenPoint(
   stageWidth: number,
   stageHeight: number,
   boundary: Readonly<LevelBoundary>,
+  outerMargin = CAMERA_OUTER_MARGIN,
 ): MapCameraState {
   const safeW = Math.max(1, stageWidth);
   const safeH = Math.max(1, stageHeight);
-  const { minZoom, maxZoom } = getCameraZoomBounds(boundary);
+  const { minZoom, maxZoom } = getCameraZoomBounds(boundary, outerMargin);
   const anchorWorld = screenToWorldNorm(screenX, screenY, camera, safeW, safeH);
   const nextZoom = Math.min(maxZoom, Math.max(minZoom, camera.zoom * zoomMultiplier));
   const nextCenterX = anchorWorld.x - (screenX - safeW * 0.5) / (safeW * nextZoom);
@@ -375,6 +391,7 @@ export function zoomCameraAtScreenPoint(
       zoom: nextZoom,
     },
     boundary,
+    outerMargin,
   );
 }
 
