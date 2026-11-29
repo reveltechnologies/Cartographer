@@ -3689,11 +3689,20 @@ body {
   font-weight: 700;
 }
 
-.parchment-voice-sample-btn {
+.parchment-voice-sample-btn,
+.parchment-voice-clear-btn {
   width: 22px;
   height: 22px;
   font-size: 12px;
   font-weight: 700;
+}
+
+.parchment-voice-clear-btn {
+  color: #7c2210;
+}
+
+.parchment-voice-clear-btn[hidden] {
+  display: none !important;
 }
 
 .parchment-npc-tts-row {

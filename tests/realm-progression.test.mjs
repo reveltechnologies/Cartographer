@@ -31,6 +31,7 @@ import {
   evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
+  findNearestTownToPoint,
   findTownContainingPoint,
   getActiveFocusedTownForCamera,
   getCapitalTown,
@@ -43,6 +44,10 @@ import {
   getVisiblePenModesForZoomTier,
   getWorldStageBoundary,
   isPointInOpenSea,
+  isPointInsideRect,
+  pickFocusedCatalogCenter,
+  resolveFocusedTownForPlacement,
+  shouldShowHousingRecruitButton,
   isPointInWilderness,
   isTownOverviewLod,
   isWildernessUnlocked,
@@ -866,3 +871,83 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(layerSrc.includes("npcTtsForm"));
   assert.ok(cssSrc.includes(".parchment-npc-speech-bubble"));
 });
+
+test("NPC voice removal, new-town housing recruitment, and focused non-capital placement work cleanly", () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const layerSrc = fs.readFileSync(path.resolve(__dirname, "../src/parchmentLayer.ts"), "utf8");
+
+  // 1) Removing Gradium voice from an NPC via dropdown option or clear button
+  assert.ok(layerSrc.includes('const NPC_VOICE_NONE_VALUE = "__none__";'));
+  assert.ok(layerSrc.includes("No Voice (Gradium Off)"));
+  assert.ok(layerSrc.includes("npcVoiceClearBtn"));
+  assert.ok(layerSrc.includes("removeVoiceFromNpc"));
+  assert.ok(layerSrc.includes("item.voiceDisabled"));
+
+  // 2) New towns without a Main Building expose Recruit NPC on every housing-providing building
+  const state = createInitialRealmState();
+  state.worldStage = "wilderness_5x";
+  const capital = getCapitalTown(state);
+  const newTown = {
+    id: "town-oakridge",
+    name: "Oakridge",
+    centerX: 2.3,
+    centerY: -0.6,
+    sizeTier: 0,
+    isCapital: false,
+    capitalTier: 0,
+    createdAt: 5,
+  };
+  state.towns.push(newTown);
+
+  const capitalItems = [
+    { role: "structure", isMainBuilding: true, housingSlots: 4 },
+    { role: "structure", isMainBuilding: false, housingSlots: 2 },
+  ];
+  const newTownItems = [
+    { role: "structure", isMainBuilding: false, housingSlots: 2 },
+    { role: "structure", isMainBuilding: false, housingSlots: 0 },
+  ];
+
+  // Capital town has a Main Building -> regular cottages don't duplicate the Main Castle's button
+  assert.equal(shouldShowHousingRecruitButton(capitalItems[1], capital, capitalItems), false);
+  // New town has NO Main Building -> housing building DOES show Recruit NPC; non-housing does NOT
+  assert.equal(shouldShowHousingRecruitButton(newTownItems[0], newTown, newTownItems), true);
+  assert.equal(shouldShowHousingRecruitButton(newTownItems[1], newTown, newTownItems), false);
+  // Wilderness building (no owner town) never shows Recruit NPC
+  assert.equal(shouldShowHousingRecruitButton(newTownItems[0], undefined, []), false);
+
+  assert.ok(layerSrc.includes("buildingRecruitNpcBtn"));
+  assert.ok(layerSrc.includes("buildingInspectorRecruitBtn"));
+
+  // 3) Zooming to a non-capital town places Remembered Buildings & focuses Ink Pen inside that town, never Capital
+  const focused = resolveFocusedTownForPlacement(2.3, -0.6, 1.15, state);
+  assert.equal(focused?.id, "town-oakridge");
+  const edgeFocused = resolveFocusedTownForPlacement(1.72, -0.6, 1.0, state);
+  assert.equal(edgeFocused?.id, "town-oakridge");
+  assert.equal(findNearestTownToPoint(2.0, -0.5, state.towns)?.id, "town-oakridge");
+
+  const worldBounds = getWorldStageBoundary("wilderness_5x");
+  const placedCenter = pickFocusedCatalogCenter({
+    focusedTown: newTown,
+    cameraCenterX: 2.3,
+    cameraCenterY: -0.6,
+    zoom: 1.15,
+    boundary: worldBounds,
+    catalogOpen: true,
+    existingSameRoleCount: 0,
+    occupiedPoints: [],
+  });
+  const newTownBounds = getTownBounds(newTown);
+  const capitalBounds = getTownBounds(capital);
+  assert.equal(
+    isPointInsideRect(placedCenter.centerX, placedCenter.centerY, newTownBounds),
+    true,
+    "Remembered building must spawn inside the zoomed non-capital town",
+  );
+  assert.equal(
+    isPointInsideRect(placedCenter.centerX, placedCenter.centerY, capitalBounds),
+    false,
+    "Remembered building must NEVER spawn on the Capital town when zoomed to another town",
+  );
+});
+

@@ -108,6 +108,7 @@ export interface SerializedParchmentItem {
   voiceId?: string;
   voiceName?: string;
   voiceLines?: NpcVoicePackLines;
+  voiceDisabled?: boolean;
 }
 
 export interface GameModeSaveSnapshot {

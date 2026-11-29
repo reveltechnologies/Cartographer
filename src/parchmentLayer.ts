@@ -223,6 +223,7 @@ import {
   evaluateSeaPlacementFallback,
   evaluateWildernessNatureFallback,
   findContinentAtPoint,
+  findNearestTownToPoint,
   findTownContainingPoint,
   FOUND_TOWN_COST,
   QUICK_DEMO_CHART_CONTINENT_COST,
@@ -248,6 +249,9 @@ import {
   isTownOverviewLod,
   isWildernessUnlocked,
   isWorldSizeMaxed,
+  pickFocusedCatalogCenter,
+  resolveFocusedTownForPlacement,
+  shouldShowHousingRecruitButton,
   suggestNextContinentName,
   suggestNextTownName,
   TOWN_TIER_DIMENSIONS,
@@ -512,6 +516,7 @@ interface ParchmentItemState {
   voiceId?: string;
   voiceName?: string;
   voiceLines?: NpcVoicePackLines;
+  voiceDisabled?: boolean;
   voiceHydrating?: boolean;
   lastSpokeAtMs?: number;
   lastChatAtMs?: number;
@@ -932,34 +937,6 @@ export function sortItemsForRender<T extends { role: ParchmentLayerRole; order: 
     }
     return a.order - b.order;
   });
-}
-
-function defaultPlacementCenter(
-  role: ParchmentLayerRole,
-  existingSameRoleCount: number,
-): { centerX: number; centerY: number } {
-  if (role === "map") {
-    const offset = (existingSameRoleCount % 4) * 0.025;
-    return {
-      centerX: clamp(0.5 + offset, 0.2, 0.8),
-      centerY: clamp(0.5 + offset * 0.8, 0.2, 0.8),
-    };
-  }
-
-  const presets: ReadonlyArray<{ x: number; y: number }> = [
-    { x: 0.5, y: 0.5 },
-    { x: 0.34, y: 0.54 },
-    { x: 0.66, y: 0.46 },
-    { x: 0.44, y: 0.34 },
-    { x: 0.58, y: 0.66 },
-    { x: 0.3, y: 0.36 },
-    { x: 0.7, y: 0.64 },
-  ];
-  const preset = presets[existingSameRoleCount % presets.length];
-  return {
-    centerX: preset ? preset.x : 0.5,
-    centerY: preset ? preset.y : 0.5,
-  };
 }
 
 function formatNpcStepSummary(runtime: NpcRuntimeState): string {
@@ -2198,6 +2175,17 @@ export function createParchmentLayer({
   castleRosterBtn.dataset["action"] = "castle-roster";
   castleRosterBtn.hidden = true;
 
+  // Recruit NPC button shown on every housing-providing building in new towns without a Main Building
+  const buildingRecruitNpcBtn = createInkIconCircleButton(
+    "tool-npc",
+    "Create NPC for this town",
+    "Create NPC for this town",
+    "primary",
+    24,
+  );
+  buildingRecruitNpcBtn.dataset["action"] = "building-recruit-npc";
+  buildingRecruitNpcBtn.hidden = true;
+
   // Compact Building Inspection toggle button on structures (minimal & game-like)
   const buildingInspectBtn = createInkIconCircleButton(
     "action-inspect",
@@ -2229,6 +2217,7 @@ export function createParchmentLayer({
   actionRing.append(
     castleUpgradeBtn,
     castleRosterBtn,
+    buildingRecruitNpcBtn,
     buildingInspectBtn,
     npcPlayPauseBtn,
     npcLoopPopoverBtn,
@@ -2434,6 +2423,24 @@ export function createParchmentLayer({
   npcVoiceBox.className = "parchment-npc-voice-box";
   npcVoiceBox.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
+  const NPC_VOICE_NONE_VALUE = "__none__";
+
+  const populateNpcVoiceSelectOptions = (
+    voices: ReadonlyArray<GradiumVoiceOption>,
+  ): void => {
+    npcVoiceSelect.replaceChildren();
+    const noneOpt = document.createElement("option");
+    noneOpt.value = NPC_VOICE_NONE_VALUE;
+    noneOpt.textContent = "No Voice (Gradium Off)";
+    npcVoiceSelect.appendChild(noneOpt);
+    for (const v of voices) {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = `${v.name} · ${v.archetype}`;
+      npcVoiceSelect.appendChild(opt);
+    }
+  };
+
   const npcVoiceHeaderRow = document.createElement("div");
   npcVoiceHeaderRow.className = "parchment-npc-voice-row";
   const npcVoiceLabel = document.createElement("span");
@@ -2442,19 +2449,25 @@ export function createParchmentLayer({
   const npcVoiceSelect = document.createElement("select");
   npcVoiceSelect.className = "parchment-npc-voice-select";
   npcVoiceSelect.setAttribute("aria-label", "Select NPC Gradium voice");
-  for (const v of DEFAULT_MEDIEVAL_VOICES_FALLBACK) {
-    const opt = document.createElement("option");
-    opt.value = v.id;
-    opt.textContent = `${v.name} · ${v.archetype}`;
-    npcVoiceSelect.appendChild(opt);
-  }
+  populateNpcVoiceSelectOptions(DEFAULT_MEDIEVAL_VOICES_FALLBACK);
   const npcVoiceSampleBtn = document.createElement("button");
   npcVoiceSampleBtn.type = "button";
   npcVoiceSampleBtn.className = "parchment-rung-btn parchment-voice-sample-btn";
   npcVoiceSampleBtn.textContent = "♪";
   npcVoiceSampleBtn.setAttribute("aria-label", "Preview NPC voice");
   setInkTooltip(npcVoiceSampleBtn, "Hear this NPC's voice greeting (Gradium TTS)", "top");
-  npcVoiceHeaderRow.append(npcVoiceLabel, npcVoiceSelect, npcVoiceSampleBtn);
+  const npcVoiceClearBtn = document.createElement("button");
+  npcVoiceClearBtn.type = "button";
+  npcVoiceClearBtn.className = "parchment-rung-btn parchment-voice-clear-btn";
+  npcVoiceClearBtn.textContent = "×";
+  npcVoiceClearBtn.setAttribute("aria-label", "Remove Gradium voice from this NPC");
+  setInkTooltip(npcVoiceClearBtn, "Remove Gradium voice from this NPC (silent)", "top");
+  npcVoiceHeaderRow.append(
+    npcVoiceLabel,
+    npcVoiceSelect,
+    npcVoiceSampleBtn,
+    npcVoiceClearBtn,
+  );
 
   const npcTtsForm = document.createElement("form");
   npcTtsForm.className = "parchment-npc-tts-row";
@@ -2952,12 +2965,28 @@ export function createParchmentLayer({
   buildingSubtitleEl.className = "parchment-npc-trait-badge";
   buildingTitleGroup.append(buildingTitleEl, buildingSubtitleEl);
 
+  const buildingInspectorRecruitBtn = createInkIconCircleButton(
+    "tool-npc",
+    "Create NPC for this town",
+    "Create NPC for this town",
+    "primary",
+    20,
+  );
+  buildingInspectorRecruitBtn.classList.add("parchment-circle-btn--sm");
+  buildingInspectorRecruitBtn.dataset["buildingAction"] = "recruit-npc";
+  buildingInspectorRecruitBtn.hidden = true;
+
   const buildingCloseBtn = document.createElement("button");
   buildingCloseBtn.type = "button";
   buildingCloseBtn.className = "parchment-prompt-cancel";
   buildingCloseBtn.textContent = "×";
   buildingCloseBtn.setAttribute("aria-label", "Close building inspection");
-  buildingHead.append(buildingThumb, buildingTitleGroup, buildingCloseBtn);
+  buildingHead.append(
+    buildingThumb,
+    buildingTitleGroup,
+    buildingInspectorRecruitBtn,
+    buildingCloseBtn,
+  );
 
   const buildingEconomyEl = document.createElement("div");
   buildingEconomyEl.className = "parchment-building-economy";
@@ -3764,13 +3793,7 @@ export function createParchmentLayer({
         gradiumConfigured = res.data.configured;
         if (res.data.voices.length > 0) {
           gradiumVoicesCatalog = res.data.voices;
-          npcVoiceSelect.replaceChildren();
-          for (const v of gradiumVoicesCatalog) {
-            const opt = document.createElement("option");
-            opt.value = v.id;
-            opt.textContent = `${v.name} · ${v.archetype}`;
-            npcVoiceSelect.appendChild(opt);
-          }
+          populateNpcVoiceSelectOptions(gradiumVoicesCatalog);
         }
       })
       .catch(() => {});
@@ -3906,7 +3929,8 @@ export function createParchmentLayer({
     },
   ): Promise<boolean> => {
     const text = rawText.trim().replace(/\s+/g, " ").slice(0, 160);
-    if (!text || !items.has(item.id)) {
+    if (!text || !items.has(item.id) || item.voiceDisabled) {
+      options?.onEnded?.();
       return false;
     }
     const mix = resolveNpcSpatialMix(item);
@@ -3964,7 +3988,7 @@ export function createParchmentLayer({
    * 2. Pre-warms only the short `greet` and `reply` clips through Gradium's shared cache (conserving credits!).
    */
   const hydrateNpcVoicePack = async (item: ParchmentItemState): Promise<void> => {
-    if (item.role !== "npc" || item.voiceHydrating) {
+    if (item.role !== "npc" || item.voiceHydrating || item.voiceDisabled) {
       return;
     }
     item.voiceHydrating = true;
@@ -4052,6 +4076,7 @@ export function createParchmentLayer({
     for (const item of items.values()) {
       if (
         item.role !== "npc" ||
+        item.voiceDisabled ||
         !item.npcRuntime ||
         item.npcRuntime.status !== "playing" ||
         item.insideStructureId ||
@@ -4143,16 +4168,44 @@ export function createParchmentLayer({
   globalVoiceMuteBtn.addEventListener("click", onToggleVoicesMute);
   cornerVoiceMuteBtn.addEventListener("click", onToggleVoicesMute);
 
+  const removeVoiceFromNpc = (npc: ParchmentItemState): void => {
+    npc.voiceDisabled = true;
+    delete npc.voiceId;
+    delete npc.voiceName;
+    spatialVoiceEngine.stopNpc(npc.id);
+    if (npc.speechBubbleTimer !== undefined) {
+      window.clearTimeout(npc.speechBubbleTimer);
+      npc.speechBubbleTimer = undefined;
+    }
+    if (npc.speechBubbleEl) {
+      npc.speechBubbleEl.hidden = true;
+    }
+    renderNpcLoopLadder(npc);
+    emitChange();
+    showStatusMessage(
+      `Removed Gradium voice from ${npc.label} — this NPC is now silent.`,
+      "info",
+      2600,
+    );
+  };
+
   npcVoiceSelect.addEventListener("change", (ev) => {
     ev.stopPropagation();
     if (!selectedId) return;
     const npc = items.get(selectedId);
     if (!npc || npc.role !== "npc") return;
+    if (npcVoiceSelect.value === NPC_VOICE_NONE_VALUE) {
+      removeVoiceFromNpc(npc);
+      return;
+    }
     const chosen = gradiumVoicesCatalog.find((v) => v.id === npcVoiceSelect.value);
     if (!chosen) return;
+    npc.voiceDisabled = false;
     npc.voiceId = chosen.id;
     npc.voiceName = chosen.name;
     spatialVoiceEngine.unlock();
+    renderNpcLoopLadder(npc);
+    emitChange();
     showStatusMessage(
       `${npc.label}'s Gradium voice set to ${chosen.name} (${chosen.archetype}).`,
       "info",
@@ -4162,11 +4215,19 @@ export function createParchmentLayer({
     void speakLineForNpc(npc, sampleLine, { forceAudiblePreview: true });
   });
 
-  npcVoiceSampleBtn.addEventListener("click", (ev) => {
+  npcVoiceClearBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (!selectedId) return;
     const npc = items.get(selectedId);
     if (!npc || npc.role !== "npc") return;
+    removeVoiceFromNpc(npc);
+  });
+
+  npcVoiceSampleBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!selectedId) return;
+    const npc = items.get(selectedId);
+    if (!npc || npc.role !== "npc" || npc.voiceDisabled) return;
     spatialVoiceEngine.unlock();
     const line = npc.voiceLines?.greet || "Oh, hi there!";
     void speakLineForNpc(npc, line, { forceAudiblePreview: true });
@@ -4177,7 +4238,7 @@ export function createParchmentLayer({
     ev.stopPropagation();
     if (!selectedId) return;
     const npc = items.get(selectedId);
-    if (!npc || npc.role !== "npc") return;
+    if (!npc || npc.role !== "npc" || npc.voiceDisabled) return;
     const text = npcTtsInput.value.trim().slice(0, 160);
     if (!text) return;
     spatialVoiceEngine.unlock();
@@ -6226,6 +6287,36 @@ export function createParchmentLayer({
     return true;
   };
 
+  const getItemsInTown = (town: Readonly<TownRecord>): ParchmentItemState[] => {
+    const b = getTownBounds(town);
+    const list: ParchmentItemState[] = [];
+    for (const item of items.values()) {
+      if (isPointInsideRect(item.centerX, item.centerY, b)) {
+        list.push(item);
+      }
+    }
+    return list;
+  };
+
+  const getMapContextForPoint = (
+    x?: number,
+    y?: number,
+  ): string | undefined => {
+    if (x !== undefined && y !== undefined && realmState.towns.length > 0) {
+      const ownerTown = findTownContainingPoint(x, y, realmState.towns);
+      if (ownerTown) {
+        const tb = getTownBounds(ownerTown);
+        const townLandmarks = getLandmarks().filter((lm) =>
+          isPointInsideRect(lm.centerX, lm.centerY, tb),
+        );
+        if (townLandmarks.length > 0) {
+          return buildMapContextFromLandmarks(townLandmarks);
+        }
+      }
+    }
+    return buildMapContextFromLandmarks(getLandmarks());
+  };
+
   const getMapContext = (): string | undefined =>
     buildMapContextFromLandmarks(getLandmarks());
 
@@ -6595,6 +6686,31 @@ export function createParchmentLayer({
     const restWord = structure.supportsRest ? " · Rest" : "";
     buildingSubtitleEl.textContent = `${structure.isMainBuilding ? "Main Castle · " : ""}${scaleWord} · ${insideWord}${restWord}`;
     buildingSubtitleEl.dataset["working"] = "true";
+
+    const ownerTown = findTownContainingPoint(
+      structure.centerX,
+      structure.centerY,
+      realmState.towns,
+    );
+    const showInspectorRecruit = shouldShowHousingRecruitButton(
+      structure,
+      ownerTown,
+      ownerTown ? getItemsInTown(ownerTown) : [],
+    );
+    buildingInspectorRecruitBtn.hidden = !showInspectorRecruit;
+    if (showInspectorRecruit && ownerTown) {
+      const townStats = getTownHousingCounts(ownerTown);
+      buildingInspectorRecruitBtn.disabled = isPenBusy();
+      setInkTooltip(
+        buildingInspectorRecruitBtn,
+        isPenBusy()
+          ? "Ink pen is busy drawing — wait for it to return"
+          : progression.sandboxMode
+            ? `Create NPC in ${ownerTown.name} (∞ housing)`
+            : `Create NPC in ${ownerTown.name} (${townStats.housingUsed}/${townStats.housingCapacity} housing)`,
+        "top",
+      );
+    }
 
     // Compact F13 icon chips showing what this building provides
     buildingEconomyEl.replaceChildren();
@@ -7309,37 +7425,34 @@ export function createParchmentLayer({
   const pickOpenCatalogPreviewCenter = (
     role: ParchmentLayerRole,
   ): { centerX: number; centerY: number } => {
-    const existingCount = Array.from(items.values()).filter(
+    const existingSameRole = Array.from(items.values()).filter(
       (i) => i.role === role,
-    ).length;
-    if (role === "map") {
-      return defaultPlacementCenter("map", existingCount);
-    }
-    // Keep initial catalog preview clear of the right-hand stationary folio when open.
-    const candidates: ReadonlyArray<{ x: number; y: number }> = catalogOpen
-      ? [
-          { x: 0.42, y: 0.5 },
-          { x: 0.28, y: 0.42 },
-          { x: 0.52, y: 0.36 },
-          { x: 0.32, y: 0.64 },
-          { x: 0.54, y: 0.64 },
-          { x: 0.24, y: 0.28 },
-          { x: 0.46, y: 0.26 },
-        ]
-      : [
-          { x: 0.5, y: 0.5 },
-          { x: 0.34, y: 0.54 },
-          { x: 0.66, y: 0.46 },
-          { x: 0.44, y: 0.34 },
-          { x: 0.58, y: 0.66 },
-          { x: 0.3, y: 0.36 },
-          { x: 0.7, y: 0.64 },
-        ];
-    const picked = candidates[existingCount % candidates.length];
-    return {
-      centerX: picked ? picked.x : 0.44,
-      centerY: picked ? picked.y : 0.5,
-    };
+    );
+    const focusCam = targetCamera;
+    const focusedTown =
+      role === "map"
+        ? undefined
+        : resolveFocusedTownForPlacement(
+            focusCam.centerX,
+            focusCam.centerY,
+            focusCam.zoom,
+            realmState,
+            selectedTownId,
+          );
+    const occupiedPoints = Array.from(items.values())
+      .filter((i) => i.role !== "map")
+      .map((i) => ({ x: i.centerX, y: i.centerY }));
+
+    return pickFocusedCatalogCenter({
+      ...(focusedTown ? { focusedTown } : {}),
+      cameraCenterX: focusCam.centerX,
+      cameraCenterY: focusCam.centerY,
+      zoom: focusCam.zoom,
+      boundary: targetBoundary,
+      catalogOpen,
+      existingSameRoleCount: existingSameRole.length,
+      occupiedPoints,
+    });
   };
 
   const placeBlueprintFromCatalog = (id: string): boolean => {
@@ -7523,12 +7636,18 @@ export function createParchmentLayer({
       loopInstruction: entry.loopInstruction,
     });
 
-    // Hide the right-hand folio if the fitted preview or confirm bar would overlap it.
+    // Hide the right-hand folio if the fitted preview or confirm bar (in screen space) would overlap it.
     if (catalogOpen && pendingPreview) {
       const previewBox = getPreviewBox(pendingPreview, stageW, stageH);
+      const screenPreviewBox = worldRectToScreenRect(
+        previewBox,
+        camera,
+        stageW,
+        stageH,
+      );
       const previewRightEdge = Math.max(
-        previewBox.left + previewBox.width,
-        previewBox.left + previewBox.width * 0.5 + 150,
+        screenPreviewBox.left + screenPreviewBox.width,
+        screenPreviewBox.left + screenPreviewBox.width * 0.5 + 150,
       );
       if (previewRightEdge > stageW - 352) {
         setCatalogOpen(false);
@@ -9549,6 +9668,8 @@ export function createParchmentLayer({
     );
 
     castleRecruitNpcBtn.disabled = busy;
+    buildingRecruitNpcBtn.disabled = busy;
+    buildingInspectorRecruitBtn.disabled = busy;
 
     redrawBtn.disabled =
       busy ||
@@ -11355,8 +11476,19 @@ export function createParchmentLayer({
       return containing;
     }
     // NPCs always belong to a town and cannot be dragged out into open wilderness/sea.
+    // Prefer the focused town or nearest town so non-capital town NPCs never snap back to the Capital!
     if (item.role === "npc" && realmState.towns.length > 0) {
-      return getCapitalTown(realmState);
+      return (
+        resolveFocusedTownForPlacement(
+          targetCamera.centerX,
+          targetCamera.centerY,
+          targetCamera.zoom,
+          realmState,
+          selectedTownId,
+        ) ??
+        findNearestTownToPoint(originX, originY, realmState.towns) ??
+        getCapitalTown(realmState)
+      );
     }
     return undefined;
   };
@@ -13203,14 +13335,22 @@ export function createParchmentLayer({
     }
 
     // Sync Gradium voice selector for the currently inspected NPC
-    const resolvedVoice = item.voiceId || pickLocalDefaultVoiceForNpc(item).id;
+    const voiceOff = Boolean(item.voiceDisabled);
+    const resolvedVoice = voiceOff
+      ? NPC_VOICE_NONE_VALUE
+      : item.voiceId || pickLocalDefaultVoiceForNpc(item).id;
     if (npcVoiceSelect.value !== resolvedVoice) {
       npcVoiceSelect.value = resolvedVoice;
     }
     npcVoiceSelect.disabled = isBusy;
-    npcVoiceSampleBtn.disabled = isBusy;
-    npcTtsInput.disabled = isBusy;
-    npcTtsSubmitBtn.disabled = isBusy;
+    npcVoiceSampleBtn.disabled = isBusy || voiceOff;
+    npcVoiceClearBtn.hidden = voiceOff;
+    npcVoiceClearBtn.disabled = isBusy;
+    npcTtsInput.disabled = isBusy || voiceOff;
+    npcTtsInput.placeholder = voiceOff
+      ? "Gradium voice removed — pick a voice above to speak"
+      : "Type line for NPC to speak (Gradium)…";
+    npcTtsSubmitBtn.disabled = isBusy || voiceOff;
 
     // Preserve active inline input focus while NPC animates between steps!
     const structuralKey = rt
@@ -13557,6 +13697,7 @@ export function createParchmentLayer({
       buildingInspector.hidden = true;
       castleUpgradeBtn.hidden = true;
       castleRosterBtn.hidden = true;
+      buildingRecruitNpcBtn.hidden = true;
       buildingInspectBtn.hidden = true;
       setHandlesVisible(false);
       return;
@@ -13786,6 +13927,7 @@ export function createParchmentLayer({
       }
       castleUpgradeBtn.hidden = true;
       castleRosterBtn.hidden = true;
+      buildingRecruitNpcBtn.hidden = true;
       buildingInspectBtn.hidden = true;
       castleSheet.hidden = true;
       buildingInspector.hidden = true;
@@ -13837,6 +13979,33 @@ export function createParchmentLayer({
             : "Settlement Folk — view roster, locate NPCs & recruit",
         "top",
       );
+
+      // In newly founded towns without a Main Building, every housing-providing building exposes NPC creation!
+      const selectedOwnerTown =
+        selected.role === "structure"
+          ? findTownContainingPoint(selected.centerX, selected.centerY, realmState.towns)
+          : undefined;
+      const showHousingRecruit =
+        !isQuestGatedAction &&
+        shouldShowHousingRecruitButton(
+          selected,
+          selectedOwnerTown,
+          selectedOwnerTown ? getItemsInTown(selectedOwnerTown) : [],
+        );
+      buildingRecruitNpcBtn.hidden = !showHousingRecruit;
+      if (showHousingRecruit && selectedOwnerTown) {
+        const townStats = getTownHousingCounts(selectedOwnerTown);
+        buildingRecruitNpcBtn.disabled = isBusy || isPenBusy();
+        setInkTooltip(
+          buildingRecruitNpcBtn,
+          isPenBusy()
+            ? "Ink pen is busy drawing — wait for it to return"
+            : progression.sandboxMode
+              ? `Create NPC in ${selectedOwnerTown.name} (∞ housing)`
+              : `Create NPC in ${selectedOwnerTown.name} (${townStats.housingUsed}/${townStats.housingCapacity} housing)`,
+          "top",
+        );
+      }
 
       // Compact Building Inspection toggle button (minimal & opt-in, revealed once founded)
       buildingInspectBtn.hidden = selected.role !== "structure" || isQuestGatedAction;
@@ -15006,28 +15175,46 @@ export function createParchmentLayer({
     regionControlsBar.style.top = `${Math.round(controlsTop)}px`;
   };
 
-  const pickInitialNpcCreationRect = (catalogWillOpen: boolean): RectBox => {
+  const pickInitialNpcCreationRect = (
+    catalogWillOpen: boolean,
+    anchorTown?: Readonly<TownRecord>,
+  ): RectBox => {
     const { width: stageW, height: stageH } = getStageSize();
     const minDim = Math.min(stageW, stageH);
     const rectW = Math.round(clamp(minDim * 0.21, 138, 184));
     const rectH = Math.round(clamp(minDim * 0.25, 158, 210));
 
+    const focusCam = targetCamera;
+    const resolvedTown =
+      anchorTown ??
+      resolveFocusedTownForPlacement(
+        focusCam.centerX,
+        focusCam.centerY,
+        focusCam.zoom,
+        realmState,
+        selectedTownId,
+      );
+    const activeRect = resolvedTown ? getTownBounds(resolvedTown) : targetBoundary;
+
     const pad = 16;
-    const leftMin = Math.round(targetBoundary.minX * stageW + pad);
+    const leftMin = Math.round(activeRect.minX * stageW + pad);
     const rightLimit = Math.max(
       leftMin + rectW,
-      Math.round(targetBoundary.maxX * stageW - pad - (catalogWillOpen ? 48 : 0)),
+      Math.round(activeRect.maxX * stageW - pad - (catalogWillOpen ? 48 : 0)),
     );
-    const topMin = Math.round(targetBoundary.minY * stageH + pad);
+    const topMin = Math.round(activeRect.minY * stageH + pad);
     const bottomLimit = Math.max(
       topMin + rectH,
-      Math.round(targetBoundary.maxY * stageH - pad),
+      Math.round(activeRect.maxY * stageH - pad),
     );
 
     const existingBoxes = getExistingBoxes().filter((b) => b.role !== "map");
-    // Try centering near the current camera focus first so the NPC frame opens right in front of the player.
-    const camCenterX = camera.centerX * stageW;
-    const camCenterY = camera.centerY * stageH;
+    // Center strictly inside the resolved town (or current camera focus), never snapping to the Capital Town.
+    const camInTown =
+      resolvedTown &&
+      isPointInsideRect(focusCam.centerX, focusCam.centerY, activeRect);
+    const anchorCenterX = (camInTown ? focusCam.centerX : resolvedTown ? resolvedTown.centerX : focusCam.centerX) * stageW;
+    const anchorCenterY = (camInTown ? focusCam.centerY : resolvedTown ? resolvedTown.centerY : focusCam.centerY) * stageH;
     const offsets: ReadonlyArray<{ ox: number; oy: number }> = [
       { ox: 0, oy: 0 },
       { ox: -rectW * 1.15, oy: 0 },
@@ -15041,10 +15228,10 @@ export function createParchmentLayer({
     for (const off of offsets) {
       const candidate: RectBox = {
         left: Math.round(
-          clamp(camCenterX + off.ox - rectW * 0.5, leftMin, rightLimit - rectW),
+          clamp(anchorCenterX + off.ox - rectW * 0.5, leftMin, rightLimit - rectW),
         ),
         top: Math.round(
-          clamp(camCenterY + off.oy - rectH * 0.5, topMin, bottomLimit - rectH),
+          clamp(anchorCenterY + off.oy - rectH * 0.5, topMin, bottomLimit - rectH),
         ),
         width: rectW,
         height: rectH,
@@ -15058,8 +15245,8 @@ export function createParchmentLayer({
     }
 
     return {
-      left: Math.round(clamp(camCenterX - rectW * 0.5, leftMin, rightLimit - rectW)),
-      top: Math.round(clamp(camCenterY - rectH * 0.5, topMin, bottomLimit - rectH)),
+      left: Math.round(clamp(anchorCenterX - rectW * 0.5, leftMin, rightLimit - rectW)),
+      top: Math.round(clamp(anchorCenterY - rectH * 0.5, topMin, bottomLimit - rectH)),
       width: rectW,
       height: rectH,
     };
@@ -15115,7 +15302,7 @@ export function createParchmentLayer({
     openContextualCatalog(kind);
   };
 
-  const openNpcCreationRegion = (): void => {
+  const openNpcCreationRegion = (anchorTown?: Readonly<TownRecord>): void => {
     if (isPenBusy()) {
       showStatusMessage(
         "Ink pen is currently drawing — wait for it to return before starting another drawing.",
@@ -15146,7 +15333,7 @@ export function createParchmentLayer({
     const hasRememberedNpcs =
       !isRememberedCatalogBlockedForFounding("npc", getActiveFoundingStage()) &&
       blueprintCatalog.getByKind("npc").length > 0;
-    const rect = pickInitialNpcCreationRect(hasRememberedNpcs);
+    const rect = pickInitialNpcCreationRect(hasRememberedNpcs, anchorTown);
     openRegionPrompt(rect, "npc");
   };
 
@@ -15676,8 +15863,23 @@ export function createParchmentLayer({
       );
 
       try {
-        const mapContext = getMapContext();
-        const landmarkNames = getLandmarks().map((l) => l.label);
+        const draftCenterX =
+          gen.normRect.leftRatio + gen.normRect.widthRatio * 0.5;
+        const draftCenterY =
+          gen.normRect.topRatio + gen.normRect.heightRatio * 0.5;
+        const mapContext = getMapContextForPoint(draftCenterX, draftCenterY);
+        const draftTown = findTownContainingPoint(
+          draftCenterX,
+          draftCenterY,
+          realmState.towns,
+        );
+        const draftTownBounds = draftTown ? getTownBounds(draftTown) : undefined;
+        const landmarkNames = (draftTownBounds
+          ? getLandmarks().filter((l) =>
+              isPointInsideRect(l.centerX, l.centerY, draftTownBounds),
+            )
+          : getLandmarks()
+        ).map((l) => l.label);
         const existingNpcCategories = blueprintCatalog.getDynamicCategories("npc");
         const isFoundingRuler = getActiveFoundingStage() === "need_ruler";
         const mainBuildingName = getMainBuildingItem()?.label;
@@ -16896,9 +17098,35 @@ export function createParchmentLayer({
     updateSelectionOverlay();
   });
 
+  buildingRecruitNpcBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const target = selectedId ? items.get(selectedId) : undefined;
+    const ownerTown = target
+      ? findTownContainingPoint(target.centerX, target.centerY, realmState.towns)
+      : undefined;
+    openNpcCreationRegion(ownerTown);
+  });
+
+  buildingInspectorRecruitBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const target =
+      (buildingInspectOpenItemId ? items.get(buildingInspectOpenItemId) : undefined) ??
+      (selectedId ? items.get(selectedId) : undefined);
+    const ownerTown = target
+      ? findTownContainingPoint(target.centerX, target.centerY, realmState.towns)
+      : undefined;
+    openNpcCreationRegion(ownerTown);
+  });
+
   castleRecruitNpcBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    openNpcCreationRegion();
+    const openCastle = castleHubOpenItemId
+      ? items.get(castleHubOpenItemId)
+      : getMainBuildingItem();
+    const ownerTown = openCastle
+      ? findTownContainingPoint(openCastle.centerX, openCastle.centerY, realmState.towns)
+      : undefined;
+    openNpcCreationRegion(ownerTown);
   });
 
   catalogSearchInput.addEventListener("input", () => {
@@ -18164,10 +18392,7 @@ export function createParchmentLayer({
       centerX = clampedCenter.x;
       centerY = clampedCenter.y;
     } else {
-      const sameRoleCount = Array.from(items.values()).filter(
-        (existing) => existing.role === input.role,
-      ).length;
-      const defaults = defaultPlacementCenter(input.role, sameRoleCount);
+      const defaults = pickOpenCatalogPreviewCenter(input.role);
       centerX = defaults.centerX;
       centerY = defaults.centerY;
     }
@@ -18508,6 +18733,7 @@ export function createParchmentLayer({
       ...(item.voiceLines !== undefined
         ? { voiceLines: { ...item.voiceLines } }
         : {}),
+      ...(item.voiceDisabled ? { voiceDisabled: true } : {}),
     }));
 
     return {
@@ -18757,6 +18983,7 @@ export function createParchmentLayer({
         ...(entry.voiceLines !== undefined
           ? { voiceLines: { ...entry.voiceLines } }
           : {}),
+        ...(entry.voiceDisabled ? { voiceDisabled: true } : {}),
       };
       element.setAttribute("aria-label", `${roleBadgeText(state)}: ${entry.label}`);
       items.set(entry.id, state);
@@ -18770,7 +18997,7 @@ export function createParchmentLayer({
       if (item.role === "npc") {
         syncNpcInteriorState(item);
         evaluateFitForNpc(item);
-        if (!item.voiceLines) {
+        if (!item.voiceLines && !item.voiceDisabled) {
           void hydrateNpcVoicePack(item);
         }
       }

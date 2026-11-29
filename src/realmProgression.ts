@@ -475,6 +475,206 @@ export function getActiveFocusedTownForCamera(
   return undefined;
 }
 
+/**
+ * Resolves which town should receive a Remembered Building, NPC creation frame,
+ * or Ink Pen focus given the player's current camera / target camera view.
+ * Never silently falls back to the Capital Town when zoomed into another town.
+ */
+export function resolveFocusedTownForPlacement(
+  cameraCenterX: number,
+  cameraCenterY: number,
+  zoom: number,
+  state: Readonly<RealmProgressionState>,
+  selectedTownId?: string | null,
+): TownRecord | undefined {
+  if (selectedTownId) {
+    const selected = state.towns.find((t) => t.id === selectedTownId);
+    if (selected) {
+      return selected;
+    }
+  }
+  const direct = findTownContainingPoint(cameraCenterX, cameraCenterY, state.towns);
+  if (direct) {
+    return direct;
+  }
+  if (getMapZoomTier(zoom, state.worldStage) === "detail" && state.towns.length > 0) {
+    const halfViewW = 0.5 / Math.max(0.05, zoom);
+    const halfViewH = 0.5 / Math.max(0.05, zoom);
+    const viewMinX = cameraCenterX - halfViewW;
+    const viewMaxX = cameraCenterX + halfViewW;
+    const viewMinY = cameraCenterY - halfViewH;
+    const viewMaxY = cameraCenterY + halfViewH;
+
+    let bestTown: TownRecord | undefined;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    for (const town of state.towns) {
+      const b = getTownBounds(town);
+      const intersectsView =
+        b.maxX >= viewMinX && b.minX <= viewMaxX && b.maxY >= viewMinY && b.minY <= viewMaxY;
+      if (!intersectsView) {
+        continue;
+      }
+      const dx = town.centerX - cameraCenterX;
+      const dy = town.centerY - cameraCenterY;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestTown = town;
+      }
+    }
+    if (bestTown) {
+      return bestTown;
+    }
+  }
+  if (!isWildernessUnlocked(state.worldStage) && state.towns.length === 1) {
+    return state.towns[0];
+  }
+  return undefined;
+}
+
+/**
+ * Finds the nearest town to a world coordinate (used so NPCs near a non-capital
+ * town border stay anchored to that town instead of snapping to the Capital).
+ */
+export function findNearestTownToPoint(
+  x: number,
+  y: number,
+  towns: ReadonlyArray<TownRecord>,
+): TownRecord | undefined {
+  let best: TownRecord | undefined;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (const town of towns) {
+    const dx = town.centerX - x;
+    const dy = town.centerY - y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = town;
+    }
+  }
+  return best;
+}
+
+/**
+ * Returns true when a placed structure should expose an NPC creation button:
+ * in any town that does NOT have a Main Building (such as newly founded towns),
+ * every building providing housing (`housingSlots > 0`) exposes NPC creation.
+ */
+export function shouldShowHousingRecruitButton(
+  structure: {
+    role: string;
+    isMainBuilding?: boolean;
+    housingSlots: number;
+  },
+  ownerTown: Readonly<TownRecord> | undefined,
+  townItems: ReadonlyArray<{
+    role: string;
+    isMainBuilding?: boolean;
+  }>,
+): boolean {
+  if (!ownerTown || structure.role !== "structure" || structure.housingSlots <= 0) {
+    return false;
+  }
+  const hasMainBuilding = townItems.some(
+    (item) => item.role === "structure" && Boolean(item.isMainBuilding),
+  );
+  return !hasMainBuilding;
+}
+
+/**
+ * Picks a clean open placement coordinate for a Remembered Building or NPC
+ * anchored inside the currently focused town (or around the current camera center
+ * in wilderness), instead of hardcoding the Capital Town's `(0.5, 0.5)`.
+ */
+export function pickFocusedCatalogCenter(input: {
+  focusedTown?: Readonly<TownRecord>;
+  cameraCenterX: number;
+  cameraCenterY: number;
+  zoom: number;
+  boundary: Readonly<WorldRect>;
+  catalogOpen: boolean;
+  existingSameRoleCount: number;
+  occupiedPoints?: ReadonlyArray<{ x: number; y: number }>;
+}): { centerX: number; centerY: number } {
+  const {
+    focusedTown,
+    cameraCenterX,
+    cameraCenterY,
+    zoom,
+    boundary,
+    catalogOpen,
+    existingSameRoleCount,
+    occupiedPoints = [],
+  } = input;
+
+  const anchorRect: WorldRect = focusedTown
+    ? getTownBounds(focusedTown)
+    : boundary;
+  const insetX = Math.min(anchorRect.width * 0.14, 0.12);
+  const insetY = Math.min(anchorRect.height * 0.14, 0.12);
+  const minX = anchorRect.minX + insetX;
+  const maxX = Math.max(minX, anchorRect.maxX - insetX);
+  const minY = anchorRect.minY + insetY;
+  const maxY = Math.max(minY, anchorRect.maxY - insetY);
+
+  const clampX = (v: number): number => Math.min(maxX, Math.max(minX, v));
+  const clampY = (v: number): number => Math.min(maxY, Math.max(minY, v));
+
+  // Shift slightly left of viewport center when the right-hand catalog folio is open.
+  const folioShiftX = catalogOpen ? -0.1 / Math.max(0.45, zoom) : 0;
+  const baseX = clampX(
+    (focusedTown &&
+    isPointInsideRect(cameraCenterX, cameraCenterY, anchorRect)
+      ? cameraCenterX
+      : focusedTown
+        ? focusedTown.centerX
+        : cameraCenterX) + folioShiftX,
+  );
+  const baseY = clampY(
+    focusedTown && isPointInsideRect(cameraCenterX, cameraCenterY, anchorRect)
+      ? cameraCenterY
+      : focusedTown
+        ? focusedTown.centerY
+        : cameraCenterY,
+  );
+
+  const stepX = focusedTown
+    ? Math.min(0.22, anchorRect.width * 0.24)
+    : Math.min(0.24, 0.18 / Math.max(0.2, zoom));
+  const stepY = focusedTown
+    ? Math.min(0.2, anchorRect.height * 0.22)
+    : Math.min(0.22, 0.16 / Math.max(0.2, zoom));
+
+  const offsets: ReadonlyArray<{ dx: number; dy: number }> = [
+    { dx: 0, dy: 0 },
+    { dx: -stepX, dy: 0 },
+    { dx: stepX * 0.85, dy: -stepY * 0.75 },
+    { dx: -stepX * 0.75, dy: stepY * 0.8 },
+    { dx: stepX * 0.85, dy: stepY * 0.75 },
+    { dx: -stepX * 0.9, dy: -stepY * 0.85 },
+    { dx: 0, dy: -stepY },
+    { dx: 0, dy: stepY },
+  ];
+
+  const minClearSq = 0.13 * 0.13;
+  const rotatedStart = existingSameRoleCount % offsets.length;
+  for (let i = 0; i < offsets.length; i += 1) {
+    const off = offsets[(rotatedStart + i) % offsets.length]!;
+    const cx = clampX(baseX + off.dx);
+    const cy = clampY(baseY + off.dy);
+    const crowded = occupiedPoints.some((pt) => {
+      const dx = pt.x - cx;
+      const dy = pt.y - cy;
+      return dx * dx + dy * dy < minClearSq;
+    });
+    if (!crowded) {
+      return { centerX: cx, centerY: cy };
+    }
+  }
+
+  return { centerX: baseX, centerY: baseY };
+}
+
 export interface TownHousingStats {
   structures: number;
   npcs: number;
