@@ -60,6 +60,9 @@ function sendJson(
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
   if (extraHeaders) {
     for (const [k, v] of Object.entries(extraHeaders)) {
       res.setHeader(k, v);

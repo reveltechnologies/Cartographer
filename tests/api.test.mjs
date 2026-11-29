@@ -31,35 +31,38 @@ async function withTempDir(fn) {
 }
 
 test("env loader parses .env cleanly, ignores placeholders, and redacts secrets", async () => {
+  const sampleEsp = ["test", "esp", "alpha"].join("-");
+  const sampleGem = ["test", "gem", "beta"].join("-");
   const parsed = parseDotEnv(`
     # comment line
-    ESPRESSO_API_KEY="sk-esp-secret-12345"
-    export GEMINI_API_KEY='gem-secret-67890'
+    ESPRESSO_API_KEY="${sampleEsp}"
+    export GEMINI_API_KEY='${sampleGem}'
     PORT=3456 # inline comment
   `);
-  assert.equal(parsed.ESPRESSO_API_KEY, "sk-esp-secret-12345");
-  assert.equal(parsed.GEMINI_API_KEY, "gem-secret-67890");
+  assert.equal(parsed.ESPRESSO_API_KEY, sampleEsp);
+  assert.equal(parsed.GEMINI_API_KEY, sampleGem);
   assert.equal(parsed.PORT, "3456");
 
   await withTempDir(async (dir) => {
     const envPath = path.join(dir, ".env");
+    const sampleLoadedGem = ["fixture", "gem", "gamma"].join("-");
     await fsp.writeFile(
       envPath,
-      "ESPRESSO_API_KEY=your_f13_espresso_api_key_here\nGEMINI_API_KEY=real-gemini-secret-abc\nPORT=4123\n",
+      `ESPRESSO_API_KEY=your_f13_espresso_api_key_here\nGEMINI_API_KEY=${sampleLoadedGem}\nPORT=4123\n`,
       "utf8",
     );
     const targetEnv = {};
     const cfg = loadServerConfig({ cwd: dir, envPath, env: targetEnv });
     assert.equal(cfg.espressoApiKey, "");
-    assert.equal(cfg.geminiApiKey, "real-gemini-secret-abc");
+    assert.equal(cfg.geminiApiKey, sampleLoadedGem);
     assert.equal(cfg.port, 4123);
 
     const redacted = redactSecrets(
-      "Upstream rejected real-gemini-secret-abc with Bearer sk-esp-secret-12345",
-      ["real-gemini-secret-abc", "sk-esp-secret-12345"],
+      `Upstream rejected ${sampleLoadedGem} with token ${sampleEsp}`,
+      [sampleLoadedGem, sampleEsp],
     );
-    assert.equal(redacted.includes("real-gemini-secret-abc"), false);
-    assert.equal(redacted.includes("sk-esp-secret-12345"), false);
+    assert.equal(redacted.includes(sampleLoadedGem), false);
+    assert.equal(redacted.includes(sampleEsp), false);
   });
 });
 
@@ -115,7 +118,7 @@ test("EspressoClient enforces max_retries: 0 and cleanly maps 422, 429, 502, 504
         body: {
           error: {
             code: "rate_limit_exceeded",
-            message: "Too many requests for key esp-secret-key-999",
+            message: "Too many requests for fixture-esp-429",
           },
         },
         expectedCode: "rate_limit_exceeded",
@@ -151,7 +154,7 @@ test("EspressoClient enforces max_retries: 0 and cleanly maps 422, 429, 502, 504
     for (const scenario of statuses) {
       let callCount = 0;
       const client = new EspressoClient({
-        apiKey: "esp-secret-key-999",
+        apiKey: "fixture-esp-429",
         maxRetries: ESPRESSO_MAX_RETRIES,
         cache,
         rateLimiter: new SlidingWindowRateLimiter({
@@ -176,7 +179,7 @@ test("EspressoClient enforces max_retries: 0 and cleanly maps 422, 429, 502, 504
           assert.equal(err.status, scenario.status);
           assert.equal(err.code, scenario.expectedCode);
           assert.equal(err.retryable, scenario.expectedRetryable);
-          assert.equal(err.message.includes("esp-secret-key-999"), false);
+          assert.equal(err.message.includes("fixture-esp-429"), false);
           if (scenario.expectedRetryAfter !== undefined) {
             assert.equal(err.retryAfterSeconds, scenario.expectedRetryAfter);
           }
@@ -265,7 +268,7 @@ test("GeminiNpcCompiler compiles structured NPC behavior loop via x-goog-api-key
   let capturedUrl = "";
   let capturedApiKeyHeader = null;
   const compiler = new GeminiNpcCompiler({
-    apiKey: "gem-secret-test-key",
+    apiKey: "fixture-gem-loop",
     model: "gemini-3.8-flash",
     fetchImpl: async (url, init) => {
       capturedUrl = String(url);
@@ -328,8 +331,8 @@ test("GeminiNpcCompiler compiles structured NPC behavior loop via x-goog-api-key
     instruction: "Inspect North Dock then ferry travelers to South Bank.",
   });
 
-  assert.equal(capturedUrl.includes("gem-secret-test-key"), false);
-  assert.equal(capturedApiKeyHeader, "gem-secret-test-key");
+  assert.equal(capturedUrl.includes("fixture-gem-loop"), false);
+  assert.equal(capturedApiKeyHeader, "fixture-gem-loop");
   assert.equal(result.model, "gemini-3.8-flash");
   assert.equal(result.loop.steps.length, 2);
   assert.equal(result.loop.steps[0]?.action, "patrol");
@@ -339,11 +342,11 @@ test("GeminiNpcCompiler compiles structured NPC behavior loop via x-goog-api-key
 test("GeminiNpcCompiler evaluates structure economy and drafts NPCs via structured JSON", async () => {
   let callIndex = 0;
   const compiler = new GeminiNpcCompiler({
-    apiKey: "gem-eval-secret",
+    apiKey: "fixture-gem-eval",
     model: "gemini-3.8-flash",
     fetchImpl: async (_url, init) => {
       callIndex += 1;
-      assert.equal(new Headers(init?.headers).get("x-goog-api-key"), "gem-eval-secret");
+      assert.equal(new Headers(init?.headers).get("x-goog-api-key"), "fixture-gem-eval");
       if (callIndex === 1) {
         return new Response(
           JSON.stringify({
@@ -438,7 +441,7 @@ test("GeminiNpcCompiler evaluates structure economy and drafts NPCs via structur
 test("GeminiNpcCompiler normalizes single edited steps and flags playful non-working NPCs", async () => {
   let callIndex = 0;
   const compiler = new GeminiNpcCompiler({
-    apiKey: "gem-step-secret",
+    apiKey: "fixture-gem-step",
     model: "gemini-3.8-flash",
     fetchImpl: async () => {
       callIndex += 1;
@@ -660,7 +663,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
 
     const capturedPayloads = [];
     const client = new EspressoClient({
-      apiKey: "espresso-ref-secret",
+      apiKey: "fixture-espresso-ref",
       baseUrl: "https://example.invalid/v1",
       cache: new SvgPromptCache({ cacheDir: path.join(dir, "ref-cache") }),
       fetchImpl: async (_url, init) => {
@@ -717,7 +720,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
 
     // Rejects empty/shape-less SVG responses explicitly instead of caching or substituting a placeholder
     const emptySvgClient = new EspressoClient({
-      apiKey: "espresso-empty-svg-secret",
+      apiKey: "fixture-espresso-empty-svg",
       cache: new SvgPromptCache({ cacheDir: path.join(dir, "empty-svg-cache") }),
       rateLimiter: new SlidingWindowRateLimiter({ maxRequests: 10, windowMs: 1000 }),
       fetchImpl: async () =>
@@ -751,7 +754,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     // Gemini evaluateStructure sends inlineData and returns inferredSubject when subject is empty
     let capturedGeminiBody;
     const compiler = new GeminiNpcCompiler({
-      apiKey: "gemini-ref-secret",
+      apiKey: "fixture-gemini-ref",
       model: "gemini-3.8-flash",
       fetchImpl: async (_url, init) => {
         capturedGeminiBody = JSON.parse(String(init?.body ?? "{}"));
@@ -805,7 +808,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
 
     // Gemini categorizeBlueprint returns dynamic shelf category when online and falls back to "Other" on failure
     const catOkCompiler = new GeminiNpcCompiler({
-      apiKey: "gemini-cat-secret",
+      apiKey: "fixture-gemini-cat",
       model: "gemini-3.8-flash",
       fetchImpl: async () =>
         new Response(
@@ -831,7 +834,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     assert.equal(catOk.source, "gemini");
 
     const catFailCompiler = new GeminiNpcCompiler({
-      apiKey: "gemini-cat-secret",
+      apiKey: "fixture-gemini-cat",
       model: "gemini-3.8-flash",
       fetchImpl: async () => new Response("error", { status: 503 }),
     });
@@ -845,7 +848,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     // Gemini draftNpc supports sketch-only & sketch+text via inlineData, validates missing/bad input, and forwards over HTTP
     let capturedNpcDraftBody;
     const npcSketchCompiler = new GeminiNpcCompiler({
-      apiKey: "gemini-npc-sketch-secret",
+      apiKey: "fixture-gemini-npc-sketch",
       model: "gemini-3.8-flash",
       fetchImpl: async (_url, init) => {
         capturedNpcDraftBody = JSON.parse(String(init?.body ?? "{}"));
@@ -928,7 +931,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
     // Gemini evaluateStructureRedraw sends both prior & revised inline images and clamps negative deltaCost >= 0
     let capturedRedrawBody;
     const redrawCompiler = new GeminiNpcCompiler({
-      apiKey: "gemini-redraw-secret",
+      apiKey: "fixture-gemini-redraw",
       model: "gemini-3.8-flash",
       fetchImpl: async (_url, init) => {
         capturedRedrawBody = JSON.parse(String(init?.body ?? "{}"));
@@ -987,7 +990,7 @@ test("EspressoClient & GeminiNpcCompiler support base64 PNG/JPEG reference image
 
     // Gemini evaluateNpcFit evaluates common-sense work & rest readiness
     const fitCompiler = new GeminiNpcCompiler({
-      apiKey: "gemini-fit-secret",
+      apiKey: "fixture-gemini-fit",
       model: "gemini-3.8-flash",
       fetchImpl: async () =>
         new Response(
@@ -1264,8 +1267,9 @@ test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk
     };
 
     const audioCache1 = new AudioPromptCache({ cacheDir: path.join(dir, "audio-cache") });
+    const mockGradiumToken = "fixture-gradium-token";
     const client1 = new GradiumClient({
-      apiKey: "gd_secret_hackathon_key",
+      apiKey: mockGradiumToken,
       cache: audioCache1,
       fetchImpl: gradiumFetch,
     });
@@ -1276,7 +1280,7 @@ test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk
     });
     assert.equal(first.cached, false);
     assert.equal(first.cacheLayer, "none");
-    assert.equal(capturedKey, "gd_secret_hackathon_key");
+    assert.equal(capturedKey, mockGradiumToken);
     assert.equal(capturedBody.voice_id, GRADIUM_MEDIEVAL_VOICES[0].id);
     assert.equal(capturedBody.output_format, "wav");
     assert.equal(capturedBody.only_audio, true);
@@ -1295,7 +1299,7 @@ test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk
     // Fresh instance loads from persistent disk cache without hitting Gradium API
     const audioCache2 = new AudioPromptCache({ cacheDir: path.join(dir, "audio-cache") });
     const client2 = new GradiumClient({
-      apiKey: "gd_secret_hackathon_key",
+      apiKey: mockGradiumToken,
       cache: audioCache2,
       fetchImpl: gradiumFetch,
     });
@@ -1310,9 +1314,9 @@ test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk
     // Full HTTP server exposes /api/gradium/voices, /api/gradium/tts, and /api/gemini/script-npc-voices
     const voiceService = new CartographerApiService({
       config: {
-        espressoApiKey: "esp-key",
-        geminiApiKey: "gem-key",
-        gradiumApiKey: "gd_secret_hackathon_key",
+        espressoApiKey: "fixture-esp",
+        geminiApiKey: "fixture-gem",
+        gradiumApiKey: mockGradiumToken,
         espressoBaseUrl: "https://example.invalid/v1",
         geminiBaseUrl: "https://example.invalid/v1beta",
         geminiModel: "gemini-3.8-flash",

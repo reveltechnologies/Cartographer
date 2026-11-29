@@ -61,14 +61,14 @@ interface LiveMenuNpc {
   bubbleTimer: number | undefined;
 }
 
+function createStaticSvgIcon(svgMarkup: string): SVGSVGElement {
+  const doc = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
+  const svg = doc.documentElement;
+  return document.importNode(svg, true) as unknown as SVGSVGElement;
+}
+
 function buildFrontCutoutFilterSvg(): SVGSVGElement {
-  const SVG_NS = "http://www.w3.org/2000/svg";
-  const defsSvg = document.createElementNS(SVG_NS, "svg");
-  defsSvg.setAttribute("class", "main-menu-filter-defs");
-  defsSvg.setAttribute("width", "0");
-  defsSvg.setAttribute("height", "0");
-  defsSvg.setAttribute("aria-hidden", "true");
-  defsSvg.innerHTML = `<defs>
+  return createStaticSvgIcon(`<svg xmlns="http://www.w3.org/2000/svg" class="main-menu-filter-defs" width="0" height="0" aria-hidden="true"><defs>
     <filter id="main-menu-front-cutout" x="-26%" y="-48%" width="152%" height="196%" color-interpolation-filters="sRGB">
       <feMorphology in="SourceAlpha" operator="dilate" radius="4.2" result="dilated" />
       <feGaussianBlur in="dilated" stdDeviation="1.25" result="soft" />
@@ -82,8 +82,7 @@ function buildFrontCutoutFilterSvg(): SVGSVGElement {
         <feMergeNode in="SourceGraphic" />
       </feMerge>
     </filter>
-  </defs>`;
-  return defsSvg;
+  </defs></svg>`);
 }
 
 export function createMainMenu({
@@ -314,7 +313,9 @@ export function createMainMenu({
   const soundBtn = document.createElement("button");
   soundBtn.type = "button";
   soundBtn.className = "main-menu-sound-btn";
-  soundBtn.innerHTML = menuMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+  soundBtn.replaceChildren(
+    createStaticSvgIcon(menuMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG),
+  );
   soundBtn.dataset["muted"] = menuMuted ? "true" : "false";
   soundBtn.dataset["tooltip"] = menuMuted
     ? "Town ambient voices muted — click to unmute"
@@ -368,7 +369,9 @@ export function createMainMenu({
     menuMuted = !menuMuted;
     onMutedChange?.(menuMuted);
     soundBtn.dataset["muted"] = menuMuted ? "true" : "false";
-    soundBtn.innerHTML = menuMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+    soundBtn.replaceChildren(
+      createStaticSvgIcon(menuMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG),
+    );
     soundBtn.setAttribute(
       "aria-label",
       menuMuted ? "Unmute town ambient voices" : "Mute town ambient voices",

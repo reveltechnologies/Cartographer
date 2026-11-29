@@ -1540,11 +1540,18 @@ export function createParchmentLayer({
   setInkTooltip(globalPlayBtn, "Pause / Play all NPC behavior loops (Space)", "top");
   setCircleGlyph(globalPlayBtn, ACTION_GLYPHS.pause, "#1f1208");
 
+  const createStaticIconSvgNode = (svgMarkup: string): SVGSVGElement => {
+    const doc = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
+    return document.importNode(doc.documentElement, true) as unknown as SVGSVGElement;
+  };
+
   const globalVoiceMuteBtn = document.createElement("button");
   globalVoiceMuteBtn.type = "button";
   globalVoiceMuteBtn.className = "parchment-dock-btn parchment-dock-glyph-btn parchment-voice-mute-btn";
   globalVoiceMuteBtn.dataset["muted"] = initialVoiceMuted ? "true" : "false";
-  globalVoiceMuteBtn.innerHTML = initialVoiceMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+  globalVoiceMuteBtn.replaceChildren(
+    createStaticIconSvgNode(initialVoiceMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG),
+  );
   globalVoiceMuteBtn.setAttribute(
     "aria-label",
     initialVoiceMuted ? "Unmute NPC voices" : "Mute NPC voices",
@@ -1569,7 +1576,10 @@ export function createParchmentLayer({
   const exitMenuBtn = document.createElement("button");
   exitMenuBtn.type = "button";
   exitMenuBtn.className = "parchment-corner-btn parchment-exit-menu-btn";
-  exitMenuBtn.innerHTML = `${EXIT_MENU_ICON_SVG}<span class="parchment-corner-btn-label">Menu</span>`;
+  const exitMenuLabel = document.createElement("span");
+  exitMenuLabel.className = "parchment-corner-btn-label";
+  exitMenuLabel.textContent = "Menu";
+  exitMenuBtn.replaceChildren(createStaticIconSvgNode(EXIT_MENU_ICON_SVG), exitMenuLabel);
   exitMenuBtn.setAttribute("aria-label", "Exit to Main Menu");
   setInkTooltip(
     exitMenuBtn,
@@ -1581,7 +1591,9 @@ export function createParchmentLayer({
   cornerVoiceMuteBtn.type = "button";
   cornerVoiceMuteBtn.className = "parchment-corner-btn parchment-corner-sound-btn";
   cornerVoiceMuteBtn.dataset["muted"] = initialVoiceMuted ? "true" : "false";
-  cornerVoiceMuteBtn.innerHTML = initialVoiceMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
+  cornerVoiceMuteBtn.replaceChildren(
+    createStaticIconSvgNode(initialVoiceMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG),
+  );
   cornerVoiceMuteBtn.setAttribute(
     "aria-label",
     initialVoiceMuted ? "Unmute town voices" : "Mute town voices",
@@ -4092,7 +4104,7 @@ export function createParchmentLayer({
     const iconSvg = nextMuted ? SOUND_OFF_ICON_SVG : SOUND_ON_ICON_SVG;
 
     globalVoiceMuteBtn.dataset["muted"] = nextMuted ? "true" : "false";
-    globalVoiceMuteBtn.innerHTML = iconSvg;
+    globalVoiceMuteBtn.replaceChildren(createStaticIconSvgNode(iconSvg));
     globalVoiceMuteBtn.setAttribute(
       "aria-label",
       nextMuted ? "Unmute NPC voices" : "Mute NPC voices",
@@ -4106,7 +4118,7 @@ export function createParchmentLayer({
     );
 
     cornerVoiceMuteBtn.dataset["muted"] = nextMuted ? "true" : "false";
-    cornerVoiceMuteBtn.innerHTML = iconSvg;
+    cornerVoiceMuteBtn.replaceChildren(createStaticIconSvgNode(iconSvg));
     cornerVoiceMuteBtn.setAttribute(
       "aria-label",
       nextMuted ? "Unmute town voices" : "Mute town voices",

@@ -176,9 +176,9 @@ export const PREBUILT_NPCS: ReadonlyArray<MenuNpcSpec> = [
   },
 ];
 
-export const SOUND_ON_ICON_SVG = `<svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.2 L10.2 11.2 L15.8 6.4 L15.8 21.6 L10.2 16.8 L5 16.8 Z" fill="#140b05" fill-opacity="0.12"/><path d="M19.4 10.2 Q22.2 14 19.4 17.8"/><path d="M22.3 7.4 Q26.6 14 22.3 20.6"/></svg>`;
+export const SOUND_ON_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.2 L10.2 11.2 L15.8 6.4 L15.8 21.6 L10.2 16.8 L5 16.8 Z" fill="#140b05" fill-opacity="0.12"/><path d="M19.4 10.2 Q22.2 14 19.4 17.8"/><path d="M22.3 7.4 Q26.6 14 22.3 20.6"/></svg>`;
 
-export const SOUND_OFF_ICON_SVG = `<svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.2 L10.2 11.2 L15.8 6.4 L15.8 21.6 L10.2 16.8 L5 16.8 Z" fill="#140b05" fill-opacity="0.12"/><path d="M19.5 10.5 L25.2 17.5"/><path d="M25.2 10.5 L19.5 17.5"/></svg>`;
+export const SOUND_OFF_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11.2 L10.2 11.2 L15.8 6.4 L15.8 21.6 L10.2 16.8 L5 16.8 Z" fill="#140b05" fill-opacity="0.12"/><path d="M19.5 10.5 L25.2 17.5"/><path d="M25.2 10.5 L19.5 17.5"/></svg>`;
 
-export const EXIT_MENU_ICON_SVG = `<svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 5.4 L7.2 5.4 Q5.6 5.4 5.6 7.0 L5.6 21.0 Q5.6 22.6 7.2 22.6 L12.2 22.6"/><path d="M11.6 14.0 L22.4 14.0"/><path d="M18.2 9.4 L22.8 14.0 L18.2 18.6"/></svg>`;
+export const EXIT_MENU_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true" fill="none" stroke="#140b05" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 5.4 L7.2 5.4 Q5.6 5.4 5.6 7.0 L5.6 21.0 Q5.6 22.6 7.2 22.6 L12.2 22.6"/><path d="M11.6 14.0 L22.4 14.0"/><path d="M18.2 9.4 L22.8 14.0 L18.2 18.6"/></svg>`;
 
