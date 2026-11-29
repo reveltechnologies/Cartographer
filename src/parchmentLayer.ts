@@ -83,6 +83,7 @@ import {
   computeFallbackNpcFit,
   computeFallbackStructureEconomy,
   computeFallbackStructureRedraw,
+  computeMainCastlePassiveYield,
   computePlacementReward,
   createInitialProgressionState,
   defaultStructureAnchors,
@@ -100,7 +101,9 @@ import {
   inferRecommendedScale,
   isNonWorkingNpcRole,
   isScaleUnlocked,
+  MAIN_CASTLE_PASSIVE_INTERVAL_MS,
   NPC_SPAWN_COST,
+  QUEST_RULER_REWARD,
   REDRAW_COST,
   refundResources,
   resolveNpcStepEconomy,
@@ -2202,32 +2205,161 @@ export function createParchmentLayer({
     catalogPagerRow,
   );
 
-  // --- Medieval Founding Charter Banner (guides placing Main Building + King/Ruler at map start) ---
-  const foundingBanner = document.createElement("div");
-  foundingBanner.id = "parchment-founding-banner";
-  foundingBanner.className = "parchment-founding-banner";
-  foundingBanner.setAttribute("role", "status");
-  foundingBanner.setAttribute("aria-live", "polite");
+  // --- Top-Left Background-Free Royal Quest List directly beneath the Resource Bar ---
+  const questPanel = document.createElement("aside");
+  questPanel.id = "parchment-quest-list";
+  questPanel.className = "parchment-quest-list";
+  questPanel.setAttribute("role", "region");
+  questPanel.setAttribute("aria-label", "Royal Quests");
 
-  const foundingBadge = document.createElement("span");
-  foundingBadge.className = "parchment-founding-step";
-  const foundingCopy = document.createElement("span");
-  foundingCopy.className = "parchment-founding-copy";
-  const foundingActionBtn = document.createElement("button");
-  foundingActionBtn.type = "button";
-  foundingActionBtn.className = "parchment-founding-btn";
-  foundingBanner.append(foundingBadge, foundingCopy, foundingActionBtn);
-  foundingBanner.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  const questHeader = document.createElement("div");
+  questHeader.className = "parchment-quest-header parchment-title-with-icon";
+  setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
+
+  const questItemsList = document.createElement("ol");
+  questItemsList.className = "parchment-quest-items";
+
+  const makeQuestItemRow = (
+    questId: string,
+    title: string,
+    hint: string,
+    iconId?: InkIconId,
+  ): {
+    item: HTMLLIElement;
+    check: HTMLSpanElement;
+    titleEl: HTMLDivElement;
+    hintEl: HTMLDivElement;
+    body: HTMLDivElement;
+  } => {
+    const item = document.createElement("li");
+    item.className = "parchment-quest-item";
+    item.dataset["questId"] = questId;
+    const row = document.createElement("div");
+    row.className = "parchment-quest-row";
+    const check = document.createElement("span");
+    check.className = "parchment-quest-check";
+    check.setAttribute("aria-hidden", "true");
+    const body = document.createElement("div");
+    body.className = "parchment-quest-body";
+    const titleEl = document.createElement("div");
+    titleEl.className = iconId
+      ? "parchment-quest-title parchment-title-with-icon"
+      : "parchment-quest-title";
+    if (iconId) {
+      setElementWithInkIcon(titleEl, iconId, title, 13);
+    } else {
+      titleEl.textContent = title;
+    }
+    const hintEl = document.createElement("div");
+    hintEl.className = "parchment-quest-hint";
+    hintEl.textContent = hint;
+    body.append(titleEl, hintEl);
+    row.append(check, body);
+    item.appendChild(row);
+    return { item, check, titleEl, hintEl, body };
+  };
+
+  // Chapter I: Camera & Map Navigation Controls
+  const questPanRow = makeQuestItemRow(
+    "pan-map",
+    "Pan the Map",
+    "Hold right-click and drag to explore",
+  );
+  const questZoomRow = makeQuestItemRow(
+    "zoom-map",
+    "Zoom In & Out",
+    "Scroll the mouse wheel to discover the borders",
+  );
+
+  // Chapter II: Founding Quests (Main Castle + Ruler with reward)
+  const questCastleRow = makeQuestItemRow(
+    "build-castle",
+    "Build the Main Castle",
+    "Drag on the parchment with the ink pen",
+    "badge-star",
+  );
+  const questRulerRow = makeQuestItemRow(
+    "create-ruler",
+    "Create a Ruler (King / Queen)",
+    "Click Crown Ruler or select your Castle",
+    "badge-crown",
+  );
+  const quest2RewardRow = document.createElement("div");
+  quest2RewardRow.className = "parchment-quest-rewards";
+  const quest2RewardLabel = document.createElement("span");
+  quest2RewardLabel.className = "parchment-quest-reward-label";
+  quest2RewardLabel.textContent = "Reward";
+  quest2RewardRow.append(
+    quest2RewardLabel,
+    createResourceChip("res-ink", `+${QUEST_RULER_REWARD.ink}`, "gain"),
+    createResourceChip("res-coins", `+${QUEST_RULER_REWARD.coins}`, "gain"),
+    createResourceChip("res-supplies", `+${QUEST_RULER_REWARD.supplies}`, "gain"),
+  );
+  const quest2ActionBtn = document.createElement("button");
+  quest2ActionBtn.type = "button";
+  quest2ActionBtn.className = "parchment-quest-action-btn";
+  quest2ActionBtn.dataset["questAction"] = "create-ruler";
+  quest2ActionBtn.textContent = "Crown Ruler";
+  quest2ActionBtn.hidden = true;
+  questRulerRow.body.append(quest2RewardRow, quest2ActionBtn);
+
+  // Chapter III: Must-Know Post-Object Controls
+  const questInspectRow = makeQuestItemRow(
+    "inspect-object",
+    "Inspect Castle or Ruler",
+    "Select an object with the pointer tool",
+    "action-inspect",
+  );
+  const questPenModesRow = makeQuestItemRow(
+    "pen-modes",
+    "Switch Ink Pen Modes",
+    "Click the ink pen for Structure, Road & Nature",
+    "pen-road",
+  );
+  const questCraftRow = makeQuestItemRow(
+    "road-or-redraw",
+    "Lay a Road or Redraw",
+    "Trace a Road path or click Redraw on a building",
+  );
+  const QUEST_MASTERY_REWARD: Readonly<ResourceBundle> = {
+    ink: 10,
+    coins: 15,
+    supplies: 8,
+  };
+  const quest3RewardRow = document.createElement("div");
+  quest3RewardRow.className = "parchment-quest-rewards";
+  const quest3RewardLabel = document.createElement("span");
+  quest3RewardLabel.className = "parchment-quest-reward-label";
+  quest3RewardLabel.textContent = "Reward";
+  quest3RewardRow.append(
+    quest3RewardLabel,
+    createResourceChip("res-ink", `+${QUEST_MASTERY_REWARD.ink}`, "gain"),
+    createResourceChip("res-coins", `+${QUEST_MASTERY_REWARD.coins}`, "gain"),
+    createResourceChip("res-supplies", `+${QUEST_MASTERY_REWARD.supplies}`, "gain"),
+  );
+  questCraftRow.body.appendChild(quest3RewardRow);
+
+  questItemsList.append(
+    questPanRow.item,
+    questZoomRow.item,
+    questCastleRow.item,
+    questRulerRow.item,
+    questInspectRow.item,
+    questPenModesRow.item,
+    questCraftRow.item,
+  );
+  questPanel.append(questHeader, questItemsList);
+  questPanel.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
   // Insert directly after #parchment-canvas so DOM order is:
-  // canvas -> artLayer (isolated multiply group for silhouette cutout) -> selectionLayer -> resourceHud -> foundingBanner -> dockHost -> stationary npcInspector -> stationary castleSheet -> stationary catalogSheet -> fullscreen HUD -> dev panel.
+  // canvas -> artLayer (isolated multiply group for silhouette cutout) -> selectionLayer -> resourceHud -> questPanel -> dockHost -> stationary npcInspector -> stationary castleSheet -> buildingInspector -> stationary catalogSheet -> fullscreen HUD -> dev panel.
   const canvas = stage.querySelector("#parchment-canvas");
   if (canvas?.nextSibling) {
     stage.insertBefore(artLayer, canvas.nextSibling);
     stage.insertBefore(selectionLayer, artLayer.nextSibling);
     stage.insertBefore(resourceHud, selectionLayer.nextSibling);
-    stage.insertBefore(foundingBanner, resourceHud.nextSibling);
-    stage.insertBefore(dockHost, foundingBanner.nextSibling);
+    stage.insertBefore(questPanel, resourceHud.nextSibling);
+    stage.insertBefore(dockHost, questPanel.nextSibling);
     stage.insertBefore(npcInspector, dockHost.nextSibling);
     stage.insertBefore(castleSheet, npcInspector.nextSibling);
     stage.insertBefore(buildingInspector, castleSheet.nextSibling);
@@ -2237,7 +2369,7 @@ export function createParchmentLayer({
       artLayer,
       selectionLayer,
       resourceHud,
-      foundingBanner,
+      questPanel,
       dockHost,
       npcInspector,
       castleSheet,
@@ -2303,6 +2435,16 @@ export function createParchmentLayer({
   let statusResetTimer: number | undefined;
   let invalidMarqueeTimer: number | undefined;
   let locateResetTimer: number | undefined;
+  let questDismissTimer: number | undefined;
+  let castlePassiveTimerId: number | undefined;
+  let questPanDone = false;
+  let questZoomDone = false;
+  let quest2RewardClaimed = false;
+  let questInspectDone = false;
+  let questPenModesDone = false;
+  let questCraftDone = false;
+  let quest3RewardClaimed = false;
+  let lastQuestStage: FoundingStage = "need_main_building";
   let locateTargetNpcId: string | null = null;
   let locatePulseStructureId: string | null = null;
   let castleHubOpenItemId: string | null = null;
@@ -3187,32 +3329,276 @@ export function createParchmentLayer({
     return getFoundingStage(Array.from(items.values()));
   };
 
+  const grantMainCastlePassiveTick = (): void => {
+    const castle = getMainBuildingItem();
+    if (!castle) {
+      return;
+    }
+    const passiveYield = computeMainCastlePassiveYield(activeScale);
+    grantResources(progression, passiveYield, 0);
+    const rewardText = formatRewardShort(passiveYield);
+    if (rewardText) {
+      spawnFloatingReward(castle.centerX, castle.centerY, rewardText);
+      animateResourceBundleToLedger(castle.centerX, castle.centerY, passiveYield, "gain");
+    }
+    const hungerChanged = syncNpcHungerStates();
+    syncScaleUi();
+    emitProgressionChange();
+    if (hungerChanged || selectedId === castle.id) {
+      updateSelectionOverlay();
+    }
+  };
+
+  const syncMainCastlePassiveTimer = (): void => {
+    const hasCastle = getMainBuildingItem() !== undefined;
+    if (hasCastle && castlePassiveTimerId === undefined) {
+      castlePassiveTimerId = window.setInterval(
+        grantMainCastlePassiveTick,
+        MAIN_CASTLE_PASSIVE_INTERVAL_MS,
+      );
+    } else if (!hasCastle && castlePassiveTimerId !== undefined) {
+      window.clearInterval(castlePassiveTimerId);
+      castlePassiveTimerId = undefined;
+    }
+  };
+
+  const claimQuest2RulerReward = (): void => {
+    if (quest2RewardClaimed || progression.sandboxMode) {
+      return;
+    }
+    quest2RewardClaimed = true;
+    grantResources(progression, QUEST_RULER_REWARD, 10);
+    const castle = getMainBuildingItem();
+    const originX = castle?.centerX ?? 0.5;
+    const originY = castle?.centerY ?? 0.5;
+    spawnFloatingReward(
+      originX,
+      originY,
+      `Quest Reward: ${formatRewardShort(QUEST_RULER_REWARD)}`,
+    );
+    animateResourceBundleToLedger(originX, originY, QUEST_RULER_REWARD, "gain");
+    syncNpcHungerStates();
+    emitProgressionChange();
+  };
+
+  const isCameraTutorialActive = (): boolean => {
+    if (progression.sandboxMode) {
+      return false;
+    }
+    // If a Main Castle is already placed (e.g. via dev tools), skip straight past Chapter I.
+    if (getMainBuildingItem() !== undefined) {
+      questPanDone = true;
+      questZoomDone = true;
+      return false;
+    }
+    return !questPanDone || !questZoomDone;
+  };
+
+  const claimQuest3MasteryReward = (): void => {
+    if (quest3RewardClaimed || progression.sandboxMode) {
+      return;
+    }
+    quest3RewardClaimed = true;
+    grantResources(progression, QUEST_MASTERY_REWARD, 12);
+    const castle = getMainBuildingItem();
+    const originX = castle?.centerX ?? 0.5;
+    const originY = castle?.centerY ?? 0.5;
+    spawnFloatingReward(
+      originX,
+      originY,
+      `Controls Mastered: ${formatRewardShort(QUEST_MASTERY_REWARD)}`,
+    );
+    animateResourceBundleToLedger(originX, originY, QUEST_MASTERY_REWARD, "gain");
+    syncNpcHungerStates();
+    emitProgressionChange();
+  };
+
   const syncFoundingBanner = (): void => {
     const stageState = getActiveFoundingStage();
-    foundingBanner.dataset["stage"] = stageState;
-    if (stageState === "founded") {
-      foundingBanner.hidden = true;
+    const cameraIntro = isCameraTutorialActive();
+    const prevStage = lastQuestStage;
+    lastQuestStage = stageState;
+
+    stage.dataset["questGate"] = cameraIntro ? "camera_controls" : stageState;
+    questPanel.dataset["stage"] = cameraIntro ? "camera_controls" : stageState;
+
+    // Ensure Main Castle passive resource generation runs whenever the Main Castle is placed.
+    syncMainCastlePassiveTimer();
+
+    // Guided UI gating:
+    // - Chapter I (Camera Controls): gate bottom dock tools until Pan & Zoom are learned.
+    // - Chapter II Quest 1 (Build Main Castle): reveal only the Structure Ink Pen.
+    // - Chapter II Quest 2 (Create Ruler): reveal Select + Main Castle Folk/Crown button.
+    // - Chapter III (Post-Object Controls & beyond): fade in ALL remaining UI icons.
+    const gateSelect = cameraIntro || stageState === "need_main_building";
+    const gateDraw = cameraIntro || stageState === "need_ruler";
+    const gateErase = cameraIntro || stageState !== "founded";
+    const gatePenModes = cameraIntro || stageState !== "founded";
+
+    selectToolBtn.dataset["questGated"] = gateSelect ? "true" : "false";
+    selectToolBtn.disabled = gateSelect;
+    drawToolSlot.dataset["questGated"] = gateDraw ? "true" : "false";
+    drawToolBtn.disabled = gateDraw;
+    eraseToolBtn.dataset["questGated"] = gateErase ? "true" : "false";
+    eraseToolBtn.disabled = gateErase;
+    drawToolModePip.dataset["questGated"] = gatePenModes ? "true" : "false";
+    globalLoopGroup.dataset["questGated"] =
+      cameraIntro || stageState !== "founded" ? "true" : "false";
+
+    if (gatePenModes && penSubmenuOpen) {
+      penSubmenuOpen = false;
+      penSubmenu.hidden = true;
+      drawToolBtn.setAttribute("aria-expanded", "false");
+    }
+
+    // Guide tool transition smoothly across chapters.
+    if (!cameraIntro && stageState === "need_main_building") {
+      if (activePenMode !== "structure") {
+        activePenMode = "structure";
+      }
+      if (activeTool !== "draw") {
+        activeTool = "draw";
+        stage.dataset["tool"] = "draw";
+        artLayer.dataset["tool"] = "draw";
+        for (const [m, b] of toolButtons.entries()) {
+          const isAct = m === "draw";
+          b.dataset["active"] = isAct ? "true" : "false";
+          b.setAttribute("aria-checked", String(isAct));
+        }
+      }
+    } else if (prevStage === "need_main_building" && stageState === "need_ruler") {
+      activeTool = "select";
+      stage.dataset["tool"] = "select";
+      artLayer.dataset["tool"] = "select";
+      for (const [m, b] of toolButtons.entries()) {
+        const isAct = m === "select";
+        b.dataset["active"] = isAct ? "true" : "false";
+        b.setAttribute("aria-checked", String(isAct));
+      }
+    }
+
+    // Grant Quest 2 resource reward & trigger smooth UI fade-in once the Ruler is created.
+    if (prevStage === "need_ruler" && stageState === "founded") {
+      claimQuest2RulerReward();
+      stage.dataset["uiRevealed"] = "true";
+    } else if (stageState === "founded" && !stage.dataset["uiRevealed"]) {
+      stage.dataset["uiRevealed"] = "true";
+    } else if (stageState !== "founded") {
+      delete stage.dataset["uiRevealed"];
+    }
+
+    const masteryAllDone =
+      questInspectDone && questPenModesDone && questCraftDone;
+    if (stageState === "founded" && masteryAllDone && !quest3RewardClaimed) {
+      claimQuest3MasteryReward();
+    }
+
+    // Hide all rows first, then display only the active chapter's 2–3 quests cleanly.
+    questPanRow.item.hidden = true;
+    questZoomRow.item.hidden = true;
+    questCastleRow.item.hidden = true;
+    questRulerRow.item.hidden = true;
+    questInspectRow.item.hidden = true;
+    questPenModesRow.item.hidden = true;
+    questCraftRow.item.hidden = true;
+
+    window.clearTimeout(questDismissTimer);
+
+    if (progression.sandboxMode) {
       delete drawToolBtn.dataset["foundingHighlight"];
+      questPanel.hidden = true;
       return;
     }
 
-    foundingBanner.hidden = false;
-    if (stageState === "need_main_building") {
-      setElementWithInkIcon(foundingBadge, "badge-star", "Charter I · Main Castle", 15);
-      foundingCopy.textContent =
-        "Drag on the parchment to draw your starting Main Castle (Keep, Royal Hall, or Stronghold — yields +Ink, +Coins & +Food).";
-      foundingActionBtn.textContent =
-        activeTool === "draw" ? "Drag on Parchment" : "Draw Main Castle";
-      foundingActionBtn.dataset["foundingAction"] = "draw-main";
-      drawToolBtn.dataset["foundingHighlight"] = "true";
-    } else {
-      const mainBldg = getMainBuildingItem();
-      const bldgName = mainBldg?.label || "Main Castle";
-      setElementWithInkIcon(foundingBadge, "badge-crown", "Charter II · King / Ruler", 15);
-      foundingCopy.textContent = `Crown a King, Queen, or Ruler via ${bldgName} (or click Inscribe Ruler) to begin generating resources.`;
-      foundingActionBtn.textContent = "Inscribe Ruler";
-      foundingActionBtn.dataset["foundingAction"] = "create-ruler";
+    if (cameraIntro) {
       delete drawToolBtn.dataset["foundingHighlight"];
+      setElementWithInkIcon(questHeader, "badge-star", "Map Controls", 14);
+      questPanel.hidden = false;
+      delete questPanel.dataset["fading"];
+
+      questPanRow.item.hidden = false;
+      questPanRow.item.dataset["state"] = questPanDone ? "done" : "active";
+      questPanRow.check.textContent = questPanDone ? "✓" : "1";
+      questPanRow.hintEl.hidden = questPanDone;
+
+      questZoomRow.item.hidden = false;
+      questZoomRow.item.dataset["state"] = questZoomDone ? "done" : "active";
+      questZoomRow.check.textContent = questZoomDone ? "✓" : "2";
+      questZoomRow.hintEl.hidden = questZoomDone;
+      return;
+    }
+
+    if (stageState === "need_main_building") {
+      setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
+      questPanel.hidden = false;
+      delete questPanel.dataset["fading"];
+
+      questCastleRow.item.hidden = false;
+      questCastleRow.item.dataset["state"] = "active";
+      questCastleRow.check.textContent = "1";
+      questCastleRow.hintEl.hidden = false;
+
+      questRulerRow.item.hidden = false;
+      questRulerRow.item.dataset["state"] = "locked";
+      questRulerRow.check.textContent = "2";
+      questRulerRow.hintEl.hidden = true;
+      quest2ActionBtn.hidden = true;
+      drawToolBtn.dataset["foundingHighlight"] = "true";
+      return;
+    }
+
+    if (stageState === "need_ruler") {
+      delete drawToolBtn.dataset["foundingHighlight"];
+      setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
+      questPanel.hidden = false;
+      delete questPanel.dataset["fading"];
+
+      questCastleRow.item.hidden = false;
+      questCastleRow.item.dataset["state"] = "done";
+      questCastleRow.check.textContent = "✓";
+      questCastleRow.hintEl.hidden = true;
+
+      questRulerRow.item.hidden = false;
+      questRulerRow.item.dataset["state"] = "active";
+      questRulerRow.check.textContent = "2";
+      questRulerRow.hintEl.hidden = false;
+      quest2ActionBtn.hidden = false;
+      return;
+    }
+
+    // Chapter III: Post-object must-know controls (Inspect, Pen Sub-Modes, Road / Redraw)
+    delete drawToolBtn.dataset["foundingHighlight"];
+    setElementWithInkIcon(questHeader, "badge-star", "Cartographer Controls", 14);
+
+    questInspectRow.item.hidden = false;
+    questInspectRow.item.dataset["state"] = questInspectDone ? "done" : "active";
+    questInspectRow.check.textContent = questInspectDone ? "✓" : "1";
+    questInspectRow.hintEl.hidden = questInspectDone;
+
+    questPenModesRow.item.hidden = false;
+    questPenModesRow.item.dataset["state"] = questPenModesDone ? "done" : "active";
+    questPenModesRow.check.textContent = questPenModesDone ? "✓" : "2";
+    questPenModesRow.hintEl.hidden = questPenModesDone;
+
+    questCraftRow.item.hidden = false;
+    questCraftRow.item.dataset["state"] = questCraftDone ? "done" : "active";
+    questCraftRow.check.textContent = questCraftDone ? "✓" : "3";
+    questCraftRow.hintEl.hidden = questCraftDone;
+
+    if (!masteryAllDone) {
+      questPanel.hidden = false;
+      delete questPanel.dataset["fading"];
+    } else if (!questPanel.hidden) {
+      // Show completed Chapter III checkmarks briefly, then fade away cleanly.
+      questDismissTimer = window.setTimeout(() => {
+        questPanel.dataset["fading"] = "true";
+        questDismissTimer = window.setTimeout(() => {
+          if (questInspectDone && questPenModesDone && questCraftDone) {
+            questPanel.hidden = true;
+            delete questPanel.dataset["fading"];
+          }
+        }, 420);
+      }, 2600);
     }
   };
 
@@ -3921,11 +4307,14 @@ export function createParchmentLayer({
     }
     buildingEconomyEl.hidden = buildingEconomyEl.childElementCount === 0;
 
+    const passiveText = structure.isMainBuilding
+      ? `Passive tribute: ${formatRewardShort(computeMainCastlePassiveYield(activeScale))} / ${Math.round(MAIN_CASTLE_PASSIVE_INTERVAL_MS / 1000)}s`
+      : "";
     const rolesText =
       structure.workRoles.length > 0
         ? `Roles: ${structure.workRoles.slice(0, 4).join(", ")}`
         : "";
-    buildingSummaryEl.textContent = [structure.economySummary, rolesText]
+    buildingSummaryEl.textContent = [structure.economySummary, passiveText, rolesText]
       .filter(Boolean)
       .join(" · ");
     buildingSummaryEl.hidden = !buildingSummaryEl.textContent.trim();
@@ -4807,6 +5196,10 @@ export function createParchmentLayer({
     penSubmenuOpen = next;
     penSubmenu.hidden = !next;
     drawToolBtn.setAttribute("aria-expanded", String(next));
+    if (next && getActiveFoundingStage() === "founded" && !questPenModesDone) {
+      questPenModesDone = true;
+      syncFoundingBanner();
+    }
   };
 
   const syncPenModeUi = (): void => {
@@ -5849,6 +6242,10 @@ export function createParchmentLayer({
       };
 
       roads.set(roadId, newRoad);
+      if (getActiveFoundingStage() === "founded" && !questCraftDone) {
+        questCraftDone = true;
+        syncFoundingBanner();
+      }
       const midPt = samplePolylineAtFraction(newRoad.points, 0.5);
       activeInkPen.finish();
       dismissPendingRoad();
@@ -6055,7 +6452,14 @@ export function createParchmentLayer({
   for (const [mode, btn] of toolButtons.entries()) {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
+      if (isCameraTutorialActive()) {
+        return;
+      }
+      const stageState = getActiveFoundingStage();
       if (mode === "draw") {
+        if (stageState === "need_ruler") {
+          return;
+        }
         if (isPenBusy()) {
           showStatusMessage(
             "Ink pen is busy drawing on the parchment — wait for it to finish.",
@@ -6064,12 +6468,22 @@ export function createParchmentLayer({
           );
           return;
         }
+        if (stageState === "need_main_building") {
+          setTool("draw");
+          return;
+        }
         if (activeTool !== "draw") {
           setTool("draw");
           setPenSubmenuOpen(true);
         } else {
           setPenSubmenuOpen(!penSubmenuOpen);
         }
+        return;
+      }
+      if (mode === "select" && stageState === "need_main_building") {
+        return;
+      }
+      if (mode === "erase" && stageState !== "founded") {
         return;
       }
       setPenSubmenuOpen(false);
@@ -7147,15 +7561,15 @@ export function createParchmentLayer({
     const nextFoundingStage = getActiveFoundingStage();
     if (prevFoundingStage === "need_main_building" && nextFoundingStage === "need_ruler") {
       showStatusMessage(
-        `Main Building "${placed.label}" founded (+${preview.housingSlots} housing · +Ink/+Coins/+Food)! Next: crown your King or Ruler.`,
+        `Quest 1 complete! "${placed.label}" now generates passive Ink, Coins & Food. Next: Create a Ruler (King / Queen).`,
         "info",
-        4600,
+        4800,
       );
     } else if (prevFoundingStage === "need_ruler" && nextFoundingStage === "founded") {
       showStatusMessage(
-        `Realm founded! Ruler "${placed.label}" now governs your Main Building. Expand your medieval town!`,
+        `Quest 2 complete! Ruler "${placed.label}" crowned (+${formatRewardShort(QUEST_RULER_REWARD)}) — all cartographer tools unlocked!`,
         "info",
-        4600,
+        5200,
       );
     } else {
       showStatusMessage(
@@ -8130,12 +8544,14 @@ export function createParchmentLayer({
 
     const isBusy = selected.busyAction !== undefined;
     const canGenerate = generateItem !== undefined;
+    const foundingStageNow = getActiveFoundingStage();
+    const isQuestGatedAction = foundingStageNow !== "founded";
 
     // Structure / Map / NPC circular buttons
     const redrawCostLabel = progression.sandboxMode
       ? "Free"
       : formatCostShort(REDRAW_COST);
-    redrawBtn.hidden = !canGenerate;
+    redrawBtn.hidden = !canGenerate || isQuestGatedAction;
     redrawBtn.disabled = isBusy || isPenBusy();
     setInkTooltip(
       redrawBtn,
@@ -8149,7 +8565,7 @@ export function createParchmentLayer({
       "top",
     );
 
-    adjustBtn.hidden = isNpc;
+    adjustBtn.hidden = isNpc || isQuestGatedAction;
     adjustBtn.disabled = isBusy;
     setInkTooltip(
       adjustBtn,
@@ -8159,6 +8575,7 @@ export function createParchmentLayer({
       "top",
     );
 
+    removeBtn.hidden = isQuestGatedAction;
     removeBtn.disabled = isBusy;
     setInkTooltip(
       removeBtn,
@@ -8234,9 +8651,9 @@ export function createParchmentLayer({
       const showCastleRoster = isMainCastle && castleHubOpenItemId === selected.id;
       const showBuildingInspect = buildingInspectOpenItemId === selected.id;
 
-      // Circular Town -> City Upgrade button directly on Main Castle
-      castleUpgradeBtn.hidden = !isMainCastle;
-      if (isMainCastle) {
+      // Circular Town -> City Upgrade button directly on Main Castle (revealed once opening quests finish)
+      castleUpgradeBtn.hidden = !isMainCastle || isQuestGatedAction;
+      if (isMainCastle && !isQuestGatedAction) {
         const counts = getSettlementCounts();
         const isCityOrHigher = SCALE_RULES[activeScale].order >= SCALE_RULES.city.order;
         const evalCity = evaluateScaleUnlock(progression, "city", counts);
@@ -8255,20 +8672,22 @@ export function createParchmentLayer({
         );
       }
 
-      // Circular Settlement Folk Roster / Camera-Reveal selector directly on Main Castle
+      // Circular Settlement Folk Roster / Crown Ruler selector directly on Main Castle
       castleRosterBtn.hidden = !isMainCastle;
       castleRosterBtn.disabled = isBusy;
       castleRosterBtn.dataset["active"] = showCastleRoster ? "true" : "false";
       setInkTooltip(
         castleRosterBtn,
-        showCastleRoster
-          ? "Hide Settlement Folk roster"
-          : "Settlement Folk — view roster, locate NPCs & recruit",
+        foundingStageNow === "need_ruler"
+          ? "Crown your Ruler (King / Queen) to complete Quest 2"
+          : showCastleRoster
+            ? "Hide Settlement Folk roster"
+            : "Settlement Folk — view roster, locate NPCs & recruit",
         "top",
       );
 
-      // Compact Building Inspection toggle button (minimal & opt-in)
-      buildingInspectBtn.hidden = selected.role !== "structure";
+      // Compact Building Inspection toggle button (minimal & opt-in, revealed once founded)
+      buildingInspectBtn.hidden = selected.role !== "structure" || isQuestGatedAction;
       buildingInspectBtn.disabled = isBusy;
       buildingInspectBtn.dataset["active"] = showBuildingInspect ? "true" : "false";
       setInkTooltip(
@@ -8431,6 +8850,10 @@ export function createParchmentLayer({
       return;
     }
     selectedId = next;
+    if (next !== null && getActiveFoundingStage() === "founded" && !questInspectDone) {
+      questInspectDone = true;
+      syncFoundingBanner();
+    }
     layout();
     emitChange();
   };
@@ -8561,6 +8984,19 @@ export function createParchmentLayer({
     }
     items.clear();
     roads.clear();
+    questPanDone = false;
+    questZoomDone = false;
+    quest2RewardClaimed = false;
+    questInspectDone = false;
+    questPenModesDone = false;
+    questCraftDone = false;
+    quest3RewardClaimed = false;
+    lastQuestStage = "need_main_building";
+    if (castlePassiveTimerId !== undefined) {
+      window.clearInterval(castlePassiveTimerId);
+      castlePassiveTimerId = undefined;
+    }
+    window.clearTimeout(questDismissTimer);
     dismissPendingRoad();
     renderRoadsLayer();
     invalidateLandmarksCache();
@@ -8927,6 +9363,10 @@ export function createParchmentLayer({
     }
     if (pendingRegion?.generating) {
       return;
+    }
+    if (getActiveFoundingStage() === "founded" && !questCraftDone) {
+      questCraftDone = true;
+      syncFoundingBanner();
     }
 
     discardPendingPreview(true);
@@ -9394,19 +9834,9 @@ export function createParchmentLayer({
     openRegionPrompt(rect, "npc");
   };
 
-  foundingActionBtn.addEventListener("click", (event) => {
+  quest2ActionBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    const action = foundingActionBtn.dataset["foundingAction"];
-    if (action === "create-ruler") {
-      openNpcCreationRegion();
-    } else {
-      setTool("draw");
-      showStatusMessage(
-        "Drag a region on the parchment to sketch or describe your Main Building (Keep, Royal Hall, or Stronghold).",
-        "info",
-        3800,
-      );
-    }
+    openNpcCreationRegion();
   });
 
   const setPendingRegionMode = (nextMode: "sketch" | "text"): void => {
@@ -10735,6 +11165,10 @@ export function createParchmentLayer({
     if (!item?.isMainBuilding) {
       return;
     }
+    if (getActiveFoundingStage() === "need_ruler") {
+      openNpcCreationRegion();
+      return;
+    }
     if (castleHubOpenItemId === selectedId) {
       castleHubOpenItemId = null;
     } else {
@@ -10883,9 +11317,9 @@ export function createParchmentLayer({
       return;
     }
 
-    if (activeTool !== "draw") {
-      // Clicking empty parchment in Select/Erase deselects placed objects without wiping
-      // any active generation or pending creation area.
+    if (activeTool !== "draw" || isCameraTutorialActive()) {
+      // Clicking empty parchment in Select/Erase (or during Chapter I camera controls)
+      // deselects placed objects without wiping any active generation or pending creation area.
       selectItem(null);
       setCatalogOpen(false);
       return;
@@ -11139,7 +11573,7 @@ export function createParchmentLayer({
     }
     return Boolean(
       target.closest(
-        "#dev-api-panel, #dev-api-toggle, .parchment-npc-sheet, .parchment-catalog-sheet, .parchment-tool-dock, .parchment-pen-submenu, .parchment-region-controls, .parchment-region-mode-ring, .parchment-road-controls, .parchment-confirm-card, .parchment-resource-hud, .parchment-founding-banner, .hud-corner, input, textarea, select",
+        "#dev-api-panel, #dev-api-toggle, .parchment-npc-sheet, .parchment-catalog-sheet, .parchment-tool-dock, .parchment-pen-submenu, .parchment-region-controls, .parchment-region-mode-ring, .parchment-road-controls, .parchment-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
       ),
     );
   };
@@ -11172,8 +11606,13 @@ export function createParchmentLayer({
     }
     const dx = event.clientX - cameraPanState.startClientX;
     const dy = event.clientY - cameraPanState.startClientY;
-    if (!cameraPanState.moved && Math.hypot(dx, dy) >= 2) {
+    const distPx = Math.hypot(dx, dy);
+    if (!cameraPanState.moved && distPx >= 2) {
       cameraPanState.moved = true;
+    }
+    if (!questPanDone && distPx >= 24) {
+      questPanDone = true;
+      syncFoundingBanner();
     }
     const { width: stageW, height: stageH } = getStageSize();
     const panned = panCameraByScreenDelta(
@@ -11237,6 +11676,10 @@ export function createParchmentLayer({
     );
     ensureCameraLoopRunning();
     scheduleZoomedRasterRefresh();
+    if (!questZoomDone) {
+      questZoomDone = true;
+      syncFoundingBanner();
+    }
   };
 
   stage.addEventListener("pointerdown", onStagePointerDownCamera);
@@ -11340,22 +11783,30 @@ export function createParchmentLayer({
     }
 
     const lowerKey = event.key.toLowerCase();
+    const questStage = getActiveFoundingStage();
+    if (isCameraTutorialActive()) {
+      return;
+    }
     if (lowerKey === "1" || lowerKey === "v") {
+      if (questStage === "need_main_building") return;
       event.preventDefault();
       setTool("select");
       return;
     }
     if (lowerKey === "2" || lowerKey === "b") {
+      if (questStage === "need_ruler") return;
       event.preventDefault();
       setTool("draw");
       return;
     }
     if (lowerKey === "3" || lowerKey === "e") {
+      if (questStage !== "founded") return;
       event.preventDefault();
       setTool("erase");
       return;
     }
     if (lowerKey === "4" || lowerKey === "n") {
+      if (questStage === "need_main_building") return;
       event.preventDefault();
       openNpcCreationRegion();
       return;
@@ -11765,6 +12216,11 @@ export function createParchmentLayer({
       window.cancelAnimationFrame(cameraRafId);
       cameraRafId = undefined;
     }
+    if (castlePassiveTimerId !== undefined) {
+      window.clearInterval(castlePassiveTimerId);
+      castlePassiveTimerId = undefined;
+    }
+    window.clearTimeout(questDismissTimer);
     window.clearTimeout(zoomRasterTimer);
     window.clearTimeout(statusResetTimer);
     window.clearTimeout(invalidMarqueeTimer);
@@ -11794,7 +12250,7 @@ export function createParchmentLayer({
     artLayer.remove();
     selectionLayer.remove();
     resourceHud.remove();
-    foundingBanner.remove();
+    questPanel.remove();
     dockHost.remove();
     npcInspector.remove();
     castleSheet.remove();

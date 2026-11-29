@@ -73,7 +73,8 @@ export const PARCHMENT_SHEET_WORLD_BOUNDS = {
  */
 export const CAMERA_OUTER_MARGIN = 0.08;
 export const MAX_CAMERA_ZOOM = 2.8;
-export const DEFAULT_CAMERA_ZOOM = 1.0;
+/** Start cleanly inside the active level borders so borders are discovered via panning or zooming out. */
+export const DEFAULT_CAMERA_ZOOM = 1.38;
 
 function makeCenteredBoundary(
   scale: MapScale,

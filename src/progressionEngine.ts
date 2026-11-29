@@ -89,6 +89,36 @@ export const REDRAW_COST: Readonly<ResourceBundle> = {
   supplies: 0,
 };
 
+/** Resource reward granted upon completing Quest 2 (Create a Ruler / King or Queen). */
+export const QUEST_RULER_REWARD: Readonly<ResourceBundle> = {
+  ink: 15,
+  coins: 25,
+  supplies: 12,
+};
+
+/** Interval (ms) between passive core-resource tribute ticks from the Main Castle. */
+export const MAIN_CASTLE_PASSIVE_INTERVAL_MS = 6000;
+
+/**
+ * Computes the passive core-resource yield generated over time by the Main Castle
+ * so the player never gets permanently stuck at zero resources.
+ */
+export function computeMainCastlePassiveYield(scale: MapScale): ResourceBundle {
+  switch (scale) {
+    case "city":
+      return { ink: 2, coins: 3, supplies: 3 };
+    case "district":
+      return { ink: 2, coins: 4, supplies: 3 };
+    case "region":
+      return { ink: 3, coins: 5, supplies: 4 };
+    case "continent":
+      return { ink: 4, coins: 6, supplies: 5 };
+    case "town":
+    default:
+      return { ink: 1, coins: 2, supplies: 2 };
+  }
+}
+
 export const SCALE_RULES: Readonly<Record<MapScale, ScaleRule>> = {
   town: {
     id: "town",
