@@ -15,7 +15,6 @@ Built during the **Big Berlin Hack (November 28–29, 2026)** as a standalone de
   - [Gradium — Spatial & Zoom-Aware NPC Voices](#gradium--spatial--zoom-aware-npc-voices)
   - [Aikido — Security-First Architecture](#aikido--security-first-architecture)
 - [Quick Start & Installation](#quick-start--installation)
-- [Environment Configuration](#environment-configuration)
 - [API, IPC & Model Reference](#api-ipc--model-reference)
 - [Frameworks & Tools Used](#frameworks--tools-used)
 - [Project Architecture](#project-architecture)
@@ -54,7 +53,7 @@ Cartographer is built from the ground up around **F13's Espresso native SVG mode
 - **Sketch-to-SVG & Iterative Redraw**: Players can either type a prompt or draw a rough reference sketch on an inline canvas (`src/sketchPad.ts`) — sent as a multimodal reference image to F13 — and later **Redraw** placed structures or NPCs in place with delta-cost pricing.
 - **Calligraphic Dip-Pen Sanitizer & Silhouette Cutouts (`src/svgSanitizer.ts`)**: Raw F13 SVGs are sanitized (stripping scripts, event handlers, `foreignObject`, and external URLs), converted into hand-inked dark-sepia dip-pen strokes with open cores and subtle hatching, and augmented with an automatic pure-white **front-object cutout halo** (`data-cartographer-cutout="true"`). Combined with `mix-blend-mode: multiply` over the procedural weathered parchment canvas, foreground structures and NPCs carve crisp breathing space out of overlapping background ink while blending seamlessly into the parchment texture.
 - **Zero-Retry Rate-Limited Caching**: `EspressoClient` (`electron/api/espressoClient.ts`) enforces `max_retries: 0`, a `2 requests/second` sliding-window rate limiter (`electron/api/rateLimiter.ts`), and dual-layer memory + `.cache/svg/` disk caching keyed by normalized prompt + sketch hash.
-- **Prebuilt F13 Assets**: Hand-inked UI icons (`public/assets/icons/`) and Main Menu village/character illustrations (`public/assets/menu/prebuilt/`) are pre-generated via `npm run generate:icons` and `npm run generate:menu` so startup requires zero live API calls.
+- **Prebuilt F13 Assets**: Hand-inked UI icons (`public/assets/ink-icons/`) and Main Menu village/character illustrations (`public/assets/menu/prebuilt/`) are pre-generated via `npm run generate:icons` and `npm run generate:menu` so startup requires zero live API calls.
 
 ### Google DeepMind Gemini — Live Core Game & Agent Engine
 
@@ -76,7 +75,7 @@ Cartographer is built from the ground up around **F13's Espresso native SVG mode
 
 Cartographer integrates **Gradium's TTS API** (`https://api.gradium.ai/api/post/tts`, `x-api-key` auth, `model_name: "default"`, `output_format: "wav"`) to give every drawn citizen a distinct voice (`electron/api/gradiumClient.ts` + `src/voiceEngine.ts`):
 
-- **8 Curated Medieval Voice Archetypes**: *Warren* (Deep Noble), *Lydia* (Crisp Royal), *Jasper* (Warm Villager), *Christian* (Wise Scholar), *Haley* (Storyteller), *Benjamin* (Lively Bard), *Marlowe* (Bright Sprite), and *Charles* (Steady Guard) — selectable per NPC in the inspector with live audio preview.
+- **8 Curated Medieval Voice Archetypes & Per-NPC Voice Toggle**: *Warren* (Deep Noble), *Lydia* (Crisp Royal), *Jasper* (Warm Villager), *Christian* (Wise Scholar), *Haley* (Storyteller), *Benjamin* (Lively Bard), *Marlowe* (Bright Sprite), and *Charles* (Steady Guard) — selectable per NPC in the inspector with live audio preview, custom text-to-speech input, or **`No Voice (Gradium Off)`** to silence any individual NPC.
 - **Spatial & Zoom-Aware Web Audio Mix (`src/voiceEngine.ts`)**:
   - **Close-up / Following an NPC**: Full-clarity voice (`~18 kHz` low-pass cutoff) with real-time `StereoPannerNode` panning based on viewport position.
   - **Town Overview Zoom**: Automatically filters voices through a warm `BiquadFilterNode` low-pass curve (`~1.7 kHz`) at soft volume for living town-crowd ambience.
@@ -109,7 +108,7 @@ Cartographer is hardened end-to-end for desktop and local API execution:
 
 ### Prerequisites
 
-- **Node.js** `20+` (tested on Node `22+` / `26`)
+- **Node.js** `22.18+` (or `24+` — required for running `npm test` with native TypeScript execution; tested on Node `26`)
 - **npm** `10+`
 - API keys for **F13 Espresso**, **Google Gemini**, and **Gradium** (optional for browsing the Main Menu diorama; required for live AI drawing, NPC scripting, and live TTS).
 
@@ -123,11 +122,7 @@ npm install
 
 ### 2. Configure Environment Variables
 
-Copy `.env.example` to `.env` and add your keys:
-
-```bash
-cp .env.example .env
-```
+Copy `.env.example` to `.env` (`cp .env.example .env` on macOS/Linux, or `copy .env.example .env` on Windows) and add your keys:
 
 ```env
 # Server-side API keys (never committed or sent to renderer)
@@ -157,11 +152,11 @@ NODE_ENV=development
   ```bash
   # Terminal 1 — local API server on 127.0.0.1:3000
   npm run server
-  # Terminal 2 — Vite frontend (proxies /api/* to localhost:3000)
+  # Terminal 2 — Vite frontend (opens http://localhost:5173, proxies /api/* to localhost:3000)
   npm run dev:web
   ```
 
-Press **F** or click the top-right ink icon at any time to toggle fullscreen.
+> **Tip for Judges:** Launch the app and pick **Quick Demo** for a guided ~2-minute full playthrough from Main Castle to Master's Oak Table, or **Sandbox** to immediately explore unlimited drawing, multiple towns, continents, and voiced NPCs. Press **F** or click the top-right ink icon at any time to toggle fullscreen.
 
 ---
 
@@ -196,13 +191,13 @@ Electron also exposes window and ephemeral session-save bridges:
 | Category | Technology | Role |
 | :--- | :--- | :--- |
 | **Desktop Shell** | **Electron 45** | Sandboxed desktop window, IPC bridge, fullscreen control, ephemeral session-save lifecycle. |
-| **Frontend Build** | **Vite 8** + **TypeScript 6** | Fast ESM bundling, strict TypeScript checking (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`), zero-framework DOM/Canvas/SVG rendering. |
+| **Frontend Build** | **Vite 8** + **TypeScript 7** | Fast ESM bundling, strict TypeScript checking (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`), zero-framework DOM/Canvas/SVG rendering. |
 | **Graphics** | **HTML5 Canvas 2D + SVG + Web CSS Multiply** | Procedural weathered parchment, zoom-clamped camera, hand-inked roads/borders, calligraphic SVG cutouts, bucketed HiDPI rasterization. |
 | **Audio** | **Web Audio API** | Real-time spatial stereo panning, zoom-driven low-pass crowd warmth filter, concurrent voice limiting, global mute. |
 | **Vector AI** | **F13 Espresso API** | Live native SVG generation from text & user sketches. |
 | **LLM / Vision AI** | **Google DeepMind Gemini API** (`gemini-3.8-flash`) | Structured JSON economy/NPC simulation, step editing, categorization, voice scripting, and multimodal anchor vision. |
 | **Voice AI** | **Gradium Realtime Voice TTS API** | Medieval character speech synthesis with memory & disk WAV caching. |
-| **Security & QA** | **Aikido Security** + **Node Native Test Runner** (`node:test`) | Automated secret/SAST/dependency auditing + 65 unit & integration tests across API, SVG, camera, NPC loops, progression, realms, and Main Menu/save lifecycles. |
+| **Security & QA** | **Aikido Security** + **Node Native Test Runner** (`node:test`) | Automated secret/SAST/dependency auditing + 66 unit & integration tests across API, SVG, camera, NPC loops, progression, realms, and Main Menu/save lifecycles. |
 
 ---
 
@@ -242,14 +237,16 @@ Cartographer/
 │   ├── mapCamera.ts             # Clamped pan/zoom camera & level boundary projections
 │   ├── sketchPad.ts             # Inline drawing pad for sketch-to-SVG & road tracing
 │   └── style.css                # Parchment UI, multiply blending, wavy calligraphic underlines
+├── docs/
+│   └── aikido-security-report.png # Aikido Security scan report screenshot
 ├── public/assets/
-│   ├── icons/                   # Pre-generated F13 hand-inked HUD & tool icons
+│   ├── ink-icons/               # Pre-generated F13 hand-inked HUD & tool icons
 │   └── menu/                    # Prebuilt village SVGs & Gradium WAV voice clips for Main Menu
 ├── scripts/
 │   ├── dev.mjs                  # Coordinated Vite + Electron dev launcher
 │   ├── generate-ink-icons.mjs   # One-time F13 UI icon generator
 │   └── generate-menu-assets.mjs # One-time Main Menu prebuilt SVG & WAV generator
-└── tests/                       # 65 automated tests (API, SVG, camera, NPCs, economy, realms, saves)
+└── tests/                       # 66 automated tests (API, SVG, camera, NPCs, economy, realms, saves)
 ```
 
 ---
@@ -257,7 +254,7 @@ Cartographer/
 ## Scripts & Automated Tests
 
 ```bash
-npm test              # Compile Electron modules & run all 65 automated Node tests
+npm test              # Compile Electron modules & run all 66 automated Node tests
 npm run typecheck     # Strict TypeScript check across renderer & Electron
 npm run build         # Full production build (dist/ + build/electron/)
 npm run dev           # Launch Electron desktop app with Vite hot reload

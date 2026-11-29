@@ -391,6 +391,25 @@ export function createMainMenu({
     }
   });
 
+  const fetchPrebuiltMenuVoice = (assetPath: string): Promise<Response> | null => {
+    switch (assetPath) {
+      case "./assets/menu/voices/king-greet.wav":
+        return fetch("./assets/menu/voices/king-greet.wav", { redirect: "error" });
+      case "./assets/menu/voices/king-reply.wav":
+        return fetch("./assets/menu/voices/king-reply.wav", { redirect: "error" });
+      case "./assets/menu/voices/baker-greet.wav":
+        return fetch("./assets/menu/voices/baker-greet.wav", { redirect: "error" });
+      case "./assets/menu/voices/baker-reply.wav":
+        return fetch("./assets/menu/voices/baker-reply.wav", { redirect: "error" });
+      case "./assets/menu/voices/farmer-greet.wav":
+        return fetch("./assets/menu/voices/farmer-greet.wav", { redirect: "error" });
+      case "./assets/menu/voices/guard-reply.wav":
+        return fetch("./assets/menu/voices/guard-reply.wav", { redirect: "error" });
+      default:
+        return null;
+    }
+  };
+
   const playPrebuiltVoice = async (
     assetPath: string,
     npcX: number,
@@ -403,7 +422,9 @@ export function createMainMenu({
     let buffer = decodedVoiceCache.get(assetPath);
     if (!buffer) {
       try {
-        const resp = await fetch(assetPath);
+        const req = fetchPrebuiltMenuVoice(assetPath);
+        if (!req) return;
+        const resp = await req;
         if (!resp.ok) return;
         const arr = await resp.arrayBuffer();
         if (destroyed || !audioCtx) return;

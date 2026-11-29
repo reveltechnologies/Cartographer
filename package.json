@@ -13,7 +13,7 @@
     "server": "tsc -p tsconfig.electron.json && node build/electron/api/standalone.js",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "tsc && tsc -p tsconfig.electron.json && vite build",
-    "start": "electron .",
+    "start": "node scripts/start.mjs",
     "typecheck": "tsc && tsc -p tsconfig.electron.json --noEmit",
     "test": "tsc -p tsconfig.electron.json && node --test tests/*.test.mjs",
     "preview": "vite preview"
