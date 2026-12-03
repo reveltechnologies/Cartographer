@@ -8,10 +8,6 @@
   "scripts": {
     "dev": "tsc -p tsconfig.electron.json && node scripts/dev.mjs",
     "dev:web": "vite",
-    "generate:icons": "tsc -p tsconfig.electron.json && node scripts/generate-ink-icons.mjs",
-    "generate:library": "node scripts/generate-prebuilt-library.mjs",
-    "generate:menu": "tsc -p tsconfig.electron.json && node scripts/generate-menu-assets.mjs",
-    "server": "tsc -p tsconfig.electron.json && node build/electron/api/standalone.js",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "tsc && tsc -p tsconfig.electron.json && vite build",
     "start": "node scripts/start.mjs",

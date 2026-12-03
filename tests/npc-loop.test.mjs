@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { buildInkPrompt, TOWN_NPC_PRESETS } from "../src/inkStyle.ts";
+import { TOWN_NPC_PRESETS } from "../src/inkStyle.ts";
 import {
   buildRoadInkDetails,
   computeRoadCost,
@@ -74,20 +74,6 @@ function makeSampleLoop(loopMode = "repeat") {
     drawingPromptSuggestion: "medieval tavern keeper wiping a wooden mug",
   };
 }
-
-test("TOWN_NPC_PRESETS produce clean monochrome ink NPC prompts", () => {
-  assert.ok(TOWN_NPC_PRESETS.length >= 4);
-  for (const preset of TOWN_NPC_PRESETS) {
-    const built = buildInkPrompt({
-      subject: preset.appearance,
-      scale: "town",
-      kind: "npc",
-    });
-    assert.equal(built.kind, "npc");
-    assert.ok(built.prompt.includes("dip pen black ink"));
-    assert.equal(built.prompt.includes("medieval medieval"), false);
-  }
-});
 
 test("resolveStepTargetPosition matches placed structures (including synonyms) and builds mapContext", () => {
   const landmarks = [

@@ -1,4 +1,4 @@
-import type { DrawingKind, RegionCreationCategory } from "./apiTypes";
+import type { RegionCreationCategory } from "./apiTypes";
 
 export type MapScale = "town" | "city" | "district" | "region" | "continent";
 
@@ -157,36 +157,6 @@ const TIER_DESCRIPTORS: ReadonlyArray<TierDescriptor> = [
   },
 ];
 
-// Concise bold calligraphic dip-pen ink phrasing that F13 Espresso draws cleanly without tripping 422;
-// svgSanitizer.ts additionally converts painted fills into open parchment cores,
-// varied-weight bold dip-pen outlines, architectural corner overshoots, organic nib texture, and airy pen hatching.
-export const STRICT_2D_FRONT_VIEW_GUARDRAIL =
-  "strictly flat 2D orthographic front-facing elevation view, straight-on frontal silhouette, zero 3D angle, no diagonal perspective, no isometric tilt, no vanishing point depth, no distant foreshortening";
-
-export const NPC_FULL_BODY_FRAMING_GUARDRAIL =
-  "full-body standing character shown completely from boots and feet at the bottom to head at the top, entire legs and shoes clearly visible, strictly flat 2D straight-on front-facing view, zero 3D angle, no isometric tilt, no distant foreshortening, not a bust, not waist-up, not cropped";
-
-const STRUCTURE_NO_PEOPLE_GUARDRAIL =
-  `empty uninhabited medieval architectural building exterior map landmark only, roof walls and doorway, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly no people, no humans, no characters, no sitting workers, no figures, no portraits`;
-
-const NATURE_NO_BUILDING_GUARDRAIL =
-  `pure medieval natural organic scenery subject only, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly uninhabited, no people, no humans, no characters, no portraits`;
-
-const LANDMARK_NO_PEOPLE_GUARDRAIL =
-  `isolated outdoor medieval map landmark or prop only, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly no people, no humans, no characters, no sitting workers, no portraits`;
-
-const CREATIVE_FAITHFUL_GUARDRAIL =
-  `faithful hand-drawn medieval fantasy illustration of this exact subject only, ${STRICT_2D_FRONT_VIEW_GUARDRAIL}, strictly uninhabited, no people, no humans, no characters, no portraits`;
-
-const STRUCTURE_INK_STYLE_SUFFIX =
-  "bold hand-inked dip pen black ink architectural illustration, thick and thin nib linework, crisp dark outlines, open unshaded white interiors, clear gaps between lines, sparse curved ink hatching, no faint pencil lines, no solid black fills, no grey shading";
-
-const ORGANIC_INK_STYLE_SUFFIX =
-  "bold hand-inked dip pen black ink illustration, thick and thin nib linework, crisp dark outlines, open unshaded white interiors, clear gaps between lines, sparse curved ink hatching, no faint pencil lines, no solid black fills, no grey shading";
-
-const NPC_INK_STYLE_SUFFIX =
-  "bold hand-inked dip pen black ink illustration, expressive thick and thin nib outlines, open unshaded white interior, clear gaps between lines, sparse curved pen hatching, no faint pencil lines, no solid black fills, no grey shading";
-
 const CREATIVE_SUBJECT_PATTERN =
   /\b(floating|flying|portal|hourglass|astrolabe|orrery|airship|clockwork|celestial|arcane|enchanted|levitating|ethereal|constellation|teleporter|dimensional)\b/i;
 
@@ -273,22 +243,6 @@ export function classifyCreationCategory(subject: string): RegionCreationCategor
   return "creative";
 }
 
-function organicTierPrefix(tier: number): string {
-  const clamped = Math.max(MIN_STRUCTURE_TIER, Math.min(MAX_STRUCTURE_TIER, Math.round(tier)));
-  switch (clamped) {
-    case 1:
-      return "";
-    case 2:
-      return "flourishing ";
-    case 3:
-      return "grand ancient ";
-    case 4:
-      return "majestic monumental ";
-    default:
-      return "mythic colossal ";
-  }
-}
-
 const ARCHITECTURAL_DETAIL_CUE_PATTERN =
   /\b(roof|pitched|conical|shingled|thatched|cap|dome|spire|arch|arched|door|doorway|window|windows|wall|walls|chimney|sails|facade|gable|gabled|battlement|battlements|porch|steeple|canopy|balcony|veranda|eaves|railing|turret|belfry)\b/i;
 
@@ -359,132 +313,4 @@ export function formatStructureLabel(subject: string, tier: number): string {
   }
   const desc = getTierDescriptor(tier);
   return `${capitalized} (T${desc.tier} · ${desc.title})`;
-}
-
-export interface BuildInkPromptOptions {
-  subject: string;
-  scale: MapScale;
-  tier?: number;
-  kind?: DrawingKind;
-  category?: RegionCreationCategory;
-  hasReferenceImage?: boolean;
-  placementZone?: "town" | "wilderness" | "sea";
-}
-
-/**
- * Builds a concise, F13-Espresso-compatible prompt that faithfully respects the
- * creation's category (nature, structure, landmark, or creative) instead of
- * forcing building/house assumptions onto natural or imaginative requests.
- */
-export function buildInkPrompt(options: BuildInkPromptOptions): {
-  prompt: string;
-  kind: DrawingKind;
-} {
-  const cleanSubject = stripTrailingPromptPunctuation(options.subject);
-  const tier = options.tier ?? 1;
-  const tierDesc = getTierDescriptor(tier);
-  const subjectWithoutArticle = cleanSubject.replace(/^(?:a|an|the)\s+/i, "");
-  const hasRef = Boolean(options.hasReferenceImage);
-
-  if (options.kind === "npc") {
-    const tierAdj = tier > 1 ? `${tierDesc.title.toLowerCase()} ` : "";
-    const hasMedieval = /^medieval\b/i.test(subjectWithoutArticle);
-    const medievalPrefix = hasMedieval ? "" : "medieval ";
-    const refClause = hasRef ? " matching this reference sketch" : "";
-    return {
-      kind: "npc",
-      prompt: `a ${tierAdj}${medievalPrefix}${subjectWithoutArticle || "townsperson"}${refClause}, ${NPC_FULL_BODY_FRAMING_GUARDRAIL}, ${NPC_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  if (options.placementZone === "sea" && options.kind !== "map") {
-    const core =
-      subjectWithoutArticle || "medieval sailing ship on open sea waves";
-    const tierPrefix = organicTierPrefix(tier);
-    const refClause = hasRef ? " matching this hand-drawn reference sketch" : "";
-    const seaGuardrail =
-      "floating in open medieval ocean water with delicate hand-inked sea wave ripples around the waterline, NO solid ground, NO dirt floor, NO grass patch, NO rectangular land base, surrounded by empty white space";
-    return {
-      kind: "drawing",
-      prompt: `${tierPrefix}${core}${refClause}, ${seaGuardrail}, ${ORGANIC_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  if (options.scale === "region" || options.scale === "continent" || options.kind === "map") {
-    // F13 map mode requires clean "map of <place>" wording without extra style meta-clauses.
-    if (hasRef && !cleanSubject) {
-      return {
-        kind: "map",
-        prompt: "map matching this hand-drawn reference sketch",
-      };
-    }
-    const mapCore = /\bmap\b/i.test(cleanSubject)
-      ? cleanSubject
-      : `map of ${cleanSubject}`;
-    return {
-      kind: "map",
-      prompt: hasRef ? `${mapCore} matching this reference sketch` : mapCore,
-    };
-  }
-
-  const category: RegionCreationCategory =
-    options.category ??
-    (cleanSubject ? classifyCreationCategory(cleanSubject) : "creative");
-  const refClause = hasRef ? " matching this hand-drawn reference sketch" : "";
-
-  if (category === "nature") {
-    const core =
-      subjectWithoutArticle || "natural fantasy landscape feature";
-    const tierPrefix = organicTierPrefix(tier);
-    return {
-      kind: "drawing",
-      prompt: `${tierPrefix}${core}${refClause}, ${NATURE_NO_BUILDING_GUARDRAIL}, ${ORGANIC_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  if (category === "creative") {
-    const core =
-      subjectWithoutArticle ||
-      (hasRef ? "hand-drawn fantasy map creation" : "fantasy map creation");
-    const tierPrefix = organicTierPrefix(tier);
-    return {
-      kind: "drawing",
-      prompt: `${tierPrefix}${core}${refClause}, ${CREATIVE_FAITHFUL_GUARDRAIL}, ${ORGANIC_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  if (category === "landmark") {
-    const core = subjectWithoutArticle || "outdoor fantasy landmark";
-    const tierPrefix = organicTierPrefix(tier);
-    return {
-      kind: "drawing",
-      prompt: `${tierPrefix}${core}${refClause}, ${LANDMARK_NO_PEOPLE_GUARDRAIL}, ${ORGANIC_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  // Category === "structure": keep architecture-only exterior guardrails so words like
-  // "blacksmith", "tavern", or "bakery" draw physical buildings without people/portraits.
-  const architecturalSubject = cleanSubject
-    ? normalizeStructureSubject(subjectWithoutArticle)
-    : "architectural building exterior with pitched roof, walls, and doorway";
-
-  if (options.scale === "city") {
-    return {
-      kind: "drawing",
-      prompt: `a ${tierDesc.architecturalDetail} medieval city ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  if (options.scale === "district") {
-    return {
-      kind: "drawing",
-      prompt: `a ${tierDesc.architecturalDetail} town district ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
-    };
-  }
-
-  // Default: town-first scale (small town buildings & workshops).
-  return {
-    kind: "drawing",
-    prompt: `a ${tierDesc.architecturalDetail} town ${architecturalSubject}${refClause}, ${STRUCTURE_NO_PEOPLE_GUARDRAIL}, ${STRUCTURE_INK_STYLE_SUFFIX}`,
-  };
 }

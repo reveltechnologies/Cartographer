@@ -5551,3 +5551,36 @@ body {
 .dev-json-pre::-webkit-scrollbar {
   display: none;
 }
+
+/* ===== City Builder tray (Sims-style build menu) ===== */
+.parchment-build-tray{position:absolute;left:50%;bottom:78px;transform:translateX(-50%);width:min(980px,94%);z-index:60;background:#f6ecd6;border:2px solid #3a2410;border-radius:12px;box-shadow:0 8px 24px rgba(40,22,6,.45),inset 0 0 0 2px rgba(176,132,58,.45);padding:8px 10px 10px;font-family:inherit;color:#2a1a0a}
+.parchment-build-tray[hidden]{display:none!important}
+.parchment-build-header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:6px}
+.parchment-build-tabs{display:flex;flex-wrap:wrap;gap:4px}
+.parchment-build-tab{border:1px solid #6b4a1e;background:#ead9b3;color:#2a1a0a;border-radius:8px;padding:3px 9px;font-size:12px;cursor:pointer}
+.parchment-build-tab[data-active="true"]{background:#3a2410;color:#f6ecd6;border-color:#b0843a}
+.parchment-build-search-wrap{display:flex;gap:6px;align-items:center}
+.parchment-build-search-input{border:1px solid #6b4a1e;background:#fbf5e6;border-radius:8px;padding:3px 8px;font-size:12px;width:190px}
+.parchment-build-stamp-pill{background:#b0843a;color:#fff8e6;border-radius:999px;padding:2px 10px;font-size:11px;white-space:nowrap}
+.parchment-build-stamp-pill[hidden]{display:none}
+.parchment-build-close{border:1px solid #6b4a1e;background:#ead9b3;border-radius:50%;width:24px;height:24px;cursor:pointer;line-height:1}
+.parchment-build-strip{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 6px}
+.parchment-build-card{position:relative;flex:0 0 108px;display:flex;flex-direction:column;align-items:center;gap:2px;border:1.5px solid #6b4a1e;background:#fbf5e6;border-radius:10px;padding:6px 4px;cursor:pointer;color:#2a1a0a}
+.parchment-build-card:hover{background:#fff6dc}
+.parchment-build-card[data-selected="true"]{outline:3px solid #b0843a;background:#fff0c4}
+.parchment-build-card[data-affordable="false"]{opacity:.62}
+.parchment-build-card[data-locked="true"]{opacity:.35;filter:grayscale(.8)}
+.parchment-build-card-thumb{width:64px;height:64px;object-fit:contain}
+.parchment-build-card-title{font-size:11px;font-weight:600;text-align:center;line-height:1.1}
+.parchment-build-card-meta{font-size:10px;opacity:.75}
+.parchment-build-card-cost{font-size:10px;color:#7a4a10}
+.parchment-build-fav-btn{position:absolute;top:2px;right:5px;font-size:13px;color:#b0843a}
+.parchment-build-ghost{position:absolute;pointer-events:none;transform:translate(-50%,-50%);opacity:.72;z-index:55}
+.parchment-build-ghost[hidden]{display:none}
+.parchment-build-ghost[data-valid="false"]{filter:sepia(1) saturate(6) hue-rotate(-50deg)}
+.parchment-upgrade-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 8px;border-bottom:1px dashed rgba(58,36,16,.35)}
+.parchment-upgrade-bar[hidden]{display:none}
+.parchment-upgrade-info{font-size:12px;font-weight:600;color:#3a2410}
+.parchment-upgrade-btn{border:1px solid #6b4a1e;background:#ead9b3;color:#2a1a0a;border-radius:8px;padding:3px 9px;font-size:11px;cursor:pointer}
+.parchment-upgrade-btn:hover:not(:disabled){background:#3a2410;color:#f6ecd6}
+.parchment-upgrade-btn:disabled{opacity:.5;cursor:default}

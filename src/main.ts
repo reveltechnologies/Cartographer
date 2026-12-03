@@ -1,22 +1,10 @@
 import "./style.css";
-import {
-  categorizeBlueprint,
-  compileNpcLoop,
-  draftNpc,
-  evaluateNpcFit,
-  evaluateStructure,
-  evaluateStructureRedraw,
-  generateDrawing,
-  locateStructureAnchors,
-  normalizeNpcStep,
-} from "./apiClient";
 import { installFloatingTooltip } from "./floatingTooltip";
 import { setupFullscreenControl } from "./fullscreen";
 import {
   createGameSaveStore,
   VOICE_MUTED_STORAGE_KEY,
 } from "./gameSaveStore";
-import { buildInkPrompt } from "./inkStyle";
 import {
   createMainMenu,
   type MainMenuController,
@@ -152,31 +140,6 @@ function boot(): void {
         onExitToMainMenu: () => {
           void exitToMainMenu();
         },
-        generateItem: ({ subject, category, scale, tier, role, bypassCache, referenceImage, placementZone }) => {
-          const built = buildInkPrompt({
-            subject,
-            ...(category !== undefined ? { category } : {}),
-            scale,
-            tier,
-            kind: role === "map" ? "map" : role === "npc" ? "npc" : "drawing",
-            hasReferenceImage: Boolean(referenceImage),
-            ...(placementZone !== undefined ? { placementZone } : {}),
-          });
-          return generateDrawing({
-            prompt: built.prompt,
-            kind: built.kind,
-            ...(referenceImage !== undefined ? { referenceImage } : {}),
-            ...(bypassCache !== undefined ? { bypassCache } : {}),
-          });
-        },
-        compileLoop: (request) => compileNpcLoop(request),
-        evaluateStructure: (request) => evaluateStructure(request),
-        evaluateStructureRedraw: (request) => evaluateStructureRedraw(request),
-        evaluateNpcFit: (request) => evaluateNpcFit(request),
-        draftNpc: (request) => draftNpc(request),
-        normalizeStep: (request) => normalizeNpcStep(request),
-        categorizeBlueprint: (request) => categorizeBlueprint(request),
-        locateAnchors: (request) => locateStructureAnchors(request),
       });
       parchmentLayer.layout();
       // Persist initial mode session state immediately so returning to Main Menu tracks active modes cleanly.

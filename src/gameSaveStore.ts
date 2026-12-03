@@ -65,6 +65,7 @@ export interface SavedQuestState {
 
 export interface SerializedParchmentItem {
   id: string;
+  assetId?: string;
   subject: string;
   label: string;
   npcRole?: string;
