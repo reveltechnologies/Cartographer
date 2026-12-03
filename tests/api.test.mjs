@@ -1246,7 +1246,7 @@ test("GeminiNpcCompiler strips all NPC resource yields, housing, work roles, and
   }
 });
 
-test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk, and exposes HTTP endpoints", async () => {
+test("GradiumClient synthesizes WAV via x-api-key and caches audio for menu intro assets, while runtime HTTP server omits NPC voice endpoints", async () => {
   await withTempDir(async (dir) => {
     const fakeWav = Buffer.concat([
       Buffer.from("RIFF", "ascii"),
@@ -1311,82 +1311,38 @@ test("GradiumClient synthesizes WAV via x-api-key, caches audio on memory & disk
     assert.equal(diskHit.cacheLayer, "disk");
     assert.equal(gradiumCalls, 1);
 
-    // Full HTTP server exposes /api/gradium/voices, /api/gradium/tts, and /api/gemini/script-npc-voices
-    const voiceService = new CartographerApiService({
+    // Runtime HTTP server no longer exposes NPC voice / TTS endpoints
+    const runtimeService = new CartographerApiService({
       config: {
         espressoApiKey: "fixture-esp",
         geminiApiKey: "fixture-gem",
-        gradiumApiKey: mockGradiumToken,
         espressoBaseUrl: "https://example.invalid/v1",
         geminiBaseUrl: "https://example.invalid/v1beta",
         geminiModel: "gemini-3.8-flash",
-        gradiumBaseUrl: "https://example.invalid/api",
         port: 0,
         cacheDir: path.join(dir, "svg-cache"),
-        audioCacheDir: path.join(dir, "http-audio-cache"),
         envFilePath: undefined,
       },
-      gradiumFetch,
-      geminiFetch: async () =>
-        new Response(
-          JSON.stringify({
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    {
-                      text: JSON.stringify({
-                        voiceId: GRADIUM_MEDIEVAL_VOICES[1].id,
-                        greet: "Good morrow, neighbor!",
-                        reply: "Well met, friend!",
-                        work: "Fresh herbs ready!",
-                        idle: "Peaceful day in town.",
-                        stepLines: [{ order: 1, text: "Opening the herb stall!" }],
-                      }),
-                    },
-                  ],
-                },
-              },
-            ],
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
     });
 
-    const handle = await startApiHttpServer(voiceService, { host: "127.0.0.1", port: 0 });
+    const handle = await startApiHttpServer(runtimeService, { host: "127.0.0.1", port: 0 });
     try {
       const voicesRes = await fetch(`${handle.url}/api/gradium/voices`);
-      const voicesJson = await voicesRes.json();
-      assert.equal(voicesJson.ok, true);
-      assert.equal(voicesJson.data.configured, true);
-      assert.ok(voicesJson.data.voices.length >= 6);
+      assert.equal(voicesRes.status, 404);
 
       const scriptRes = await fetch(`${handle.url}/api/gemini/script-npc-voices`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          npcName: "Elara",
-          role: "Herbalist",
-          steps: [{ order: 1, action: "trade", target: "Market", summary: "Open stall" }],
-        }),
+        body: JSON.stringify({ npcName: "Elara", role: "Herbalist" }),
       });
-      const scriptJson = await scriptRes.json();
-      assert.equal(scriptJson.ok, true);
-      assert.equal(scriptJson.data.voiceId, GRADIUM_MEDIEVAL_VOICES[1].id);
-      assert.equal(scriptJson.data.lines.greet, "Good morrow, neighbor!");
-      assert.equal(scriptJson.data.stepLines[0].text, "Opening the herb stall!");
+      assert.equal(scriptRes.status, 404);
 
       const ttsRes = await fetch(`${handle.url}/api/gradium/tts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: "Good morrow, neighbor!",
-          voiceId: GRADIUM_MEDIEVAL_VOICES[1].id,
-        }),
+        body: JSON.stringify({ text: "Good morrow!", voiceId: GRADIUM_MEDIEVAL_VOICES[1].id }),
       });
-      const ttsJson = await ttsRes.json();
-      assert.equal(ttsJson.ok, true);
-      assert.ok(ttsJson.data.audioDataUrl.startsWith("data:audio/wav;base64,"));
+      assert.equal(ttsRes.status, 404);
     } finally {
       await handle.close();
     }

@@ -7,11 +7,8 @@ import {
   evaluateStructure,
   evaluateStructureRedraw,
   generateDrawing,
-  getGradiumVoices,
   locateStructureAnchors,
   normalizeNpcStep,
-  scriptNpcVoices,
-  synthesizeSpeech,
 } from "./apiClient";
 import { installFloatingTooltip } from "./floatingTooltip";
 import { setupFullscreenControl } from "./fullscreen";
@@ -149,8 +146,6 @@ function boot(): void {
         initialScale: "town",
         gameMode: mode,
         ...(savedSnapshot ? { initialSave: savedSnapshot } : {}),
-        initialVoiceMuted: voiceMuted,
-        onVoiceMutedChange: setVoiceMuted,
         onSaveStateChange: (snapshot) => {
           void saveStore.saveMode(mode, snapshot);
         },
@@ -182,9 +177,6 @@ function boot(): void {
         normalizeStep: (request) => normalizeNpcStep(request),
         categorizeBlueprint: (request) => categorizeBlueprint(request),
         locateAnchors: (request) => locateStructureAnchors(request),
-        synthesizeSpeech: (request) => synthesizeSpeech(request),
-        scriptNpcVoices: (request) => scriptNpcVoices(request),
-        getGradiumVoices: () => getGradiumVoices(),
       });
       parchmentLayer.layout();
       // Persist initial mode session state immediately so returning to Main Menu tracks active modes cleanly.

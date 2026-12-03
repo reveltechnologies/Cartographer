@@ -1,6 +1,5 @@
 import type {
   CompiledNpcLoop,
-  NpcVoicePackLines,
   RegionCreationCategory,
   StructureAnchors,
   StructureConversionSpec,
@@ -105,10 +104,6 @@ export interface SerializedParchmentItem {
   loop?: CompiledNpcLoop;
   loopInstruction?: string;
   loopStatus?: "playing" | "paused" | "completed";
-  voiceId?: string;
-  voiceName?: string;
-  voiceLines?: NpcVoicePackLines;
-  voiceDisabled?: boolean;
 }
 
 export interface GameModeSaveSnapshot {

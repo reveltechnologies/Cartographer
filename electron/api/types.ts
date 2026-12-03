@@ -70,8 +70,6 @@ export interface NpcLoopStep {
   entersInterior?: boolean;
   workFit?: boolean;
   workFitReason?: string;
-  /** Optional custom spoken voice line synthesized by Gradium when performing this action step. */
-  voiceLine?: string;
 }
 
 export interface NpcLoopReaction {
@@ -389,47 +387,15 @@ export interface GradiumVoicesResult {
   voices: ReadonlyArray<GradiumVoiceOption>;
 }
 
-export interface NpcVoicePackLines {
-  greet: string;
-  reply: string;
-  work: string;
-  idle: string;
-}
-
-export interface ScriptNpcVoicesRequest {
-  npcName: string;
-  role: string;
-  summary?: string;
-  isRuler?: boolean;
-  steps?: ReadonlyArray<{
-    order: number;
-    action: NpcActionType;
-    target: string;
-    summary: string;
-  }>;
-}
-
-export interface ScriptNpcVoicesResult {
-  voiceId: string;
-  voiceName: string;
-  lines: NpcVoicePackLines;
-  stepLines?: Array<{ order: number; text: string }>;
-  source: "gemini" | "fallback";
-  model: string;
-  scriptedAt: string;
-}
-
 export interface ApiStatusResult {
   espressoConfigured: boolean;
   geminiConfigured: boolean;
-  gradiumConfigured?: boolean;
   espressoModel: string;
   espressoMaxRetries: 0;
   espressoRateLimitPerSecond: number;
   geminiModel: string;
   httpPort?: number;
   cache: SvgCacheStats;
-  audioCache?: AudioCacheStats;
 }
 
 export class ApiServiceError extends Error {

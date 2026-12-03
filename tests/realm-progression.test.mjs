@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 
 import { buildInkPrompt } from "../src/inkStyle.ts";
 import { computeTooltipPlacement } from "../src/floatingTooltip.ts";
-import { computeSpatialVoiceMix } from "../src/voiceEngine.ts";
 import {
   createInkPaintingProgress,
   createInkTimingCalibrator,
@@ -809,79 +808,21 @@ test("zoom-out town LOD, hand-inked town borders, and UI wiring preserve all gam
   assert.ok(layerSrc.includes("continentDockMoveBtn"));
   assert.ok(layerSrc.includes("startTownMoveDrag"));
   assert.ok(layerSrc.includes("startContinentMoveDrag"));
-
-  // Spatial Gradium NPC voice attenuation: silent when invisible/offscreen/inside/zoomed out; low town crowd; loud close-up
-  const hiddenNpcMix = computeSpatialVoiceMix({
-    npcScreenX: 640,
-    npcScreenY: 400,
-    stageWidth: 1280,
-    stageHeight: 800,
-    cameraZoom: 1.8,
-    isVisible: false,
-  });
-  assert.equal(hiddenNpcMix.audible, false);
-  assert.equal(hiddenNpcMix.gain, 0);
-
-  const zoomedOutMix = computeSpatialVoiceMix({
-    npcScreenX: 640,
-    npcScreenY: 400,
-    stageWidth: 1280,
-    stageHeight: 800,
-    cameraZoom: 0.45,
-    isVisible: true,
-  });
-  assert.equal(zoomedOutMix.audible, false);
-  assert.equal(zoomedOutMix.gain, 0);
-
-  const offscreenMix = computeSpatialVoiceMix({
-    npcScreenX: 1800,
-    npcScreenY: 400,
-    stageWidth: 1280,
-    stageHeight: 800,
-    cameraZoom: 1.6,
-    isVisible: true,
-  });
-  assert.equal(offscreenMix.audible, false);
-  assert.equal(offscreenMix.gain, 0);
-
-  const townCrowdMix = computeSpatialVoiceMix({
-    npcScreenX: 640,
-    npcScreenY: 400,
-    stageWidth: 1280,
-    stageHeight: 800,
-    cameraZoom: 0.88,
-    isVisible: true,
-  });
-  const closeFollowMix = computeSpatialVoiceMix({
-    npcScreenX: 640,
-    npcScreenY: 400,
-    stageWidth: 1280,
-    stageHeight: 800,
-    cameraZoom: 1.9,
-    isVisible: true,
-  });
-  assert.equal(townCrowdMix.audible, true);
-  assert.equal(closeFollowMix.audible, true);
-  assert.ok(townCrowdMix.gain > 0.08 && townCrowdMix.gain < 0.45);
-  assert.ok(closeFollowMix.gain > 0.8);
-  assert.ok(closeFollowMix.lowpassHz > townCrowdMix.lowpassHz);
-
-  assert.ok(layerSrc.includes("hydrateNpcVoicePack"));
-  assert.ok(layerSrc.includes("checkNpcRoadConversations"));
-  assert.ok(layerSrc.includes("npcTtsForm"));
   assert.ok(cssSrc.includes(".parchment-npc-speech-bubble"));
 });
 
-test("NPC voice removal, new-town housing recruitment, and focused non-capital placement work cleanly", () => {
+test("In-game NPC voice system is cleared, new-town housing recruitment, and focused non-capital placement work cleanly", () => {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const layerSrc = fs.readFileSync(path.resolve(__dirname, "../src/parchmentLayer.ts"), "utf8");
 
-  // 1) Removing Gradium voice from an NPC via dropdown option or clear button
-  assert.ok(layerSrc.includes('const NPC_VOICE_NONE_VALUE = "__none__";'));
-  assert.ok(layerSrc.includes("No Voice (Gradium Off)"));
-  assert.ok(layerSrc.includes("npcVoiceClearBtn"));
-  assert.ok(layerSrc.includes("removeVoiceFromNpc"));
-  assert.ok(layerSrc.includes("item.voiceDisabled"));
+  // 1) Runtime NPC voice system is completely removed from in-game parchment layer
+  assert.equal(fs.existsSync(path.resolve(__dirname, "../src/voiceEngine.ts")), false);
+  assert.equal(layerSrc.includes("voiceEngine"), false);
+  assert.equal(layerSrc.includes("hydrateNpcVoicePack"), false);
+  assert.equal(layerSrc.includes("speakLineForNpc"), false);
+  assert.equal(layerSrc.includes("npcVoiceBox"), false);
+  assert.equal(layerSrc.includes("npcTtsForm"), false);
+  assert.equal(layerSrc.includes("checkNpcRoadConversations"), false);
 
   // 2) New towns without a Main Building expose Recruit NPC on every housing-providing building
   const state = createInitialRealmState();

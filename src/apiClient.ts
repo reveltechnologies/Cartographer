@@ -16,15 +16,10 @@ import type {
   EvaluateStructureRedrawResult,
   EvaluateStructureRequest,
   EvaluateStructureResult,
-  GradiumTtsRequest,
-  GradiumTtsResult,
-  GradiumVoicesResult,
   LocateStructureAnchorsRequest,
   LocateStructureAnchorsResult,
   NormalizeNpcStepRequest,
   NormalizeNpcStepResult,
-  ScriptNpcVoicesRequest,
-  ScriptNpcVoicesResult,
 } from "./apiTypes";
 
 export type ApiTransport = "ipc" | "http";
@@ -48,9 +43,7 @@ function extractHttpError(status: number, body: unknown): ApiErrorPayload {
           ? err["message"]
           : `Request failed with HTTP ${status}.`,
       provider:
-        err["provider"] === "espresso" ||
-        err["provider"] === "gemini" ||
-        err["provider"] === "gradium"
+        err["provider"] === "espresso" || err["provider"] === "gemini"
           ? err["provider"]
           : "server",
       retryable: Boolean(err["retryable"]),
@@ -240,39 +233,6 @@ export function locateStructureAnchors(
     return window.cartographerApi.locateStructureAnchors(request);
   }
   return fetchApiJson<LocateStructureAnchorsResult>("/api/gemini/locate-anchors", {
-    method: "POST",
-    body: JSON.stringify(request),
-  });
-}
-
-export function getGradiumVoices(): Promise<ApiResult<GradiumVoicesResult>> {
-  if (window.cartographerApi) {
-    return window.cartographerApi.getGradiumVoices();
-  }
-  return fetchApiJson<GradiumVoicesResult>("/api/gradium/voices", {
-    method: "GET",
-  });
-}
-
-export function synthesizeSpeech(
-  request: GradiumTtsRequest,
-): Promise<ApiResult<GradiumTtsResult>> {
-  if (window.cartographerApi) {
-    return window.cartographerApi.synthesizeSpeech(request);
-  }
-  return fetchApiJson<GradiumTtsResult>("/api/gradium/tts", {
-    method: "POST",
-    body: JSON.stringify(request),
-  });
-}
-
-export function scriptNpcVoices(
-  request: ScriptNpcVoicesRequest,
-): Promise<ApiResult<ScriptNpcVoicesResult>> {
-  if (window.cartographerApi) {
-    return window.cartographerApi.scriptNpcVoices(request);
-  }
-  return fetchApiJson<ScriptNpcVoicesResult>("/api/gemini/script-npc-voices", {
     method: "POST",
     body: JSON.stringify(request),
   });

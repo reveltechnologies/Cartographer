@@ -325,15 +325,17 @@ test("Per-mode game save store and Electron session save manager persist all 3 m
   }
 });
 
-test("All game modes expose Exit to Main Menu and Main-Menu-style Voice Mute controls", () => {
+test("All game modes expose Exit to Main Menu while keeping voice controls only in the Main Menu intro", () => {
   const layerTs = fs.readFileSync(path.join(projectRoot, "src", "parchmentLayer.ts"), "utf8");
   const mainTs = fs.readFileSync(path.join(projectRoot, "src", "main.ts"), "utf8");
   const css = fs.readFileSync(path.join(projectRoot, "src", "style.css"), "utf8");
 
   assert.match(layerTs, /parchment-exit-menu-btn/);
-  assert.match(layerTs, /parchment-corner-sound-btn/);
+  assert.doesNotMatch(layerTs, /parchment-corner-sound-btn/);
+  assert.doesNotMatch(layerTs, /parchment-voice-mute-btn/);
   assert.match(layerTs, /onExitToMainMenu\?\.\(\)/);
   assert.match(mainTs, /exitToMainMenu/);
-  assert.match(mainTs, /onVoiceMutedChange:\s*setVoiceMuted/);
+  assert.match(mainTs, /onMutedChange:\s*setVoiceMuted/);
+  assert.doesNotMatch(mainTs, /onVoiceMutedChange/);
   assert.match(css, /\.parchment-corner-actions\s*\{[^}]*right:\s*18px[^}]*bottom:\s*16px/s);
 });

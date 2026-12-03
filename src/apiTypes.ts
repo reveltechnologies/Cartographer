@@ -1,4 +1,4 @@
-export type ApiProvider = "espresso" | "gemini" | "gradium" | "server";
+export type ApiProvider = "espresso" | "gemini" | "server";
 
 export interface ApiErrorPayload {
   status: number;
@@ -70,7 +70,6 @@ export interface NpcLoopStep {
   entersInterior?: boolean;
   workFit?: boolean;
   workFitReason?: string;
-  voiceLine?: string;
 }
 
 export interface NpcLoopReaction {
@@ -350,84 +349,13 @@ export interface SvgCacheStats {
   cacheDir: string;
 }
 
-export interface AudioCacheStats {
-  memoryEntries: number;
-  diskEntries: number;
-  cacheDir: string;
-}
-
-export interface GradiumVoiceOption {
-  id: string;
-  name: string;
-  archetype: string;
-  gender: "masculine" | "feminine";
-  accent: string;
-  description: string;
-}
-
-export interface GradiumTtsRequest {
-  text: string;
-  voiceId?: string;
-  paddingBonus?: number;
-  bypassCache?: boolean;
-}
-
-export interface GradiumTtsResult {
-  audioDataUrl: string;
-  text: string;
-  voiceId: string;
-  voiceName: string;
-  cacheKey: string;
-  cached: boolean;
-  cacheLayer: "memory" | "disk" | "none";
-  byteLength: number;
-  createdAt: string;
-}
-
-export interface GradiumVoicesResult {
-  configured: boolean;
-  voices: ReadonlyArray<GradiumVoiceOption>;
-}
-
-export interface NpcVoicePackLines {
-  greet: string;
-  reply: string;
-  work: string;
-  idle: string;
-}
-
-export interface ScriptNpcVoicesRequest {
-  npcName: string;
-  role: string;
-  summary?: string;
-  isRuler?: boolean;
-  steps?: ReadonlyArray<{
-    order: number;
-    action: NpcActionType;
-    target: string;
-    summary: string;
-  }>;
-}
-
-export interface ScriptNpcVoicesResult {
-  voiceId: string;
-  voiceName: string;
-  lines: NpcVoicePackLines;
-  stepLines?: Array<{ order: number; text: string }>;
-  source: "gemini" | "fallback";
-  model: string;
-  scriptedAt: string;
-}
-
 export interface ApiStatusResult {
   espressoConfigured: boolean;
   geminiConfigured: boolean;
-  gradiumConfigured?: boolean;
   espressoModel: string;
   espressoMaxRetries: 0;
   espressoRateLimitPerSecond: number;
   geminiModel: string;
   httpPort?: number;
   cache: SvgCacheStats;
-  audioCache?: AudioCacheStats;
 }

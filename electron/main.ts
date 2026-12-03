@@ -21,13 +21,11 @@ import type {
   EvaluateNpcFitRequest,
   EvaluateStructureRedrawRequest,
   EvaluateStructureRequest,
-  GradiumTtsRequest,
   LocateStructureAnchorsRequest,
   NormalizeNpcStepRequest,
   NpcActionType,
   NpcFitStructureInput,
   NpcLoopStep,
-  ScriptNpcVoicesRequest,
 } from "./api/types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -530,67 +528,6 @@ function registerIpcHandlers(service: CartographerApiService): void {
       request.mapContext = body["mapContext"];
     }
     return service.normalizeNpcStep(request);
-  });
-
-  ipcMain.handle("api:gradium-voices", () => {
-    return service.getGradiumVoices();
-  });
-
-  ipcMain.handle("api:gradium-tts", (_event, rawRequest: unknown) => {
-    const body = isRecord(rawRequest) ? rawRequest : {};
-    const request: GradiumTtsRequest = {
-      text: typeof body["text"] === "string" ? body["text"] : "",
-    };
-    if (typeof body["voiceId"] === "string" && body["voiceId"].trim()) {
-      request.voiceId = body["voiceId"].trim();
-    }
-    if (typeof body["paddingBonus"] === "number" && Number.isFinite(body["paddingBonus"])) {
-      request.paddingBonus = body["paddingBonus"];
-    }
-    if (typeof body["bypassCache"] === "boolean") {
-      request.bypassCache = body["bypassCache"];
-    }
-    return service.synthesizeSpeech(request);
-  });
-
-  ipcMain.handle("api:script-npc-voices", (_event, rawRequest: unknown) => {
-    const body = isRecord(rawRequest) ? rawRequest : {};
-    const validActions = new Set<NpcActionType>([
-      "move_to",
-      "patrol",
-      "gather",
-      "craft",
-      "trade",
-      "interact",
-      "guard",
-      "wait",
-      "rest",
-      "custom",
-    ]);
-    const rawSteps = Array.isArray(body["steps"]) ? body["steps"] : [];
-    const steps = rawSteps
-      .filter(isRecord)
-      .slice(0, 10)
-      .map((s, idx) => {
-        const act = typeof s["action"] === "string" ? (s["action"] as NpcActionType) : "custom";
-        return {
-          order:
-            typeof s["order"] === "number" && Number.isFinite(s["order"])
-              ? Math.max(1, Math.round(s["order"]))
-              : idx + 1,
-          action: validActions.has(act) ? act : "custom",
-          target: typeof s["target"] === "string" ? s["target"] : "town",
-          summary: typeof s["summary"] === "string" ? s["summary"] : "",
-        };
-      });
-    const request: ScriptNpcVoicesRequest = {
-      npcName: typeof body["npcName"] === "string" ? body["npcName"] : "Villager",
-      role: typeof body["role"] === "string" ? body["role"] : "townsfolk",
-      ...(typeof body["summary"] === "string" ? { summary: body["summary"] } : {}),
-      ...(typeof body["isRuler"] === "boolean" ? { isRuler: body["isRuler"] } : {}),
-      ...(steps.length > 0 ? { steps } : {}),
-    };
-    return service.scriptNpcVoices(request);
   });
 }
 
