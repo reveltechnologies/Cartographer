@@ -5575,7 +5575,8 @@ body {
 .parchment-build-card-meta{font-size:10px;opacity:.75}
 .parchment-build-card-cost{font-size:10px;color:#7a4a10}
 .parchment-build-fav-btn{position:absolute;top:2px;right:5px;font-size:13px;color:#b0843a}
-.parchment-build-ghost{position:absolute;pointer-events:none;transform:translate(-50%,-50%);opacity:.72;z-index:55}
+@keyframes parchment-ghost-pulse{0%,100%{opacity:.42}50%{opacity:.78}}
+.parchment-build-ghost{position:absolute;pointer-events:none;transform:translate(-50%,-50%);animation:parchment-ghost-pulse 1.6s ease-in-out infinite;z-index:55}
 .parchment-build-ghost[hidden]{display:none}
 .parchment-build-ghost[data-valid="false"]{filter:sepia(1) saturate(6) hue-rotate(-50deg)}
 .parchment-upgrade-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 8px;border-bottom:1px dashed rgba(58,36,16,.35)}

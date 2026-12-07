@@ -9378,10 +9378,18 @@ export function createParchmentLayer({
       const img = document.createElement("img");
       img.src = activeBuildItem.spec.assetPath;
       img.alt = activeBuildItem.spec.name;
-      img.style.width = "72px";
-      img.style.height = "72px";
       img.style.objectFit = "contain";
       buildGhostEl.replaceChildren(img);
+    }
+    const ghostImg = buildGhostEl.firstElementChild as HTMLImageElement | null;
+    if (ghostImg) {
+      const minStage = Math.max(1, Math.min(stageRect.width, stageRect.height));
+      const baseFrac =
+        activeBuildItem.role === "npc" ? 0.068 : STRUCTURE_BASE_STAGE_FRACTION;
+      const recScale = activeBuildItem.recommendedScale || 1;
+      const screenSpan = clamp(minStage * baseFrac * recScale, 28, 320);
+      ghostImg.style.width = `${Math.round(screenSpan)}px`;
+      ghostImg.style.height = `${Math.round(screenSpan)}px`;
     }
   };
 
