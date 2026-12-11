@@ -2,6 +2,13 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.1] - 2026-12-11
+
+### Added
+- **Google Play Android Release Pipeline (`com.reveltechnologies.cartographer`)**: Added Capacitor Android build support, root-level `build-aab.bat`, and automated PKCS12 release keystore/signing generation (`cartographer-release.keystore`, `keystore.properties`, and `cartographer-release.aab` at the repository root).
+- **Phone & Touch Support**: Added 2-finger pinch-to-zoom and pan, 1-finger parchment panning in Select mode, `sensorLandscape` orientation lock, sticky immersive fullscreen, and responsive phone UI/safe-area styles.
+- **Custom App Icon & Store Assets**: Replaced template launcher icons across all Android `mipmap-*` densities and `game/public/favicon.png` with the custom hand-inked Cartographer icon (`google-play-assets/app-icon.png`).
+
 ## [0.2.0] - 2026-12-11
 
 ### Removed

@@ -4608,3 +4608,76 @@ body {
 .parchment-upgrade-btn{border:1px solid #6b4a1e;background:#ead9b3;color:#2a1a0a;border-radius:8px;padding:3px 9px;font-size:11px;cursor:pointer}
 .parchment-upgrade-btn:hover:not(:disabled){background:#3a2410;color:#f6ecd6}
 .parchment-upgrade-btn:disabled{opacity:.5;cursor:default}
+
+/* ===== Mobile & Phone Ergonomics ===== */
+html, body, .stage {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.parchment-build-strip {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .parchment-resource-hud {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    max-width: calc(100vw - 72px);
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .parchment-quest-list {
+    left: max(8px, env(safe-area-inset-left));
+    max-width: min(240px, calc(100vw - 24px));
+    font-size: 11px;
+  }
+
+  .parchment-tool-dock {
+    bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  .parchment-build-tray {
+    width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    padding: 6px 8px 8px;
+  }
+
+  .parchment-build-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    touch-action: pan-x;
+    max-width: 100%;
+    padding-bottom: 2px;
+  }
+
+  .parchment-build-search-input {
+    width: 140px;
+  }
+
+  .parchment-build-card {
+    flex: 0 0 92px;
+    padding: 5px 4px;
+  }
+
+  .parchment-build-card-thumb {
+    width: 52px;
+    height: 52px;
+  }
+
+  .parchment-circle-btn {
+    min-width: 38px;
+    min-height: 38px;
+  }
+
+  .parchment-npc-sheet,
+  .parchment-castle-sheet,
+  .parchment-building-sheet {
+    max-width: calc(100vw - 20px);
+    max-height: 62vh;
+    overflow-y: auto;
+    touch-action: pan-y;
+  }
+}

@@ -46,7 +46,8 @@ import {
   type ParchmentLandmark,
 } from "./npcLoopEngine";
 import {
-  applyNpcFoodUpkeep,  checkPlacementCapacity,
+  applyNpcFoodUpkeep,
+  checkPlacementCapacity,
   clampNonNegativeBundle,
   computeDeltaCost,
   computeFallbackNpcFit,
@@ -57,7 +58,8 @@ import {
   defaultStructureAnchors,
   doesStructureConcealInside,
   evaluateMedievalThemeGuardrail,
-  formatCostShort,  formatRewardShort,
+  formatCostShort,
+  formatRewardShort,
   getActiveLimits,
   getFoundingStage,
   grantResources,
@@ -105,7 +107,8 @@ import {
   panCameraByScreenDelta,
   renderLevelBoundaryCorners,
   screenToWorldNorm,
-  worldNormToScreen,  zoomCameraAtScreenPoint,
+  worldNormToScreen,
+  zoomCameraAtScreenPoint,
   type LevelBoundary,
   type MapCameraState,
 } from "./mapCamera";
@@ -862,16 +865,16 @@ const STRUCTURED_ACTION_OPTIONS: ReadonlyArray<{
   value: NpcActionType;
   label: string;
 }> = [
-  { value: "move_to", label: "Walk to" },
-  { value: "interact", label: "Interact" },
-  { value: "trade", label: "Trade" },
-  { value: "craft", label: "Craft" },
-  { value: "gather", label: "Gather" },
-  { value: "patrol", label: "Patrol" },
-  { value: "guard", label: "Guard" },
-  { value: "wait", label: "Stay / Wait" },
-  { value: "rest", label: "Rest" },
-];
+    { value: "move_to", label: "Walk to" },
+    { value: "interact", label: "Interact" },
+    { value: "trade", label: "Trade" },
+    { value: "craft", label: "Craft" },
+    { value: "gather", label: "Gather" },
+    { value: "patrol", label: "Patrol" },
+    { value: "guard", label: "Guard" },
+    { value: "wait", label: "Stay / Wait" },
+    { value: "rest", label: "Rest" },
+  ];
 
 function toSnapshot(item: ParchmentItemState): ParchmentItemSnapshot {
   const snapshot: ParchmentItemSnapshot = {
@@ -1202,43 +1205,43 @@ export function createParchmentLayer({
     label: string;
     tooltip: string;
   }> = [
-    {
-      mode: "structure",
-      iconId: "pen-structure",
-      label: "Structure",
-      tooltip: "Structure (default) — drag an area to sketch or describe buildings",
-    },
-    {
-      mode: "road",
-      iconId: "pen-road",
-      label: "Road",
-      tooltip: "Road — trace a path across parchment to lay dirt, cobblestone, or custom roads",
-    },
-    {
-      mode: "nature",
-      iconId: "pen-nature",
-      label: "Nature",
-      tooltip: "Nature — drag an area to sketch trees, groves, ponds, or natural scenery",
-    },
-    {
-      mode: "landmark",
-      iconId: "pen-landmark",
-      label: "Landmark",
-      tooltip: "Landmark — drag an area to sketch wells, gates, arches, or outdoor props",
-    },
-    {
-      mode: "town",
-      iconId: "pen-town",
-      label: "Found Town",
-      tooltip: "Found Town — settle a new Level-1 town in the wilderness with max level-2 clearance",
-    },
-    {
-      mode: "continent",
-      iconId: "pen-continent",
-      label: "Continent",
-      tooltip: "Continent — trace a closed coastline loop from start to end to chart a continent",
-    },
-  ];
+      {
+        mode: "structure",
+        iconId: "pen-structure",
+        label: "Structure",
+        tooltip: "Structure (default) — drag an area to sketch or describe buildings",
+      },
+      {
+        mode: "road",
+        iconId: "pen-road",
+        label: "Road",
+        tooltip: "Road — trace a path across parchment to lay dirt, cobblestone, or custom roads",
+      },
+      {
+        mode: "nature",
+        iconId: "pen-nature",
+        label: "Nature",
+        tooltip: "Nature — drag an area to sketch trees, groves, ponds, or natural scenery",
+      },
+      {
+        mode: "landmark",
+        iconId: "pen-landmark",
+        label: "Landmark",
+        tooltip: "Landmark — drag an area to sketch wells, gates, arches, or outdoor props",
+      },
+      {
+        mode: "town",
+        iconId: "pen-town",
+        label: "Found Town",
+        tooltip: "Found Town — settle a new Level-1 town in the wilderness with max level-2 clearance",
+      },
+      {
+        mode: "continent",
+        iconId: "pen-continent",
+        label: "Continent",
+        tooltip: "Continent — trace a closed coastline loop from start to end to chart a continent",
+      },
+    ];
 
   const penModeButtons = new Map<InkPenMode, HTMLButtonElement>();
   for (const spec of PEN_MODE_SPECS) {
@@ -2554,7 +2557,8 @@ export function createParchmentLayer({
       dockHost,
       npcInspector,
       castleSheet,
-      buildingInspector,      cornerActions,
+      buildingInspector,
+      cornerActions,
     );
   }
 
@@ -2697,17 +2701,17 @@ export function createParchmentLayer({
   let adjustingContinentId: string | null = null;
   let realmMoveDragState:
     | {
-        kind: "town" | "continent";
-        targetId: string;
-        pointerId: number;
-        lastClientX: number;
-        lastClientY: number;
-        townIds: string[];
-        itemIds: string[];
-        roadIds: string[];
-        outsideTownIds: string[];
-        moved: boolean;
-      }
+      kind: "town" | "continent";
+      targetId: string;
+      pointerId: number;
+      lastClientX: number;
+      lastClientY: number;
+      townIds: string[];
+      itemIds: string[];
+      roadIds: string[];
+      outsideTownIds: string[];
+      moved: boolean;
+    }
     | undefined;
   let townHoverPreview:
     | { centerX: number; centerY: number; check: NewTownPlacementCheck }
@@ -2720,10 +2724,10 @@ export function createParchmentLayer({
     | undefined;
   let continentTraceState:
     | {
-        pointerId: number;
-        points: RoadPoint[];
-        nearClose: boolean;
-      }
+      pointerId: number;
+      points: RoadPoint[];
+      nearClose: boolean;
+    }
     | undefined;
   let locateTargetNpcId: string | null = null;
   let locatePulseStructureId: string | null = null;
@@ -2753,34 +2757,35 @@ export function createParchmentLayer({
 
   let roadTraceState:
     | {
-        pointerId: number;
-        points: RoadPoint[];
-        snapTarget?:
-          | {
-              point: RoadPoint;
-              kind: "existing-road" | "self-start" | "self-road";
-            }
-          | undefined;
-        pauseTimer?: number | undefined;
+      pointerId: number;
+      points: RoadPoint[];
+      snapTarget?:
+      | {
+        point: RoadPoint;
+        kind: "existing-road" | "self-start" | "self-road";
       }
+      | undefined;
+      pauseTimer?: number | undefined;
+    }
     | undefined;
   let pendingRoad:
     | {
-        points: RoadPoint[];
-        closed: boolean;
-        generating: boolean;        editingRoadId?: string;
-      }
+      points: RoadPoint[];
+      closed: boolean;
+      generating: boolean;
+      editingRoadId?: string;
+    }
     | undefined;
   let selectedRoadId: string | null = null;
   let roadDragState:
     | {
-        roadId: string;
-        pointerId: number;
-        startClientX: number;
-        startClientY: number;
-        originPoints: RoadPoint[];
-        moved: boolean;
-      }
+      roadId: string;
+      pointerId: number;
+      startClientX: number;
+      startClientY: number;
+      originPoints: RoadPoint[];
+      moved: boolean;
+    }
     | undefined;
 
   // World camera & active scale boundary state (strictly clamped inside the current level boundary)
@@ -2790,11 +2795,11 @@ export function createParchmentLayer({
   let renderedBoundary: LevelBoundary = { ...targetBoundary };
   let boundaryAnim:
     | {
-        from: LevelBoundary;
-        to: LevelBoundary;
-        startTs: number;
-        durationMs: number;
-      }
+      from: LevelBoundary;
+      to: LevelBoundary;
+      startTs: number;
+      durationMs: number;
+    }
     | undefined;
   // In Sandbox mode, start zoomed comfortably into the Capital town while allowing instant full zoom-out to the oak table.
   let camera: MapCameraState = isSandboxModeStart
@@ -2806,12 +2811,12 @@ export function createParchmentLayer({
   let zoomRasterTimer: number | undefined;
   let cameraPanState:
     | {
-        pointerId: number;
-        startClientX: number;
-        startClientY: number;
-        originCamera: MapCameraState;
-        moved: boolean;
-      }
+      pointerId: number;
+      startClientX: number;
+      startClientY: number;
+      originCamera: MapCameraState;
+      moved: boolean;
+    }
     | undefined;
   let suppressNextContextMenu = false;
 
@@ -3135,10 +3140,10 @@ export function createParchmentLayer({
       id: "res-ink" | "res-coins" | "res-supplies" | "res-housing";
       val: number;
     }> = [
-      { id: "res-ink", val: bundle.ink },
-      { id: "res-coins", val: bundle.coins },
-      { id: "res-supplies", val: bundle.supplies },
-    ];
+        { id: "res-ink", val: bundle.ink },
+        { id: "res-coins", val: bundle.coins },
+        { id: "res-supplies", val: bundle.supplies },
+      ];
     for (const entry of entries) {
       if (entry.val > 0) {
         animateResourceTokenToLedger(
@@ -3315,15 +3320,15 @@ export function createParchmentLayer({
       }
       const hasWorkYield = Boolean(
         s.visitYield &&
-          (s.visitYield.ink > 0 || s.visitYield.coins > 0 || s.visitYield.supplies > 0),
+        (s.visitYield.ink > 0 || s.visitYield.coins > 0 || s.visitYield.supplies > 0),
       );
       const hasPatronConversion = Boolean(
         s.conversion &&
-          (s.conversion.trigger === "patron" || s.conversion.trigger === "any"),
+        (s.conversion.trigger === "patron" || s.conversion.trigger === "any"),
       );
       const hasWorkerConversion = Boolean(
         s.conversion &&
-          (s.conversion.trigger === "worker" || s.conversion.trigger === "any"),
+        (s.conversion.trigger === "worker" || s.conversion.trigger === "any"),
       );
       structures.push({
         id: s.id,
@@ -3342,11 +3347,11 @@ export function createParchmentLayer({
 
     const steps = item.npcRuntime
       ? item.npcRuntime.loop.steps.map((st) => ({
-          order: st.order,
-          action: st.action,
-          target: st.target,
-          summary: st.summary,
-        }))
+        order: st.order,
+        action: st.action,
+        target: st.target,
+        summary: st.summary,
+      }))
       : [];
 
     return {
@@ -3458,15 +3463,15 @@ export function createParchmentLayer({
       fitsWork,
       ...(matchedStructure
         ? {
-            structure: {
-              ...(matchedStructure.visitYield !== undefined
-                ? { visitYield: matchedStructure.visitYield }
-                : {}),
-              ...(matchedStructure.conversion !== undefined
-                ? { conversion: matchedStructure.conversion }
-                : {}),
-            },
-          }
+          structure: {
+            ...(matchedStructure.visitYield !== undefined
+              ? { visitYield: matchedStructure.visitYield }
+              : {}),
+            ...(matchedStructure.conversion !== undefined
+              ? { conversion: matchedStructure.conversion }
+              : {}),
+          },
+        }
         : {}),
     });
 
@@ -3489,9 +3494,9 @@ export function createParchmentLayer({
     const gainedText = formatRewardShort(displayedResources);
     const consumedText =
       outcome.consumed &&
-      (outcome.consumed.ink > 0 ||
-        outcome.consumed.coins > 0 ||
-        outcome.consumed.supplies > 0)
+        (outcome.consumed.ink > 0 ||
+          outcome.consumed.coins > 0 ||
+          outcome.consumed.supplies > 0)
         ? formatCostShort(outcome.consumed)
         : "";
 
@@ -4397,10 +4402,10 @@ export function createParchmentLayer({
           w: number;
           op: number;
         }> = [
-          { t0: -2.2, t1: 7.5, inward: 0.5, w: 1.6, op: 0.68 },
-          { t0: 10.5, t1: 18.5, inward: 1.8, w: 1.15, op: 0.38 },
-          { t0: 21.5, t1: 27.0, inward: 3.1, w: 0.8, op: 0.16 },
-        ];
+            { t0: -2.2, t1: 7.5, inward: 0.5, w: 1.6, op: 0.68 },
+            { t0: 10.5, t1: 18.5, inward: 1.8, w: 1.15, op: 0.38 },
+            { t0: 21.5, t1: 27.0, inward: 3.1, w: 0.8, op: 0.16 },
+          ];
         for (const st of stages) {
           const dParts: string[] = [];
           for (const side of [-1, 1]) {
@@ -5110,14 +5115,14 @@ export function createParchmentLayer({
   let applyWorldStageBoundary = (
     _nextStage: WorldMapStage,
     _zoomOutOverview = false,
-  ): void => {};
+  ): void => { };
   let focusCameraOnWorldPoint = (
     _centerX: number,
     _centerY: number,
     _targetZoom?: number,
-  ): void => {};
-  let onRealmDeselectItems = (): void => {};
-  let requestFullLayout = (): void => {};
+  ): void => { };
+  let onRealmDeselectItems = (): void => { };
+  let requestFullLayout = (): void => { };
 
   const renderCostChipsRow = (
     host: HTMLElement,
@@ -5136,10 +5141,10 @@ export function createParchmentLayer({
       val: number;
       have: number;
     }> = [
-      { id: "res-ink", val: cost.ink, have: progression.resources.ink },
-      { id: "res-coins", val: cost.coins, have: progression.resources.coins },
-      { id: "res-supplies", val: cost.supplies, have: progression.resources.supplies },
-    ];
+        { id: "res-ink", val: cost.ink, have: progression.resources.ink },
+        { id: "res-coins", val: cost.coins, have: progression.resources.coins },
+        { id: "res-supplies", val: cost.supplies, have: progression.resources.supplies },
+      ];
     for (const e of entries) {
       if (e.val <= 0) continue;
       host.appendChild(
@@ -7034,7 +7039,8 @@ export function createParchmentLayer({
     );
     const visibleSet = new Set<InkPenMode>(visibleModes);
 
-    // Dynamically switch active pen mode if zooming into a tier where the previous mode isn't offered.    if (!visibleSet.has(activePenMode)) {
+    // Dynamically switch active pen mode if zooming into a tier where the previous mode isn't offered.
+    if (!visibleSet.has(activePenMode)) {
       activePenMode = visibleModes[0] ?? "nature";
       // Cancel any in-progress draft/preview belonging to the now-disallowed mode so players
       // can never carry a mode across zoom tiers where it is forbidden!
@@ -7118,7 +7124,8 @@ export function createParchmentLayer({
     townHoverPreview = undefined;
     dismissPendingTownFound();
     dismissPendingContinent();
-    if (nextMode === "road") {      if (changed) {
+    if (nextMode === "road") {
+      if (changed) {
         showStatusMessage(
           "Road Pen — drag a path line across towns & wilderness, then describe or sketch your road.",
           "info",
@@ -7712,12 +7719,12 @@ export function createParchmentLayer({
     const workTooltip =
       !item.isHungry && item.canWork && item.fitResult && !item.fitResult.canWorkNow
         ? item.fitResult.workIssue ||
-          `Cannot work: No logical workplace or work step available for ${item.label}.`
+        `Cannot work: No logical workplace or work step available for ${item.label}.`
         : "";
     const restTooltip =
       item.fitResult && !item.fitResult.canRestNow
         ? item.fitResult.restIssue ||
-          `Cannot rest: Missing a Rest step or resting place for ${item.label}.`
+        `Cannot rest: Missing a Rest step or resting place for ${item.label}.`
         : "";
 
     const shouldShow =
@@ -8062,7 +8069,8 @@ export function createParchmentLayer({
     roadTraceState = undefined;
     roadPreviewSvg.style.display = "none";
     roadPreviewSvg.replaceChildren();
-    roadControlsBar.hidden = true;    roadPromptInput.value = "";
+    roadControlsBar.hidden = true;
+    roadPromptInput.value = "";
     roadErrorEl.textContent = "";
     roadErrorEl.hidden = true;
   };
@@ -8218,7 +8226,8 @@ export function createParchmentLayer({
     pendingRoad = {
       points: road.points.map((p) => ({ x: p.x, y: p.y })),
       closed: Boolean(road.closed ?? isClosedRoadLoop(road.points)),
-      generating: false,      editingRoadId: road.id,
+      generating: false,
+      editingRoadId: road.id,
     };
     renderRoadPreviewSvg(pendingRoad!.points, pendingRoad!.closed);
     roadPromptInput.value = road.prompt;
@@ -8497,7 +8506,7 @@ export function createParchmentLayer({
           scheduleItemRaster(item, item.lastBoxW * zoomFactor, item.lastBoxH * zoomFactor);
         }
       }
-      
+
     }, 220);
   };
 
@@ -8513,8 +8522,8 @@ export function createParchmentLayer({
     const continentsPx =
       realmState.continents.length > 0
         ? realmState.continents.map((c) =>
-            c.points.map((pt) => ({ x: pt.x * stageW, y: pt.y * stageH })),
-          )
+          c.points.map((pt) => ({ x: pt.x * stageW, y: pt.y * stageH })),
+        )
         : undefined;
     return {
       camera: { tx, ty, zoom },
@@ -8572,9 +8581,9 @@ export function createParchmentLayer({
     const box = computeItemBox(itemSpec, safeW, safeH);
     const activeBounds = ownerTown
       ? {
-          scale: activeScale,
-          ...getTownBounds(ownerTown),
-        }
+        scale: activeScale,
+        ...getTownBounds(ownerTown),
+      }
       : targetBoundary;
     return clampBoxCenterToLevelBoundary(
       itemSpec.centerX,
@@ -8702,7 +8711,7 @@ export function createParchmentLayer({
         }
       }
       // Refresh creation overlays & marquee when crossing a zoom scale tier.
-      
+
     }
 
     // Zoom-out town overview LOD: hide fine NPCs, display crisp borders/emblems around each town, and enable whole-town clicking.
@@ -9690,7 +9699,7 @@ export function createParchmentLayer({
   };
 
   const updateSelectionOverlay = (): void => {
-    
+
 
     const selected = selectedId ? items.get(selectedId) : undefined;
     if (!selected) {
@@ -10071,7 +10080,7 @@ export function createParchmentLayer({
     }
     const nextWildItem =
       item.role === "structure" &&
-      isPointInWilderness(item.centerX, item.centerY, realmState)
+        isPointInWilderness(item.centerX, item.centerY, realmState)
         ? "true"
         : "false";
     if (item.element.dataset["inWilderness"] !== nextWildItem) {
@@ -10112,8 +10121,8 @@ export function createParchmentLayer({
     }
     const nextMoving =
       !item.isHungry &&
-      item.npcRuntime?.status === "playing" &&
-      item.npcRuntime.phase === "moving"
+        item.npcRuntime?.status === "playing" &&
+        item.npcRuntime.phase === "moving"
         ? "true"
         : "false";
     if (item.element.dataset["moving"] !== nextMoving) {
@@ -10339,7 +10348,8 @@ export function createParchmentLayer({
     questCastleRewardClaimed = false;
     questTownNameDone = false;
     questTownNameRewardClaimed = false;
-    quest2RewardClaimed = false;    questInspectDone = false;
+    quest2RewardClaimed = false;
+    questInspectDone = false;
     questPenModesDone = false;
     questCraftDone = false;
     quest3RewardClaimed = false;
@@ -10397,7 +10407,8 @@ export function createParchmentLayer({
     ladderPage = 0;
     lastLadderRenderKey = "";
     adjustingItemId = null;
-    clearLocateBeacon();    stopAnimationLoopIfIdle();
+    clearLocateBeacon();
+    stopAnimationLoopIfIdle();
     syncScaleUi();
     syncFoundingBanner();
     updateSelectionOverlay();
@@ -10637,28 +10648,28 @@ export function createParchmentLayer({
   // --- Dragging state for existing items ---
   let dragState:
     | {
-        itemId: string;
-        pointerId: number;
-        startClientX: number;
-        startClientY: number;
-        originCenterX: number;
-        originCenterY: number;
-        ownerTown?: TownRecord;
-      }
+      itemId: string;
+      pointerId: number;
+      startClientX: number;
+      startClientY: number;
+      originCenterX: number;
+      originCenterY: number;
+      ownerTown?: TownRecord;
+    }
     | undefined;
 
   // --- Corner resize state (active only during placement preview or explicit Adjust mode) ---
   let resizeState:
     | {
-        target: "preview" | "item";
-        itemId: string | undefined;
-        pointerId: number;
-        corner: HandleCorner;
-        startDist: number;
-        originScale: number;
-        centerClientX: number;
-        centerClientY: number;
-      }
+      target: "preview" | "item";
+      itemId: string | undefined;
+      pointerId: number;
+      corner: HandleCorner;
+      startDist: number;
+      originScale: number;
+      centerClientX: number;
+      centerClientY: number;
+    }
     | undefined;
 
   const openNpcCreationRegion = (anchorTown?: Readonly<TownRecord>): void => {
@@ -11026,7 +11037,7 @@ export function createParchmentLayer({
       itemRenameUi.input.value = target.label;
       const ownerTown = target.isMainBuilding
         ? (findTownContainingPoint(target.centerX, target.centerY, realmState.towns) ??
-            getCapitalTown(realmState))
+          getCapitalTown(realmState))
         : undefined;
       if (target.isMainBuilding && ownerTown && itemRenameUi.secondaryRow && itemRenameUi.secondaryInput) {
         itemRenameUi.primaryLabel.textContent = "Keep";
@@ -11064,7 +11075,7 @@ export function createParchmentLayer({
     const nextLabel = itemRenameUi.input.value.trim().slice(0, 34);
     const ownerTown = target.isMainBuilding
       ? (findTownContainingPoint(target.centerX, target.centerY, realmState.towns) ??
-          getCapitalTown(realmState))
+        getCapitalTown(realmState))
       : undefined;
     const nextTownName =
       target.isMainBuilding && ownerTown && itemRenameUi.secondaryInput
@@ -11129,7 +11140,7 @@ export function createParchmentLayer({
       editingStepIndex = null;
       addingStepOpen = false;
     } else {
-      
+
       npcInspectorOpenItemId = selectedId;
       editingStepIndex = null;
       addingStepOpen = false;
@@ -11258,7 +11269,7 @@ export function createParchmentLayer({
     if (castleHubOpenItemId === selectedId) {
       castleHubOpenItemId = null;
     } else {
-      
+
       npcInspectorOpenItemId = null;
       buildingInspectOpenItemId = null;
       castleHubOpenItemId = selectedId;
@@ -11278,7 +11289,7 @@ export function createParchmentLayer({
     if (buildingInspectOpenItemId === selectedId) {
       buildingInspectOpenItemId = null;
     } else {
-      
+
       npcInspectorOpenItemId = null;
       castleHubOpenItemId = null;
       buildingInspectOpenItemId = selectedId;
@@ -11376,7 +11387,7 @@ export function createParchmentLayer({
     if (pendingRoad?.generating) {
       return;
     }
-    
+
 
     const stageRect = stage.getBoundingClientRect();
     const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
@@ -11500,7 +11511,7 @@ export function createParchmentLayer({
       if (!check.valid) {
         showStatusMessage(
           check.reason ||
-            "Invalid town placement — both towns must have full clearance at max level-2 size.",
+          "Invalid town placement — both towns must have full clearance at max level-2 size.",
           "warning",
           4800,
         );
@@ -11734,7 +11745,7 @@ export function createParchmentLayer({
         renderContinentTraceOnly();
         showStatusMessage(
           validation.reason ||
-            "Continents must form a closed shape from start to end — bring your ink pen back to the starting ring.",
+          "Continents must form a closed shape from start to end — bring your ink pen back to the starting ring.",
           "warning",
           4800,
         );
@@ -11788,7 +11799,8 @@ export function createParchmentLayer({
       pendingRoad = {
         points: resampled,
         closed: closedLoop,
-        generating: false,      };
+        generating: false,
+      };
       renderRoadPreviewSvg(resampled, closedLoop);
       roadPromptInput.value = "";
       roadErrorEl.textContent = "";
@@ -11813,7 +11825,62 @@ export function createParchmentLayer({
     );
   };
 
+  const touchPointers = new Map<number, { x: number; y: number }>();
+  let pinchState:
+    | { prevDist: number; prevMidX: number; prevMidY: number }
+    | undefined;
+
+  const isTouchPanSurface = (target: EventTarget | null): boolean =>
+    target === stage ||
+    target === canvas ||
+    target === artLayer ||
+    target === worldPlane ||
+    target === townsSvgLayer ||
+    target === continentsSvgLayer ||
+    target === boundarySvgLayer ||
+    target === roadsSvgLayer;
+
   const onStagePointerDownCamera = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") {
+      if (isCameraBlockedTarget(event.target)) {
+        return;
+      }
+      touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchPointers.size === 2) {
+        cameraPanState = undefined;
+        roadTraceState = undefined;
+        continentTraceState = undefined;
+        const pts = Array.from(touchPointers.values());
+        const p0 = pts[0]!;
+        const p1 = pts[1]!;
+        pinchState = {
+          prevDist: Math.max(8, Math.hypot(p1.x - p0.x, p1.y - p0.y)),
+          prevMidX: (p0.x + p1.x) * 0.5,
+          prevMidY: (p0.y + p1.y) * 0.5,
+        };
+        stage.dataset["panning"] = "true";
+        return;
+      }
+      if (
+        touchPointers.size === 1 &&
+        activeTool === "select" &&
+        isTouchPanSurface(event.target)
+      ) {
+        if (penSubmenuOpen) {
+          setPenSubmenuOpen(false);
+        }
+        cameraPanState = {
+          pointerId: event.pointerId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          originCamera: { ...camera },
+          moved: false,
+        };
+        stage.dataset["panning"] = "true";
+      }
+      return;
+    }
+
     if (event.button !== 2) {
       return;
     }
@@ -11836,6 +11903,59 @@ export function createParchmentLayer({
   };
 
   const onWindowPointerMoveCamera = (event: PointerEvent): void => {
+    if (event.pointerType === "touch" && touchPointers.has(event.pointerId)) {
+      touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchPointers.size === 2 && pinchState) {
+        const pts = Array.from(touchPointers.values());
+        const p0 = pts[0]!;
+        const p1 = pts[1]!;
+        const dist = Math.max(8, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+        const midX = (p0.x + p1.x) * 0.5;
+        const midY = (p0.y + p1.y) * 0.5;
+        const dx = midX - pinchState.prevMidX;
+        const dy = midY - pinchState.prevMidY;
+        const zoomRatio = clamp(dist / pinchState.prevDist, 0.85, 1.18);
+        pinchState.prevDist = dist;
+        pinchState.prevMidX = midX;
+        pinchState.prevMidY = midY;
+
+        const { width: stageW, height: stageH } = getStageSize();
+        const panned = panCameraByScreenDelta(
+          camera,
+          dx,
+          dy,
+          stageW,
+          stageH,
+          targetBoundary,
+          getActiveOuterMargin(),
+        );
+        const cursorX = clamp(midX - cachedStageLeft, 0, stageW);
+        const cursorY = clamp(midY - cachedStageTop, 0, stageH);
+        const zoomed = zoomCameraAtScreenPoint(
+          panned,
+          zoomRatio,
+          cursorX,
+          cursorY,
+          stageW,
+          stageH,
+          targetBoundary,
+          getActiveOuterMargin(),
+        );
+        camera = zoomed;
+        targetCamera = { ...zoomed };
+        if (!questPanDone) {
+          questPanDone = true;
+          syncFoundingBanner();
+        }
+        if (!questZoomDone) {
+          questZoomDone = true;
+          syncFoundingBanner();
+        }
+        scheduleCameraPanApply();
+        return;
+      }
+    }
+
     if (!cameraPanState || cameraPanState.pointerId !== event.pointerId) {
       return;
     }
@@ -11865,6 +11985,15 @@ export function createParchmentLayer({
   };
 
   const endCameraPan = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") {
+      touchPointers.delete(event.pointerId);
+      if (touchPointers.size < 2) {
+        pinchState = undefined;
+      }
+      if (touchPointers.size === 0 && !cameraPanState) {
+        delete stage.dataset["panning"];
+      }
+    }
     if (!cameraPanState || cameraPanState.pointerId !== event.pointerId) {
       return;
     }
@@ -11992,9 +12121,9 @@ export function createParchmentLayer({
         dismissPendingRoad();
         return;
       }
-      
-      
-      
+
+
+
       if (castleHubOpenItemId) {
         event.preventDefault();
         castleHubOpenItemId = null;
@@ -12413,15 +12542,15 @@ export function createParchmentLayer({
 
     const fallbackEcon =
       input.role === "structure" &&
-      !isPlacedOutsideTown &&
-      (input.housingSlots === undefined || input.visitYield === undefined)
+        !isPlacedOutsideTown &&
+        (input.housingSlots === undefined || input.visitYield === undefined)
         ? computeFallbackStructureEconomy({
-            subject,
-            scale: scaleLevel,
-            tier,
-            regionAreaRatio,
-            role: "structure",
-          })
+          subject,
+          scale: scaleLevel,
+          tier,
+          regionAreaRatio,
+          role: "structure",
+        })
         : undefined;
 
     const housingSlots =
@@ -12487,12 +12616,12 @@ export function createParchmentLayer({
     const canWork =
       input.role === "npc"
         ? (input.canWork ?? input.loop?.canWork ?? !nonWorkingRole) &&
-          !nonWorkingRole
+        !nonWorkingRole
         : true;
     const grantsWorkYield =
       input.role === "npc"
         ? (input.grantsWorkYield ?? input.loop?.grantsWorkYield ?? canWork) &&
-          canWork
+        canWork
         : true;
     const foodUpkeep =
       input.role === "npc"
@@ -12516,14 +12645,14 @@ export function createParchmentLayer({
     const npcRuntime =
       input.loop !== undefined
         ? createNpcRuntime(
-            input.loop,
-            input.loopInstruction?.trim() || input.loop.summary,
-            centerX,
-            centerY,
-            getLandmarks(),
-            input.autoPlayLoop ?? true,
-            resolveNpcRoadPath,
-          )
+          input.loop,
+          input.loopInstruction?.trim() || input.loop.summary,
+          centerX,
+          centerY,
+          getLandmarks(),
+          input.autoPlayLoop ?? true,
+          resolveNpcRoadPath,
+        )
         : undefined;
 
     const state: ParchmentItemState = {
@@ -12673,13 +12802,13 @@ export function createParchmentLayer({
       ...(item.visitYield !== undefined ? { visitYield: { ...item.visitYield } } : {}),
       ...(item.conversion !== undefined
         ? {
-            conversion: {
-              input: { ...item.conversion.input },
-              output: { ...item.conversion.output },
-              trigger: item.conversion.trigger,
-              description: item.conversion.description,
-            },
-          }
+          conversion: {
+            input: { ...item.conversion.input },
+            output: { ...item.conversion.output },
+            trigger: item.conversion.trigger,
+            description: item.conversion.description,
+          },
+        }
         : {}),
       workRoles: [...item.workRoles],
       supportsRest: item.supportsRest,
@@ -12692,17 +12821,18 @@ export function createParchmentLayer({
         : {}),
       isMainBuilding: item.isMainBuilding,
       isRuler: item.isRuler,
-      creationCategory: item.creationCategory,      concealsInside: item.concealsInside,
+      creationCategory: item.creationCategory,
+      concealsInside: item.concealsInside,
       canWork: item.canWork,
       grantsWorkYield: item.grantsWorkYield,
       ...(item.economySummary !== undefined ? { economySummary: item.economySummary } : {}),
       regionAreaRatio: item.regionAreaRatio,
       ...(item.npcRuntime !== undefined
         ? {
-            loop: JSON.parse(JSON.stringify(item.npcRuntime.loop)) as CompiledNpcLoop,
-            loopInstruction: item.npcRuntime.instruction,
-            loopStatus: item.npcRuntime.status,
-          }
+          loop: JSON.parse(JSON.stringify(item.npcRuntime.loop)) as CompiledNpcLoop,
+          loopInstruction: item.npcRuntime.instruction,
+          loopStatus: item.npcRuntime.status,
+        }
         : {}),
     }));
 
@@ -12865,14 +12995,14 @@ export function createParchmentLayer({
       const npcRuntime =
         entry.loop !== undefined
           ? createNpcRuntime(
-              JSON.parse(JSON.stringify(entry.loop)) as CompiledNpcLoop,
-              entry.loopInstruction?.trim() || entry.loop.summary,
-              entry.centerX,
-              entry.centerY,
-              getLandmarks(),
-              entry.loopStatus !== "paused",
-              resolveNpcRoadPath,
-            )
+            JSON.parse(JSON.stringify(entry.loop)) as CompiledNpcLoop,
+            entry.loopInstruction?.trim() || entry.loop.summary,
+            entry.centerX,
+            entry.centerY,
+            getLandmarks(),
+            entry.loopStatus !== "paused",
+            resolveNpcRoadPath,
+          )
           : undefined;
       if (npcRuntime && entry.loopStatus === "paused") {
         npcRuntime.status = "paused";
@@ -12908,11 +13038,11 @@ export function createParchmentLayer({
         visitYield: entry.visitYield ? { ...entry.visitYield } : undefined,
         conversion: entry.conversion
           ? {
-              input: { ...entry.conversion.input },
-              output: { ...entry.conversion.output },
-              trigger: entry.conversion.trigger,
-              description: entry.conversion.description,
-            }
+            input: { ...entry.conversion.input },
+            output: { ...entry.conversion.output },
+            trigger: entry.conversion.trigger,
+            description: entry.conversion.description,
+          }
           : undefined,
         workRoles: [...entry.workRoles],
         supportsRest: entry.supportsRest,
@@ -13018,7 +13148,8 @@ export function createParchmentLayer({
     window.clearTimeout(questFadeSwapTimer);
     window.clearTimeout(zoomRasterTimer);
     window.clearTimeout(statusResetTimer);
-    clearLocateBeacon();    svgRasterCache.dispose();
+    clearLocateBeacon();
+    svgRasterCache.dispose();
     listeners.clear();
     progressionListeners.clear();
     artLayer.removeEventListener("pointerdown", onArtLayerPointerDown);

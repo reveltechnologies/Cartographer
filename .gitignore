@@ -4,6 +4,17 @@
 !.env.example
 *.pem
 *.key
+*.keystore
+*.jks
+keystore.properties
+
+# Android build outputs
+*.aab
+*.apk
+game/android/.gradle/
+game/android/app/build/
+game/android/build/
+game/android/local.properties
 
 # Node / TypeScript
 node_modules/
@@ -35,3 +46,4 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+/google-play-assets

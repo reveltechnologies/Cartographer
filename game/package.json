@@ -1,6 +1,6 @@
 {
   "name": "cartographer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Draw a living map on weathered parchment, design custom NPCs, and script their loops as you rule a growing world.",
   "type": "module",
@@ -13,7 +13,10 @@
     "start": "node scripts/start.mjs",
     "typecheck": "tsc && tsc -p tsconfig.electron.json --noEmit",
     "test": "tsc -p tsconfig.electron.json && node --test tests/*.test.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "android:keystore": "node scripts/generate-android-keystore.mjs",
+    "android:sync": "tsc && vite build && cap sync android",
+    "android:aab": "node scripts/build-android-aab.mjs"
   },
   "repository": {
     "type": "git",
@@ -33,5 +36,10 @@
     "electron": "^45.5.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1"
   }
 }
