@@ -1,0 +1,4610 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: #d6c29d;
+  color: #24160b;
+  font-family: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.parchment-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Clean background-free hand-drawn ink fullscreen icon */
+.hud-corner {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.fullscreen-btn {
+  position: relative;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 2px;
+  border: 1.5px solid transparent;
+  outline: none;
+  border-radius: 50%;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 3px 10px rgba(16, 9, 3, 0);
+  color: #160c05;
+  cursor: pointer;
+  opacity: 0.9;
+  transition:
+    opacity 150ms ease,
+    transform 120ms ease,
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
+}
+
+.fullscreen-btn:hover,
+.fullscreen-btn:focus-visible {
+  opacity: 1;
+  transform: scale(1.08);
+  outline: none;
+}
+
+.fullscreen-btn:focus-visible {
+  outline: 1px dashed rgba(36, 22, 11, 0.7);
+  outline-offset: 2px;
+}
+
+.fullscreen-btn:active {
+  transform: scale(0.93);
+}
+
+.fullscreen-btn .icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.fullscreen-btn .icon-exit {
+  display: none;
+}
+
+.fullscreen-btn[data-fullscreen="true"] .icon-enter {
+  display: none;
+}
+
+.fullscreen-btn[data-fullscreen="true"] .icon-exit {
+  display: inline-flex;
+}
+
+.fullscreen-notice {
+  max-width: 260px;
+  padding: 5px 9px;
+  border: 1px solid rgba(36, 22, 11, 0.56);
+  background: #f5ebd2;
+  color: #1c1006;
+  font-size: 11.5px;
+  font-style: italic;
+  line-height: 1.35;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.fullscreen-notice[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Mode-based custom hand-inked cursors (32x32 SVG data URLs with safe keyword fallbacks).
+ * Isolated multiply compositing group: front items paint a pure #ffffff silhouette cutout
+ * + subtle halo over behind-drawings using normal source-over, then the entire ink layer
+ * multiplies onto #parchment-canvas so cutouts vanish into the weathered vellum grain. */
+.parchment-art-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  mix-blend-mode: multiply;
+  isolation: isolate;
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.parchment-world-plane {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.parchment-world-plane > .parchment-item {
+  pointer-events: auto;
+}
+
+.parchment-level-boundary {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.stage[data-panning="true"],
+.stage[data-panning="true"] .parchment-art-layer,
+.stage[data-panning="true"] .parchment-item {
+  cursor: grabbing !important;
+}
+
+.parchment-art-layer[data-tool="select"] {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M5 3 Q5.6 14 6.5 24 L12.2 18.6 L16.2 26.2 L19.4 24.4 L15.4 17 L23.5 16.2 Q14.4 9.5 5 3 Z' fill='%23efe3c6' stroke='%231c1007' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      5 3,
+    default;
+}
+
+.parchment-art-layer[data-tool="draw"] {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 29 Q9.5 25.2 16.2 22.3 L27.6 10.6 Q26.1 6.3 21.4 4.4 L9.7 15.8 Q6.8 22.5 3 29 Z' fill='%23efe3c6' stroke='%231c1007' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M3 29 L12.8 19.2' stroke='%231c1007' stroke-width='1.7' stroke-linecap='round'/%3E%3Ccircle cx='14' cy='18' r='1.7' fill='%231c1007'/%3E%3C/svg%3E")
+      3 29,
+    crosshair;
+}
+
+.parchment-art-layer[data-tool="erase"] {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 21.5 L17 8 Q19 6.2 21.4 8.2 L26.4 13 Q28.2 15 26.2 17.2 L16.5 27 L9 27 L4 22.5 Z' fill='%23efe3c6' stroke='%237c2210' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M10.5 14.8 L19.8 23.4' stroke='%237c2210' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M3 28.5 L26 28.5' stroke='%231c1007' stroke-width='1.6' stroke-linecap='round' stroke-dasharray='3 3'/%3E%3C/svg%3E")
+      6 25,
+    cell;
+}
+
+.parchment-item {
+  position: absolute;
+  left: 0;
+  top: 0;
+  mix-blend-mode: normal;
+  will-change: transform;
+  contain: layout style size;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 110ms ease;
+}
+
+.parchment-item[data-adjusting="true"],
+.parchment-item[data-preview="true"] {
+  cursor: grab;
+}
+
+/* Off-screen viewport culling: skip rasterizing & multiply-blending items well outside camera view */
+.parchment-item[data-culled="true"] {
+  visibility: hidden;
+  content-visibility: hidden;
+  pointer-events: none;
+}
+
+/* Far-zoom LOD simplification: simplify fine road hatching and tiny NPC animations at wide overview zoom */
+.stage[data-zoom-lod="far"] .parchment-road-tex {
+  display: none;
+}
+
+.stage[data-zoom-lod="far"] .parchment-item[data-role="npc"][data-moving="true"] .parchment-item-img {
+  animation: none;
+}
+
+/* Keep Draw/Brush mode strictly focused on region selection & placement without grabbing placed items */
+.parchment-art-layer[data-tool="draw"] .parchment-item:not([data-preview="true"]) {
+  pointer-events: none;
+}
+
+/* Uncommitted preview gently breathes until Confirmed or Cancelled */
+@keyframes parchment-preview-breathe {
+  0%,
+  100% {
+    opacity: 0.86;
+  }
+  50% {
+    opacity: 0.66;
+  }
+}
+
+/* Tactile calligraphic ink-reveal / drawing animation upon committing to parchment */
+@keyframes parchment-ink-reveal {
+  0% {
+    opacity: 0.2;
+    clip-path: polygon(0 0, 14% 0, 0 18%);
+    transform: scale(0.96);
+    filter: contrast(1.35);
+  }
+  42% {
+    opacity: 0.88;
+    clip-path: polygon(0 0, 100% 0, 72% 100%, 0 100%);
+    transform: scale(1.012);
+    filter: contrast(1.12);
+  }
+  78% {
+    opacity: 1;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    transform: scale(0.996);
+    filter: contrast(1.04);
+  }
+  100% {
+    opacity: 1;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    transform: scale(1);
+    filter: none;
+  }
+}
+
+.parchment-item[data-revealing="true"] .parchment-item-img {
+  animation: parchment-ink-reveal 900ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
+}
+
+.parchment-art-layer[data-tool="erase"] .parchment-item {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M4 21.5 L17 8 Q19 6.2 21.4 8.2 L26.4 13 Q28.2 15 26.2 17.2 L16.5 27 L9 27 L4 22.5 Z' fill='%23f4e2ce' stroke='%237c2210' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M10.5 14.8 L19.8 23.4' stroke='%237c2210' stroke-width='1.9' stroke-linecap='round'/%3E%3C/svg%3E")
+      6 25,
+    pointer;
+}
+
+.parchment-art-layer[data-tool="erase"] .parchment-item:hover {
+  opacity: 0.58;
+  outline: 1.5px dashed rgba(124, 34, 16, 0.8);
+  outline-offset: 2px;
+}
+
+.parchment-art-layer[data-tool="erase"] .parchment-item[data-protected="true"],
+.parchment-art-layer[data-tool="erase"] .parchment-item[data-protected="true"]:hover {
+  cursor: not-allowed;
+  opacity: 1;
+  outline: none;
+}
+
+/* Single Top-Level Fixed Opaque Hand-Inked Parchment Tooltip Portal (zero overflow clipping, zero bleed-through, zero GPU trail glitches) */
+.parchment-floating-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 99999;
+  max-width: min(300px, calc(100vw - 20px));
+  width: max-content;
+  padding: 6px 10px;
+  border-radius: 0;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.22);
+  outline-offset: -3.5px;
+  background-color: #f6ecd2;
+  color: #160c04;
+  font-family: "Georgia", "Palatino Linotype", "Book Antiqua", serif;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: break-word;
+  box-shadow:
+    0 4px 14px rgba(18, 10, 4, 0.28),
+    1.5px 2px 0 rgba(36, 22, 11, 0.24);
+  pointer-events: none;
+  opacity: 1;
+  user-select: none;
+}
+
+.parchment-floating-tooltip[hidden] {
+  display: none !important;
+}
+
+.parchment-floating-tooltip[data-align="left"] {
+  text-align: left;
+}
+
+.parchment-floating-tooltip[data-align="right"] {
+  text-align: right;
+}
+
+.parchment-item[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+.parchment-item[data-busy="true"] {
+  opacity: 0.5;
+}
+
+@keyframes npc-walk-sway {
+  0%,
+  100% {
+    transform: translate3d(0px, 0px, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(-1.4px, -2.2px, 0) rotate(-3.2deg);
+  }
+  50% {
+    transform: translate3d(0px, 0.3px, 0) rotate(0deg);
+  }
+  75% {
+    transform: translate3d(1.4px, -2.2px, 0) rotate(3.2deg);
+  }
+}
+
+.parchment-item[data-role="npc"] .parchment-item-img {
+  transform-origin: 50% 92%;
+}
+
+.parchment-item[data-role="npc"][data-moving="true"] .parchment-item-img {
+  animation: npc-walk-sway 680ms ease-in-out infinite;
+}
+
+/* Interior concealment: NPC is recorded inside a roofed building without cluttering its interior */
+.parchment-item[data-inside="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease;
+}
+
+.parchment-npc-badge[hidden] {
+  display: none;
+}
+
+.parchment-item-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* Hand-Inked Local UI Icons (multiply-blended straight onto parchment/vellum) */
+.ink-ui-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+
+.ink-ui-icon-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* Top-Left Background-Free Hand-Inked Resource Counters (clean dark-sepia ink, fades into warm parchment bubble at World-Map zoom) */
+.parchment-resource-hud {
+  position: fixed;
+  top: 12px;
+  left: 16px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 22px;
+  padding: 5px 14px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  outline: none;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 4px 14px rgba(16, 9, 3, 0);
+  color: #160c05;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  transition:
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
+}
+
+/* Only when the dark oak wooden table around the master parchment is visible in viewport:
+ * keep crisp dark-sepia ink icons (never inverted white!) and smoothly fade in warm parchment background bubbles */
+[data-ui-bubbles="true"] .parchment-resource-hud {
+  background: rgba(244, 234, 208, 0.94);
+  border-color: rgba(36, 22, 11, 0.62);
+  box-shadow:
+    0 4px 14px rgba(16, 9, 3, 0.34),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.11);
+}
+
+[data-ui-bubbles="true"] .fullscreen-btn {
+  background: rgba(244, 234, 208, 0.94);
+  border-color: rgba(36, 22, 11, 0.62);
+  box-shadow:
+    0 3px 10px rgba(16, 9, 3, 0.34),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.11);
+  opacity: 0.96;
+}
+
+[data-ui-bubbles="true"] .fullscreen-btn:hover,
+[data-ui-bubbles="true"] .fullscreen-btn:focus-visible {
+  background: rgba(248, 240, 218, 0.98);
+  border-color: #1c1007;
+}
+
+[data-ui-bubbles="true"] .parchment-dock-btn {
+  background: rgba(244, 234, 208, 0.94);
+  border-color: rgba(36, 22, 11, 0.64);
+  box-shadow:
+    0 3px 11px rgba(16, 9, 3, 0.34),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.11);
+  opacity: 0.96;
+}
+
+[data-ui-bubbles="true"] .parchment-dock-btn:hover,
+[data-ui-bubbles="true"] .parchment-dock-btn:focus-visible {
+  background: rgba(248, 240, 218, 0.98);
+  border-color: #1c1007;
+  box-shadow:
+    0 5px 14px rgba(16, 9, 3, 0.4),
+    inset 0 0 0 2px rgba(36, 22, 11, 0.16);
+}
+
+[data-ui-bubbles="true"] .parchment-dock-btn[data-active="true"] {
+  background: rgba(232, 214, 174, 0.98);
+  border-color: #160c05;
+}
+
+[data-ui-bubbles="true"] .parchment-dock-btn::before {
+  left: 11px;
+  right: 11px;
+  bottom: 4px;
+}
+
+[data-ui-bubbles="true"] .parchment-dock-divider {
+  background: rgba(244, 234, 208, 0.44);
+}
+
+[data-ui-bubbles="true"] .parchment-zoom-tier-caption {
+  background: rgba(244, 234, 208, 0.92);
+  border-color: rgba(36, 22, 11, 0.5);
+  box-shadow: 0 3px 10px rgba(16, 9, 3, 0.28);
+  text-shadow: none;
+}
+
+[data-ui-bubbles="true"] .parchment-quest-list {
+  padding: 10px 14px;
+  background: rgba(244, 234, 208, 0.92);
+  border-color: rgba(36, 22, 11, 0.54);
+  box-shadow: 0 4px 14px rgba(16, 9, 3, 0.3);
+  text-shadow: none;
+}
+
+.parchment-res-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 1px;
+  cursor: help;
+  transition: transform 160ms ease;
+}
+
+.parchment-res-counter[hidden] {
+  display: none !important;
+}
+
+.parchment-res-counter:focus-visible {
+  outline: 1px dashed rgba(36, 22, 11, 0.65);
+  outline-offset: 2px;
+}
+
+.parchment-res-value {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.015em;
+  line-height: 1;
+  color: #140a03;
+  transition: color 180ms ease;
+}
+
+.parchment-res-counter[data-full="true"] .parchment-res-value {
+  color: #7c2210;
+}
+
+.parchment-res-counter[data-unlimited="true"] .parchment-res-value {
+  font-size: 25px;
+  line-height: 0.85;
+  letter-spacing: 0;
+}
+
+@keyframes ledger-pulse-spend {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.22);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ledger-pulse-gain {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.24) translateY(-2px);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.parchment-res-counter[data-pulse="spend"] {
+  animation: ledger-pulse-spend 560ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.parchment-res-counter[data-pulse="spend"] .parchment-res-value {
+  color: #7c2210;
+}
+
+.parchment-res-counter[data-pulse="gain"] {
+  animation: ledger-pulse-gain 580ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.parchment-res-counter[data-pulse="gain"] .parchment-res-value {
+  color: #214a18;
+}
+
+.parchment-resource-fly-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 22;
+}
+
+@keyframes parchment-token-fly {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+  82% {
+    opacity: 0.96;
+    transform: translate(calc(-50% + var(--fly-dx)), calc(-50% + var(--fly-dy))) scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--fly-dx)), calc(-50% + var(--fly-dy))) scale(0.55);
+  }
+}
+
+.parchment-fly-token {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  background: rgba(242, 231, 203, 0.94);
+  color: #1f1208;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  animation: parchment-token-fly 740ms cubic-bezier(0.25, 0.82, 0.35, 1) forwards;
+}
+
+.parchment-fly-token[data-mode="spend"] {
+  color: #7c2210;
+  border-color: rgba(124, 34, 16, 0.55);
+}
+
+.parchment-fly-token[data-mode="gain"] {
+  color: #1f4818;
+  border-color: rgba(31, 72, 24, 0.5);
+}
+
+.parchment-ledger-sandbox {
+  padding-left: 10px;
+  border-left: 1px solid rgba(36, 22, 11, 0.34);
+  color: #3a4f24;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+.parchment-ledger-sandbox[hidden] {
+  display: none;
+}
+
+/* Bottom Centered Hand-Inked Cartographer Tool Dock & Status Toast */
+.parchment-dock-host {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+/* Clear Hand-Inked Transient Status Toast (hidden when idle so parchment stays clean) */
+.parchment-status-toast {
+  max-width: min(520px, calc(100vw - 100px));
+  padding: 6px 16px;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.22);
+  outline-offset: -3px;
+  background: #f6ecd2;
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.24);
+  color: #160c04;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.38;
+  text-align: center;
+  pointer-events: none;
+}
+
+.parchment-status-toast[hidden] {
+  display: none;
+}
+
+.parchment-status-toast[data-tone="warning"] {
+  border-color: #7c2210;
+  background: #f8e5d0;
+  color: #6b1909;
+  font-weight: 700;
+}
+
+/* Box-Free Floating Hand-Inked Tool Row (no background wallpaper — crisp ink directly on map) */
+.parchment-tool-dock {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  padding: 2px 6px;
+  border: none;
+  outline: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.parchment-dock-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.parchment-dock-loop-group[hidden] {
+  display: none;
+}
+
+.parchment-dock-divider {
+  display: inline-block;
+  width: 1.5px;
+  height: 30px;
+  margin: 0 4px;
+  background: rgba(36, 22, 11, 0.42);
+  transform: rotate(3deg);
+}
+
+.parchment-dock-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 56px;
+  height: 56px;
+  padding: 4px 10px 8px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 3px 11px rgba(16, 9, 3, 0);
+  color: #160c05;
+  font-family: inherit;
+  cursor: pointer;
+  opacity: 0.84;
+  transition:
+    opacity 130ms ease,
+    transform 120ms ease,
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
+}
+
+/* Hand-inked calligraphic brush underline for active / hovered floating tool */
+.parchment-dock-btn::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 0;
+  height: 5px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 6'%3E%3Cpath d='M1 4.2 Q12 1.2 24 3.4 Q30 4.3 35 2.1' fill='none' stroke='%231c1007' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E");
+  opacity: 0;
+  transform: scaleX(0.6);
+  pointer-events: none;
+  transition:
+    opacity 130ms ease,
+    transform 130ms ease;
+}
+
+.parchment-dock-btn:hover,
+.parchment-dock-btn:focus-visible {
+  opacity: 1;
+  transform: translateY(-2px);
+  outline: none;
+}
+
+.parchment-dock-btn:hover::before,
+.parchment-dock-btn:focus-visible::before {
+  opacity: 0.48;
+  transform: scaleX(0.92);
+}
+
+.parchment-dock-btn[data-active="true"] {
+  opacity: 1;
+  transform: translateY(-2px);
+}
+
+.parchment-dock-btn[data-active="true"]::before {
+  opacity: 0.98;
+  transform: scaleX(1.06);
+}
+
+.parchment-dock-btn[data-tool="erase"][data-active="true"]::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 6'%3E%3Cpath d='M1 4.2 Q12 1.2 24 3.4 Q30 4.3 35 2.1' fill='none' stroke='%237c2210' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+.parchment-dock-btn:active {
+  transform: translateY(0);
+}
+
+.parchment-dock-glyph-btn {
+  min-width: 44px;
+  height: 46px;
+  padding: 2px 8px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.parchment-dock-scale-btn {
+  padding: 4px 11px 7px;
+}
+
+.parchment-dock-scale-pip {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #1c1007;
+}
+
+.parchment-dock-scale-btn[data-unlockable="true"] .parchment-dock-scale-pip {
+  color: #6b2b0c;
+}
+
+/* Compact Scale Charter Popover above Dock */
+.parchment-scale-popover {
+  pointer-events: auto;
+  min-width: 260px;
+  max-width: min(360px, calc(100vw - 28px));
+  padding: 9px 12px;
+  border-radius: 0;
+  border: 1px solid rgba(36, 22, 11, 0.58);
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  background: #efe3c6;
+  color: #22140a;
+  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.parchment-scale-popover[hidden] {
+  display: none;
+}
+
+.parchment-scale-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+}
+
+.parchment-scale-btn {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: rgba(36, 22, 11, 0.72);
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  padding: 2px 1px;
+  cursor: pointer;
+  transition:
+    color 130ms ease,
+    border-color 130ms ease,
+    opacity 130ms ease;
+}
+
+.parchment-scale-btn:hover,
+.parchment-scale-btn:focus-visible {
+  color: #160c05;
+  border-bottom-color: rgba(36, 22, 11, 0.45);
+  outline: none;
+}
+
+.parchment-scale-btn[data-active="true"] {
+  color: #160c05;
+  font-weight: 700;
+  border-bottom: 2px solid #24160b;
+}
+
+.parchment-scale-btn[data-locked="true"] {
+  opacity: 0.48;
+  font-style: italic;
+}
+
+.parchment-scale-btn[data-unlockable="true"] {
+  opacity: 1;
+  font-style: normal;
+  font-weight: 700;
+  color: #4b2409;
+  border-bottom: 1.5px dashed rgba(94, 46, 12, 0.78);
+}
+
+.parchment-scale-cap {
+  padding-top: 5px;
+  border-top: 1px solid rgba(36, 22, 11, 0.2);
+  font-size: 11px;
+  font-style: italic;
+  font-variant-numeric: tabular-nums;
+  color: rgba(54, 34, 17, 0.84);
+}
+
+.parchment-npc-textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 5px 7px;
+  border-radius: 0;
+  border: 1px solid rgba(36, 22, 11, 0.34);
+  background: rgba(250, 243, 224, 0.82);
+  color: #1e1208;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.parchment-npc-textarea:focus {
+  outline: none;
+  border-color: #22140a;
+}
+
+/* Normal-blend overlay for road tracing preview, annotations, region marquee, prompt slips & selection controls */
+.parchment-selection-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Hand-Inked Drawn Medieval Roads Layer (below buildings & NPCs inside artLayer) */
+.parchment-roads-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.parchment-road-hit {
+  pointer-events: none;
+}
+
+.parchment-art-layer[data-tool="select"] .parchment-road-hit {
+  pointer-events: stroke;
+  cursor: grab;
+}
+
+.parchment-art-layer[data-tool="select"] .parchment-road-group:hover {
+  filter: drop-shadow(0 0 2.5px rgba(79, 37, 8, 0.5));
+}
+
+.stage[data-dragging-road="true"],
+.stage[data-dragging-road="true"] .parchment-road-hit {
+  cursor: grabbing !important;
+}
+
+.parchment-art-layer[data-tool="erase"] .parchment-road-hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.parchment-art-layer[data-tool="erase"] .parchment-road-group:hover {
+  filter: drop-shadow(0 0 3px rgba(138, 32, 14, 0.72));
+}
+
+.parchment-road-selection-dock {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.parchment-road-selection-dock[hidden] {
+  display: none;
+}
+
+.parchment-road-selected-outline {
+  stroke-dasharray: 7 5;
+  pointer-events: none;
+}
+
+.parchment-road-junctions {
+  pointer-events: none;
+}
+
+/* Live Traced Road Path Preview (visible only while drawing/confirming a Road path) */
+.parchment-road-preview-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.parchment-road-preview-line {
+  stroke: rgba(31, 18, 8, 0.84);
+  stroke-width: 2px;
+  stroke-dasharray: 6 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.parchment-road-preview-end {
+  fill: #1f1208;
+  stroke: #efe3c6;
+  stroke-width: 1.5px;
+}
+
+.parchment-road-snap-ring {
+  fill: none;
+  stroke: #1f1208;
+  stroke-width: 1.8px;
+  stroke-dasharray: 3.5 2.5;
+  stroke-linecap: round;
+}
+
+/* Ink Pen Circular Sub-Menu above Bottom Dock Pen Button */
+.parchment-dock-pen-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.parchment-dock-pen-mode-pip {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.6px solid rgba(36, 22, 11, 0.85);
+  background: rgba(248, 240, 218, 0.98);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  box-shadow: 0 1.5px 0 rgba(36, 22, 11, 0.25);
+}
+
+.parchment-dock-pen-mode-pip[hidden] {
+  display: none;
+}
+
+@keyframes penSubmenuPop {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+.parchment-pen-submenu {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 12px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  padding: 4px 6px;
+  border: none;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: auto;
+  z-index: 24;
+  animation: penSubmenuPop 160ms cubic-bezier(0.22, 0.85, 0.35, 1) forwards;
+}
+
+.parchment-pen-submenu[hidden] {
+  display: none;
+}
+
+.parchment-pen-sub-btn {
+  width: 48px;
+  height: 48px;
+}
+
+.parchment-pen-sub-btn[data-active="true"] {
+  background: #e2cfa0;
+  border-width: 2.2px;
+  border-color: #160c05;
+  transform: translateY(-2px);
+}
+
+/* Floating Path-Drawn Road Craft Controls (text, optional custom road sketch, or both) */
+.parchment-road-controls {
+  position: absolute;
+  z-index: 16;
+  width: min(352px, calc(100vw - 24px));
+  padding: 9px 11px;
+  border: 1px solid rgba(36, 22, 11, 0.58);
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  background: rgba(244, 234, 206, 0.96);
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.18);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.parchment-road-controls[hidden] {
+  display: none;
+}
+
+.parchment-road-cost-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 12px;
+}
+
+.parchment-npc-badges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.parchment-npc-badge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateX(-50%);
+  will-change: transform;
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 5px;
+  border: none;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.38);
+  border-radius: 0;
+  background: rgba(235, 222, 192, 0.72);
+  color: #211308;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-style: italic;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.parchment-npc-badge[data-status="reaction"] {
+  border-bottom-color: #7c2210;
+  background: rgba(244, 226, 206, 0.9);
+  color: #721d0c;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.parchment-npc-badge[data-status="hungry"] {
+  border-bottom-color: #8c2612;
+  background: rgba(246, 226, 205, 0.92);
+  color: #7a1f0e;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.parchment-npc-badge[data-status="paused"] {
+  opacity: 0.65;
+}
+
+.parchment-item[data-hungry="true"] .parchment-item-img {
+  filter: sepia(0.18) contrast(0.95);
+}
+
+.parchment-reward-popups {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+@keyframes parchment-reward-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -18px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -26px);
+  }
+}
+
+.parchment-reward-popup {
+  position: absolute;
+  padding: 1px 4px;
+  border: none;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.45);
+  border-radius: 0;
+  background: rgba(238, 227, 199, 0.78);
+  color: #1f3314;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  animation: parchment-reward-float 1.45s ease-out forwards;
+}
+
+/* Hand-drawn irregular SVG frame used by both region marquee and selected item box */
+.ink-frame-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+@keyframes ink-frame-pulse {
+  0%,
+  100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 0.46;
+  }
+}
+
+.parchment-region-tag {
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  padding: 1px 5px;
+  border-radius: 0;
+  background: rgba(238, 227, 199, 0.9);
+  border-bottom: 1px solid rgba(36, 22, 11, 0.36);
+  color: #211308;
+  font-family: inherit;
+  font-size: 11px;
+  font-style: italic;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.parchment-region-warning {
+  position: absolute;
+  max-width: 300px;
+  padding: 6px 9px;
+  border-radius: 0;
+  border: 1px solid rgba(138, 32, 14, 0.55);
+  border-left: 2.5px solid #7c2210;
+  background: #f3e1cb;
+  color: #721d0c;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.38;
+  box-shadow: 2px 2px 0 rgba(36, 22, 11, 0.14);
+  pointer-events: none;
+}
+
+.parchment-region-warning[hidden] {
+  display: none;
+}
+
+.parchment-region-circle-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.parchment-region-circle-row[hidden] {
+  display: none;
+}
+
+/* Visual stroke/eraser size dot indicator tucked on the lower-right rim of Pen/Eraser circles */
+.parchment-size-indicator {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  border-radius: 50%;
+  pointer-events: none;
+  transition: width 120ms ease, height 120ms ease;
+}
+
+.parchment-size-indicator--pen {
+  background: #1c1007;
+  border: 1.5px solid #efe3c6;
+  box-shadow: 0 0 0 1px rgba(28, 16, 7, 0.55);
+}
+
+.parchment-size-indicator--eraser {
+  background: #f5ebd1;
+  border: 1.8px solid #7c2210;
+  box-shadow: 0 0 0 1px rgba(245, 235, 209, 0.85);
+}
+
+/* Small ink dot showing optional text is attached while in Ink Pen mode */
+.parchment-circle-pip {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #1e4219;
+  border: 1.5px solid #efe3c6;
+  pointer-events: none;
+}
+
+.parchment-circle-pip[hidden] {
+  display: none;
+}
+
+/* Box-free underline-only text writing line shown when Text mode circle is active */
+.parchment-region-text-form {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(336px, calc(100vw - 28px));
+  padding: 0;
+  border: none;
+  background: transparent;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.parchment-region-text-form[hidden] {
+  display: none;
+}
+
+.parchment-region-text-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.parchment-region-text-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  border-bottom: 1.8px solid #24160b;
+  border-radius: 0;
+  background: rgba(244, 234, 208, 0.86);
+  color: #1c1007;
+  font-family: inherit;
+  font-size: 13px;
+  font-style: italic;
+}
+
+.parchment-region-text-input:focus {
+  outline: none;
+  border-bottom-color: #140a04;
+  background: rgba(248, 240, 218, 0.96);
+}
+
+.parchment-region-text-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.parchment-region-text-chips[hidden] {
+  display: none;
+}
+
+.parchment-region-inline-error {
+  max-width: min(320px, calc(100vw - 28px));
+  padding: 3px 8px;
+  border-left: 2px solid #7c2210;
+  background: rgba(244, 226, 206, 0.95);
+  color: #721d0c;
+  font-size: 11.5px;
+  font-style: italic;
+  line-height: 1.32;
+  text-align: center;
+}
+
+.parchment-region-inline-error[hidden] {
+  display: none;
+}
+
+.parchment-prompt-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.22);
+  font-size: 11.5px;
+}
+
+.parchment-prompt-title {
+  font-weight: 700;
+  color: #24160b;
+  letter-spacing: 0.02em;
+}
+
+.parchment-prompt-size {
+  font-style: italic;
+  color: #5c3e20;
+}
+
+.parchment-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.parchment-prompt-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 0;
+  border: none;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.48);
+  background: rgba(250, 243, 224, 0.65);
+  color: #1e1208;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.parchment-prompt-input:focus {
+  outline: none;
+  border-bottom-color: #160c05;
+  background: rgba(252, 246, 230, 0.9);
+}
+
+.parchment-prompt-submit,
+.parchment-prompt-cancel {
+  border: 1px solid rgba(36, 22, 11, 0.55);
+  border-radius: 0;
+  background: rgba(36, 22, 11, 0.08);
+  color: #1d1108;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.parchment-prompt-cancel {
+  border: none;
+  background: transparent;
+  padding: 3px 6px;
+  font-weight: 400;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.parchment-prompt-submit:hover:not(:disabled),
+.parchment-prompt-cancel:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.16);
+}
+
+.parchment-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.parchment-prompt-chips[hidden] {
+  display: none;
+}
+
+.parchment-prompt-chip {
+  border: none;
+  border-bottom: 1px dotted rgba(36, 22, 11, 0.42);
+  border-radius: 0;
+  background: transparent;
+  color: #3a2310;
+  font-family: inherit;
+  font-size: 11px;
+  font-style: italic;
+  padding: 1px 1px;
+  cursor: pointer;
+}
+
+.parchment-prompt-chip:hover {
+  color: #160c05;
+  border-bottom-style: solid;
+  border-bottom-color: #160c05;
+}
+
+.parchment-prompt-error {
+  padding: 4px 7px;
+  border-radius: 0;
+  border-left: 2px solid #7c2210;
+  background: rgba(244, 226, 206, 0.9);
+  color: #721d0c;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.parchment-prompt-error[hidden] {
+  display: none;
+}
+
+.parchment-selection-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+  border: none;
+  border-radius: 0;
+  pointer-events: none;
+}
+
+.parchment-selection-box[hidden] {
+  display: none;
+}
+
+.parchment-busy-badge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 4px 9px;
+  border-radius: 0;
+  border: 1px solid rgba(36, 22, 11, 0.5);
+  background: #efe3c6;
+  color: #211308;
+  font-family: inherit;
+  font-size: 11px;
+  font-style: italic;
+  white-space: nowrap;
+}
+
+.parchment-busy-badge[hidden] {
+  display: none;
+}
+
+/* Crisp square ink drafting pips instead of circular bubbles */
+.parchment-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border-radius: 0;
+  border: 1.25px solid #24160b;
+  background: #efe3c6;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.parchment-handle[hidden] {
+  display: none;
+}
+
+.parchment-handle:hover,
+.parchment-handle:focus-visible {
+  background: #24160b;
+  outline: none;
+}
+
+.parchment-handle-nw {
+  top: -5px;
+  left: -5px;
+  cursor: nwse-resize;
+}
+
+.parchment-handle-ne {
+  top: -5px;
+  right: -5px;
+  cursor: nesw-resize;
+}
+
+.parchment-handle-sw {
+  bottom: -5px;
+  left: -5px;
+  cursor: nesw-resize;
+}
+
+.parchment-handle-se {
+  bottom: -5px;
+  right: -5px;
+  cursor: nwse-resize;
+}
+
+.parchment-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #1e1107;
+}
+
+.parchment-cost-chip[data-tone="deficit"] {
+  color: #7c2210;
+}
+
+.parchment-cost-chip[data-tone="gain"] {
+  color: #1f4818;
+}
+
+.parchment-cost-free {
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 700;
+  color: #2f5420;
+}
+
+.parchment-yield-prefix {
+  font-size: 10.5px;
+  font-style: italic;
+  color: #53361a;
+  margin-right: 2px;
+}
+
+/* Circular Hand-Inked Action Buttons on Placed Objects (replaces CAD rectangular toolbox) */
+.parchment-action-dock {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.parchment-action-dock[hidden] {
+  display: none;
+}
+
+.parchment-selection-box[data-toolbar-position="bottom"] .parchment-action-dock {
+  bottom: auto;
+  top: calc(100% + 10px);
+  flex-direction: column-reverse;
+}
+
+.parchment-action-caption {
+  pointer-events: auto;
+  padding: 2px 9px;
+  border: 1px solid rgba(36, 22, 11, 0.48);
+  border-bottom: 1.5px solid rgba(36, 22, 11, 0.72);
+  background: #f5ebd0;
+  color: #1a0e05;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 1px 1.5px 0 rgba(36, 22, 11, 0.18);
+  cursor: help;
+}
+
+.parchment-action-ring {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.parchment-circle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.2);
+  outline-offset: -3.5px;
+  background: rgba(242, 231, 204, 0.95);
+  color: #1f1208;
+  box-shadow: 1.5px 2px 0 rgba(36, 22, 11, 0.22);
+  cursor: pointer;
+  transition:
+    transform 130ms cubic-bezier(0.22, 0.85, 0.35, 1),
+    background-color 130ms ease,
+    border-color 130ms ease,
+    box-shadow 130ms ease;
+}
+
+.parchment-circle-btn[hidden] {
+  display: none;
+}
+
+.parchment-circle-glyph {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.parchment-circle-btn:hover:not(:disabled),
+.parchment-circle-btn:focus-visible {
+  transform: translateY(-2px) scale(1.07);
+  background: #f6ebd1;
+  box-shadow: 2px 3.5px 0 rgba(36, 22, 11, 0.28);
+  outline: 1.5px solid rgba(36, 22, 11, 0.42);
+  outline-offset: -3.5px;
+}
+
+.parchment-circle-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.95);
+  box-shadow: 0.5px 1px 0 rgba(36, 22, 11, 0.2);
+}
+
+.parchment-circle-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  box-shadow: none;
+}
+
+.parchment-circle-btn[data-active="true"] {
+  background: #e5d2a4;
+  border-width: 2px;
+  box-shadow: inset 0 0 0 1.5px rgba(36, 22, 11, 0.28);
+}
+
+.parchment-circle-btn[data-variant="primary"] {
+  border-color: #1a0e06;
+  background: rgba(246, 236, 210, 0.98);
+}
+
+.parchment-circle-btn[data-variant="confirm"] {
+  width: 42px;
+  height: 42px;
+  border-color: #1e4219;
+  outline-color: rgba(30, 66, 25, 0.26);
+  background: rgba(235, 241, 217, 0.96);
+}
+
+.parchment-circle-btn[data-variant="confirm"]:hover:not(:disabled) {
+  background: #e2ebd0;
+}
+
+.parchment-circle-btn[data-variant="danger"] {
+  border-color: #7c2210;
+  outline-color: rgba(124, 34, 16, 0.24);
+  background: rgba(245, 228, 211, 0.96);
+}
+
+.parchment-circle-btn[data-variant="danger"]:hover:not(:disabled) {
+  background: #f3dcc6;
+}
+
+.parchment-circle-btn--sm {
+  width: 28px;
+  height: 28px;
+  outline-offset: -2.5px;
+}
+
+.parchment-circle-btn--sm .parchment-circle-glyph {
+  width: 15px;
+  height: 15px;
+}
+
+.parchment-circle-btn[data-action="castle-upgrade"][data-ready="true"] {
+  border-color: #6b3b0a;
+  background: #f7e6b8;
+  box-shadow: 0 0 0 2px rgba(140, 82, 18, 0.42), 1.5px 2px 0 rgba(36, 22, 11, 0.24);
+}
+
+.parchment-circle-btn[data-action="castle-upgrade"][data-upgraded="true"] {
+  background: #e9d9b0;
+  border-color: #4f2d0d;
+}
+
+.parchment-title-with-icon,
+.parchment-prompt-chip--icon,
+.parchment-action-caption,
+.parchment-founding-step,
+.parchment-locate-tag,
+.parchment-confirm-title,
+.parchment-npc-trait-badge,
+.parchment-sheet-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.parchment-sheet-ctrl-btn .parchment-circle-glyph {
+  width: 13px;
+  height: 13px;
+}
+
+.parchment-fav-star {
+  opacity: 0.34;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.parchment-fav-star--active {
+  opacity: 1;
+}
+
+.parchment-npc-status-icon[data-status-kind="hungry"] {
+  border-color: rgba(138, 32, 14, 0.85);
+  background: #f6dec5;
+}
+
+.parchment-building-sheet {
+  max-height: calc(100vh - 156px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.parchment-building-sheet[hidden] {
+  display: none;
+}
+
+.parchment-building-economy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 0;
+  border-bottom: 1px dotted rgba(36, 22, 11, 0.26);
+}
+
+.parchment-building-economy[hidden] {
+  display: none;
+}
+
+.parchment-building-summary {
+  font-size: 11px;
+  font-style: italic;
+  color: #4b3117;
+  line-height: 1.35;
+}
+
+.parchment-building-summary[hidden] {
+  display: none;
+}
+
+.parchment-building-folk-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(36, 22, 11, 0.22);
+}
+
+.parchment-building-folk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.parchment-building-folk-list::-webkit-scrollbar {
+  display: none;
+}
+
+.parchment-castle-npc-warn-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.parchment-castle-npc-actions--circles {
+  flex-direction: row;
+  gap: 5px;
+}
+
+.parchment-castle-npc-loc[data-hungry="true"] {
+  color: #842310;
+  font-weight: 700;
+}
+
+.parchment-confirm-btn,
+.parchment-back-edit-btn,
+.parchment-cancel-btn {
+  width: 42px;
+  height: 42px;
+}
+
+/* Playful / non-working NPC badge in confirmation preview */
+.parchment-playful-tag {
+  font-size: 11px;
+  font-style: italic;
+  font-weight: 700;
+  color: #5b3818;
+  padding: 1px 6px;
+  border-bottom: 1px dotted rgba(91, 56, 24, 0.55);
+}
+
+/* Compact Head / Portrait Indicators for NPCs Concealed Inside a Selected Building */
+.parchment-occupants-row {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 3px 9px;
+  border: 1px solid rgba(36, 22, 11, 0.44);
+  background: rgba(242, 231, 203, 0.94);
+  box-shadow: 1.5px 2px 0 rgba(36, 22, 11, 0.16);
+}
+
+.parchment-occupants-row[hidden] {
+  display: none;
+}
+
+.parchment-occupants-label {
+  font-size: 10.5px;
+  font-style: italic;
+  font-weight: 700;
+  color: #4d331b;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.parchment-occupant-head {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 2px 2px;
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  border-radius: 999px;
+  background: rgba(249, 241, 221, 0.96);
+  color: #211308;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    transform 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.parchment-occupant-head:hover,
+.parchment-occupant-head:focus-visible {
+  transform: translateY(-1.5px);
+  border-color: #160c05;
+  background: #f6ebd1;
+  outline: none;
+}
+
+.parchment-occupant-portrait {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.25px solid #24160b;
+  background: #efe3c6;
+  object-fit: cover;
+  object-position: 50% 14%;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.parchment-occupant-name {
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Stationary Pinned Hand-Inked NPC Inspection Sheet (never chases moving NPCs, zero native scrollbars) */
+.parchment-npc-inspector,
+.parchment-npc-sheet {
+  position: fixed;
+  right: 18px;
+  top: 68px;
+  z-index: 18;
+  pointer-events: auto;
+  width: min(316px, calc(100vw - 36px));
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding: 10px 12px;
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.18);
+  outline-offset: -3.5px;
+  background: #f4e8ca;
+  color: #1c1006;
+  box-shadow:
+    0 5px 18px rgba(24, 14, 6, 0.24),
+    2px 3px 0 rgba(36, 22, 11, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.parchment-npc-inspector::-webkit-scrollbar,
+.parchment-npc-sheet::-webkit-scrollbar {
+  display: none;
+}
+
+.parchment-npc-inspector[hidden] {
+  display: none;
+}
+
+.parchment-ladder-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.24);
+  min-width: 0;
+}
+
+.parchment-sheet-portrait {
+  display: block;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1.4px solid #24160b;
+  background: #efe3c6;
+  object-fit: cover;
+  object-position: 50% 14%;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+.parchment-ladder-title-group {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-npc-trait-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #29461d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-npc-trait-badge[data-working="false"] {
+  color: #6b3b12;
+  font-style: italic;
+}
+
+.parchment-sheet-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.parchment-sheet-controls[hidden] {
+  display: none;
+}
+
+.parchment-sheet-ctrl-btn,
+.parchment-ladder-mode-btn {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(36, 22, 11, 0.42);
+  border-radius: 0;
+  background: rgba(250, 243, 224, 0.72);
+  color: #211308;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.parchment-sheet-ctrl-btn:hover:not(:disabled),
+.parchment-ladder-mode-btn:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.12);
+}
+
+.parchment-sheet-ctrl-btn:disabled,
+.parchment-ladder-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.parchment-loop-ladder {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: hidden;
+}
+
+/* Hand-inked vertical spine linking the ladder rungs */
+.parchment-loop-ladder::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 11px;
+  bottom: 11px;
+  width: 1.5px;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(36, 22, 11, 0.5) 0 4px,
+    rgba(36, 22, 11, 0.14) 4px 7px
+  );
+  pointer-events: none;
+}
+
+.parchment-ladder-rung {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 3px 4px 3px 2px;
+  border-bottom: 1px dotted rgba(36, 22, 11, 0.22);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-ladder-rung:last-child {
+  border-bottom: none;
+}
+
+.parchment-ladder-rung[data-state="active"] {
+  background: rgba(36, 22, 11, 0.08);
+}
+
+.parchment-rung-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.parchment-rung-marker {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.4px solid #24160b;
+  background: #f3e7c9;
+  color: #24160b;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.parchment-ladder-rung[data-state="active"] .parchment-rung-marker {
+  background: #24160b;
+  color: #f4e8ca;
+}
+
+.parchment-ladder-rung[data-state="done"] .parchment-rung-marker {
+  background: #e1d2a7;
+  color: #27421c;
+  border-color: #27421c;
+}
+
+.parchment-rung-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
+}
+
+.parchment-rung-top {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10.5px;
+  overflow: hidden;
+}
+
+.parchment-rung-action {
+  flex: 0 0 auto;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 9.2px;
+  color: #24160b;
+  padding: 0 3px;
+  border: 1px solid rgba(36, 22, 11, 0.34);
+  background: rgba(250, 243, 224, 0.72);
+}
+
+.parchment-rung-target {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  color: #2b180a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-rung-summary {
+  font-size: 10.5px;
+  font-style: italic;
+  color: #4d331b;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-rung-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.parchment-rung-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(36, 22, 11, 0.34);
+  border-radius: 50%;
+  background: rgba(250, 243, 224, 0.8);
+  color: #211308;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.parchment-rung-btn:hover:not(:disabled) {
+  background: #24160b;
+  color: #f4e8ca;
+  border-color: #24160b;
+}
+
+.parchment-rung-del:hover:not(:disabled) {
+  background: #7c2210;
+  border-color: #7c2210;
+}
+
+.parchment-rung-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Step Pagination Bar (replaces browser scrollbars when a loop has > 4 steps) */
+.parchment-ladder-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0;
+  border-top: 1px dotted rgba(36, 22, 11, 0.25);
+  font-size: 10.5px;
+  font-style: italic;
+  color: #4d331b;
+}
+
+.parchment-ladder-pager[hidden] {
+  display: none;
+}
+
+.parchment-pager-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(36, 22, 11, 0.42);
+  border-radius: 0;
+  background: rgba(250, 243, 224, 0.78);
+  color: #211308;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.parchment-pager-btn:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.14);
+}
+
+.parchment-pager-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Inline Per-Step Editor (structured prebuilt choices + freeform inline text) */
+.parchment-step-editor {
+  margin-left: 20px;
+  padding: 5px 6px;
+  border: 1px solid rgba(36, 22, 11, 0.42);
+  background: rgba(250, 244, 227, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-step-pick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 5px;
+  min-width: 0;
+}
+
+.parchment-step-select,
+.parchment-step-text-input {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  padding: 3px 5px;
+  border: 1px solid rgba(36, 22, 11, 0.38);
+  border-radius: 0;
+  background: rgba(255, 250, 238, 0.9);
+  color: #1e1208;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.parchment-step-text-input {
+  flex: 1;
+  border: none;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.48);
+}
+
+.parchment-step-select:focus,
+.parchment-step-text-input:focus {
+  outline: none;
+  border-color: #160c05;
+}
+
+.parchment-ladder-add-host {
+  padding-top: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.parchment-ladder-add-btn {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px dashed rgba(36, 22, 11, 0.48);
+  border-radius: 0;
+  background: transparent;
+  color: #2b180a;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  font-style: italic;
+  cursor: pointer;
+}
+
+.parchment-ladder-add-btn:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.09);
+  border-style: solid;
+}
+
+.parchment-ladder-add-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.parchment-loop-redraft {
+  padding-top: 4px;
+  border-top: 1px solid rgba(36, 22, 11, 0.2);
+}
+
+.parchment-loop-redraft[hidden] {
+  display: none;
+}
+
+.parchment-loop-redraft-summary {
+  font-size: 10.5px;
+  font-style: italic;
+  color: #53361a;
+  cursor: pointer;
+  user-select: none;
+}
+
+.parchment-loop-redraft-summary:hover {
+  color: #160c05;
+}
+
+.parchment-prompt-size[data-full="true"] {
+  color: #7c2210;
+  font-weight: 700;
+}
+
+.parchment-npc-step-text {
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #211308;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-npc-step-detail {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-style: italic;
+  color: #4d331b;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.parchment-npc-reactions[hidden] {
+  display: none;
+}
+
+.parchment-npc-compile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 5px;
+}
+
+.parchment-npc-compile-form[hidden] {
+  display: none;
+}
+
+/* Stationary Pinned Hand-Inked Contextual Blueprint Catalog Folio (mirrors NPC sheet aesthetic, zero scrollbars) */
+.parchment-catalog-sheet {
+  position: fixed;
+  right: 18px;
+  top: 68px;
+  z-index: 18;
+  pointer-events: auto;
+  width: min(326px, calc(100vw - 36px));
+  max-height: calc(100vh - 148px);
+  overflow: hidden;
+  padding: 9px 11px;
+  border: 1px solid rgba(36, 22, 11, 0.6);
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  background: rgba(242, 231, 203, 0.96);
+  color: #211308;
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.parchment-fav-star-svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+  pointer-events: none;
+  transition: transform 120ms ease, fill 120ms ease, stroke 120ms ease;
+}
+
+/* --- Multi-Stage Realm Progression: Continents, Town Borders, Overview LOD & Docks --- */
+
+.parchment-continents-layer,
+.parchment-towns-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Scale-compensated SVG pin wrapper so emblems & medieval map names stay dead-center and crisp as you zoom out */
+.parchment-map-pin-scale {
+  transform: scale(var(--map-inv-zoom, 1));
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
+.parchment-continent-group {
+  pointer-events: none;
+  cursor: default;
+}
+
+[data-map-lod="world"][data-tool="select"] .parchment-continent-group,
+[data-map-lod="world"][data-tool="erase"] .parchment-continent-group {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+[data-map-lod="world"][data-tool="select"] .parchment-continent-group[data-adjusting="true"] {
+  cursor: grab;
+}
+
+.stage[data-dragging-realm="true"] .parchment-continent-group[data-adjusting="true"],
+.stage[data-dragging-realm="true"] .parchment-town-group[data-adjusting="true"] .parchment-town-hit {
+  cursor: grabbing;
+}
+
+.parchment-continent-group[data-adjusting="true"] .parchment-continent-outline {
+  stroke: #2c5a1e;
+  stroke-dasharray: 12 6;
+}
+
+/* Keep continent interiors 100% clean transparent parchment (never darken insides!) */
+.parchment-continent-fill {
+  fill: transparent;
+}
+
+.parchment-continent-outline {
+  stroke: #190d04;
+  stroke-width: 3.6px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.97;
+  transition: stroke-width 180ms ease, stroke 180ms ease;
+}
+
+[data-map-lod="world"] .parchment-continent-outline {
+  stroke: #140a03;
+  stroke-width: 4.8px;
+  opacity: 1;
+}
+
+.parchment-continent-group[data-active="true"] .parchment-continent-outline,
+.parchment-continent-group[data-selected="true"] .parchment-continent-outline {
+  stroke: #0e0602;
+  stroke-width: 5.0px;
+}
+
+[data-map-lod="world"] .parchment-continent-group[data-active="true"] .parchment-continent-outline,
+[data-map-lod="world"] .parchment-continent-group[data-selected="true"] .parchment-continent-outline {
+  stroke: #0e0602;
+  stroke-width: 6.0px;
+}
+
+.parchment-continent-ripples {
+  stroke: #2e1a0a;
+  stroke-width: 1.55px;
+  stroke-linecap: round;
+  opacity: 0.64;
+}
+
+.parchment-continent-ripples-outer {
+  stroke: #3f2511;
+  stroke-width: 1.15px;
+  stroke-linecap: round;
+  opacity: 0.42;
+}
+
+.parchment-continent-inner-hatch {
+  stroke: #211308;
+  stroke-width: 1.4px;
+  stroke-linecap: round;
+  opacity: 0.56;
+}
+
+.parchment-continent-label {
+  fill: #1f1107;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  opacity: 0.72;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 220ms ease;
+}
+
+.parchment-continent-group[data-active="true"] .parchment-continent-label,
+[data-map-lod="world"] .parchment-continent-label {
+  opacity: 0.92;
+}
+
+.parchment-continent-trace {
+  stroke: #24160b;
+  stroke-width: 2.6px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 10 7;
+  opacity: 0.88;
+}
+
+.parchment-continent-trace--closed {
+  stroke-dasharray: none;
+  stroke-width: 3.1px;
+  opacity: 0.96;
+}
+
+.parchment-continent-start-ring {
+  fill: rgba(247, 238, 214, 0.45);
+  stroke: #24160b;
+  stroke-width: 2.2px;
+  transition: stroke 140ms ease, fill 140ms ease;
+}
+
+.parchment-continent-start-ring--ready {
+  fill: rgba(74, 128, 52, 0.25);
+  stroke: #2d5c1e;
+  stroke-width: 4.5px;
+}
+
+/* Town Perimeter Borders, Overview Banners & Iconic World-Map Emblems */
+.parchment-town-group {
+  pointer-events: none;
+}
+
+/* Never darken town interiors */
+.parchment-town-hit {
+  fill: transparent;
+  pointer-events: none;
+}
+
+[data-town-overview="true"][data-tool="select"] .parchment-town-hit,
+[data-town-overview="true"][data-tool="erase"] .parchment-town-hit {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+[data-town-overview="true"][data-tool="select"] .parchment-town-group[data-adjusting="true"] .parchment-town-hit {
+  cursor: grab;
+}
+
+.parchment-town-group[data-adjusting="true"] .parchment-town-border,
+.parchment-town-group[data-adjusting="true"] .parchment-town-corners {
+  stroke: #2c5a1e;
+  opacity: 1;
+}
+
+.parchment-town-border {
+  stroke: #201207;
+  stroke-width: 1.9px;
+  stroke-linecap: round;
+  opacity: 0.68;
+  transition: opacity 220ms ease, stroke-width 220ms ease;
+}
+
+.parchment-town-corners {
+  stroke: #1c0f06;
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.88;
+  transition: opacity 220ms ease, stroke-width 220ms ease;
+}
+
+.parchment-town-group[data-capital="true"] .parchment-town-border,
+.parchment-town-group[data-capital="true"] .parchment-town-corners {
+  stroke: #140a03;
+}
+
+[data-map-lod="overview"] .parchment-town-border {
+  opacity: 0.94;
+  stroke-width: 2.4px;
+}
+
+[data-map-lod="overview"] .parchment-town-corners {
+  opacity: 1;
+  stroke-width: 3.0px;
+}
+
+/* At grand World-Map / Continent zoom, keep town perimeters clearly legible alongside the bolder continent coastlines */
+[data-map-lod="world"] .parchment-town-border {
+  opacity: 0.64;
+  stroke-width: 2.2px;
+}
+
+[data-map-lod="world"] .parchment-town-corners {
+  opacity: 0.78;
+  stroke-width: 2.8px;
+}
+
+[data-map-lod="world"] .parchment-town-group[data-selected="true"] .parchment-town-border,
+[data-map-lod="world"] .parchment-town-group[data-selected="true"] .parchment-town-corners,
+[data-map-lod="world"][data-tool="select"] .parchment-town-group:hover .parchment-town-border {
+  opacity: 0.92;
+  stroke-width: 2.8px;
+}
+
+.parchment-town-group[data-selected="true"] .parchment-town-border,
+.parchment-town-group[data-selected="true"] .parchment-town-corners {
+  opacity: 1;
+  stroke: #120802;
+  stroke-width: 3.2px;
+}
+
+.parchment-town-banner-label {
+  fill: #1b0f06;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 220ms ease;
+}
+
+[data-map-lod="overview"] .parchment-town-banner-label {
+  opacity: 0.96;
+}
+
+/* Iconic Medieval Castle/Town World-Map Pins (visible in World-Map zoom!) */
+.parchment-town-world-pin {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms ease;
+}
+
+[data-map-lod="world"] .parchment-town-world-pin {
+  opacity: 1;
+}
+
+[data-map-lod="world"][data-tool="select"]:not([data-has-continents="true"]) .parchment-town-world-pin {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+[data-map-lod="world"][data-has-continents="true"] .parchment-town-hit,
+[data-map-lod="world"][data-has-continents="true"] .parchment-town-world-pin {
+  pointer-events: none !important;
+}
+
+.parchment-town-world-emblem {
+  stroke: #1a0e05;
+  stroke-width: 2.1px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.parchment-town-crown {
+  stroke: #1a0e05;
+  stroke-width: 2.0px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.parchment-town-banner-crown {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease;
+}
+
+[data-map-lod="overview"] .parchment-town-banner-crown {
+  opacity: 0.96;
+}
+
+.parchment-town-world-label {
+  fill: #160c04;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.parchment-town-world-label--capital {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.parchment-town-world-underline {
+  stroke: #24160b;
+  stroke-width: 1.35px;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
+/* 3-Tier Cartographic LOD Transitions for Roads, Structures & NPCs */
+.parchment-roads-layer {
+  transition: opacity 240ms ease;
+}
+
+[data-map-lod="overview"] .parchment-roads-layer {
+  opacity: 0.48;
+}
+
+/* Medieval world maps don't show tiny pixelated village roads! */
+[data-map-lod="world"] .parchment-roads-layer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* 3-Tier Cartographic Visual Hierarchy:
+ * Each zoom tier edits its own native scale tier while showing big structures/landmarks
+ * from the smaller zoom as non-editable look-only visuals. */
+.parchment-item[data-role="structure"] {
+  transition: opacity 240ms ease;
+}
+
+/* Regional ("overview") zoom:
+ * - Show Town Main Buildings and Major/Big town structures as non-editable look visuals.
+ * - Hide small/normal town-tier buildings so towns stay clean and readable.
+ * - Keep World-tier features softly non-editable as outer map context. */
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"] {
+  pointer-events: none !important;
+}
+
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="true"] {
+  opacity: 0.94;
+}
+
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="false"][data-landmark-size="major"] {
+  opacity: 0.78;
+}
+
+[data-map-lod="overview"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-main-building="false"][data-landmark-size="normal"] {
+  opacity: 0 !important;
+}
+
+[data-map-lod="overview"] .parchment-item[data-scale-tier="world"] {
+  opacity: 0.64;
+  pointer-events: none !important;
+}
+
+/* World-Map ("world") zoom:
+ * - Hide town-tier buildings (towns are represented by their iconic World-Map Keep/Town emblems).
+ * - Show Major/Big Regional features as non-editable look visuals; fade out tiny regional details. */
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="false"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="true"] {
+  pointer-events: none !important;
+  opacity: 0.62;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="detail"][data-in-wilderness="true"][data-landmark-size="normal"] {
+  opacity: 0 !important;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"] {
+  pointer-events: none !important;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"][data-landmark-size="major"] {
+  opacity: 0.8;
+}
+
+[data-map-lod="world"] .parchment-item[data-role="structure"][data-scale-tier="overview"][data-landmark-size="normal"] {
+  opacity: 0 !important;
+}
+
+/* When zoomed all the way down into Town Detail view, let outer Regional & World-scale features softly step back so village editing stays clean */
+[data-map-lod="detail"] .parchment-item[data-scale-tier="overview"] {
+  opacity: 0.56;
+  pointer-events: none !important;
+}
+
+[data-map-lod="detail"] .parchment-item[data-scale-tier="world"] {
+  opacity: 0.34;
+  pointer-events: none !important;
+}
+
+/* Keep world-anchored selection docks, handles, creation controls, sketch rings, tags & confirm cards crisp 1:1 readable at Regional & World zoom */
+[data-map-lod="overview"] .parchment-action-dock,
+[data-map-lod="world"] .parchment-action-dock {
+  transform: translateX(-50%) scale(var(--ui-inv-zoom, 1));
+  transform-origin: center bottom;
+}
+
+[data-map-lod="overview"] .parchment-selection-box[data-toolbar-position="bottom"] .parchment-action-dock,
+[data-map-lod="world"] .parchment-selection-box[data-toolbar-position="bottom"] .parchment-action-dock {
+  transform: translateX(-50%) scale(var(--ui-inv-zoom, 1));
+  transform-origin: center top;
+}
+
+[data-map-lod="overview"] .parchment-road-selection-dock,
+[data-map-lod="world"] .parchment-road-selection-dock {
+  transform: translate(-50%, -100%) scale(var(--ui-inv-zoom, 1));
+  transform-origin: center bottom;
+}
+
+[data-map-lod="overview"] .parchment-handle,
+[data-map-lod="world"] .parchment-handle {
+  transform: scale(var(--ui-inv-zoom, 1));
+}
+
+[data-map-lod="overview"] .parchment-selection-box .ink-frame-svg path,
+[data-map-lod="world"] .parchment-selection-box .ink-frame-svg path {
+  vector-effect: non-scaling-stroke;
+}
+
+[data-map-lod="overview"] .parchment-road-controls,
+[data-map-lod="world"] .parchment-road-controls {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+[data-map-lod="overview"] .parchment-region-tag,
+[data-map-lod="world"] .parchment-region-tag,
+[data-map-lod="overview"] .parchment-active-gen-tag,
+[data-map-lod="world"] .parchment-active-gen-tag {
+  transform: scale(var(--ui-inv-zoom, 1));
+  transform-origin: top left;
+}
+
+.parchment-region-marquee .ink-frame-svg path,
+.parchment-active-gen-frame .ink-frame-svg path {
+  vector-effect: non-scaling-stroke;
+}
+
+/* Quiet background-free scale caption above bottom dock when working at Regional or World-Map scale */
+.parchment-zoom-tier-caption {
+  padding: 3px 13px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 3px 10px rgba(16, 9, 3, 0);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12px;
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #1c1007;
+  text-shadow:
+    0 1px 0 rgba(246, 237, 214, 0.92),
+    0 0 6px rgba(240, 228, 198, 0.85);
+  pointer-events: none;
+  user-select: none;
+  transition:
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease;
+}
+
+.parchment-zoom-tier-caption[hidden] {
+  display: none;
+}
+
+/* Town Founding Ghost Preview (Level-1 Footprint + Outer Max Level-2 Clearance Halo) */
+.parchment-town-ghost-max {
+  fill: rgba(45, 92, 30, 0.06);
+  stroke: #2c5a1e;
+  stroke-width: 3.4px;
+  stroke-dasharray: 14 9;
+  opacity: 0.85;
+}
+
+.parchment-town-ghost-base {
+  fill: rgba(45, 92, 30, 0.12);
+  stroke: #24160b;
+  stroke-width: 3.8px;
+  opacity: 0.95;
+}
+
+.parchment-town-ghost--invalid .parchment-town-ghost-max {
+  fill: rgba(154, 34, 24, 0.09);
+  stroke: #8f2218;
+}
+
+.parchment-town-ghost--invalid .parchment-town-ghost-base {
+  fill: rgba(154, 34, 24, 0.16);
+  stroke: #8f2218;
+}
+
+.parchment-town-ghost-label {
+  fill: #1f1208;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 22px;
+  font-weight: 700;
+  user-select: none;
+  pointer-events: none;
+}
+
+.parchment-town-ghost--invalid .parchment-town-ghost-label {
+  fill: #8f2218;
+}
+
+/* Zoom-Out Town Overview LOD: smoothly fade fine NPC details & restore cleanly when zooming in */
+.parchment-item[data-role="npc"] {
+  transition: opacity 220ms ease;
+}
+
+[data-town-overview="true"] .parchment-item[data-role="npc"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+[data-town-overview="true"] .parchment-npc-badges,
+[data-town-overview="true"] .parchment-npc-status-layer,
+[data-town-overview="true"] .parchment-npc-speech-layer {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+/* Floating Hand-Inked Speech Bubbles (Main Menu Intro) */
+.parchment-npc-speech-bubble {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 196px;
+  padding: 4px 8px;
+  background: #f8f0da;
+  border: 1.4px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  box-shadow: 1.5px 2px 0 rgba(36, 22, 11, 0.24);
+  color: #190d04;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11px;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.28;
+  text-align: center;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.parchment-npc-speech-bubble[hidden] {
+  display: none !important;
+}
+
+.parchment-npc-speech-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translateX(-50%);
+  border-width: 6px 5px 0 5px;
+  border-style: solid;
+  border-color: #24160b transparent transparent transparent;
+}
+
+/* World-Anchored Whole-Town & Continent Selection Docks + Inline Confirm Cards */
+.parchment-realm-dock[hidden],
+.parchment-realm-confirm-card[hidden],
+.parchment-pen-sub-btn[hidden] {
+  display: none !important;
+}
+
+/* Hand-Inked Inline Rename Popover for Continents, Towns, Main Buildings, Structures & NPCs */
+.parchment-inline-rename-form {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  padding: 6px 8px;
+  background: rgba(247, 238, 216, 0.97);
+  border: 1.5px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.16);
+  outline-offset: -3px;
+  box-shadow: 2px 3px 0 rgba(36, 22, 11, 0.24);
+}
+
+.parchment-inline-rename-form[hidden] {
+  display: none !important;
+}
+
+.parchment-inline-rename-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.parchment-inline-rename-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.parchment-inline-rename-row[hidden] {
+  display: none !important;
+}
+
+.parchment-inline-rename-label {
+  min-width: 34px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-style: italic;
+  color: #4f341b;
+  text-align: right;
+}
+
+.parchment-inline-rename-label[hidden] {
+  display: none !important;
+}
+
+.parchment-inline-rename-input {
+  width: 148px;
+  padding: 4px 7px;
+  border: 1.25px solid rgba(36, 22, 11, 0.56);
+  background: rgba(252, 246, 230, 0.96);
+  color: #1a0e05;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  outline: none;
+}
+
+.parchment-inline-rename-input:focus {
+  border-color: #160c05;
+  background: #fffaf0;
+}
+
+.parchment-inline-rename-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Unified Delete / Erase Confirmation Dialog with Optional 5-Minute Skip */
+.parchment-delete-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(20, 11, 5, 0.36);
+  pointer-events: auto;
+}
+
+.parchment-delete-confirm-backdrop[hidden] {
+  display: none !important;
+}
+
+.parchment-delete-confirm-card {
+  width: min(350px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 16px;
+  background: #f6ecd2;
+  border: 1.8px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.22);
+  outline-offset: -4px;
+  box-shadow:
+    0 10px 28px rgba(18, 9, 3, 0.42),
+    2px 3px 0 rgba(36, 22, 11, 0.28);
+  color: #1c1006;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.parchment-delete-confirm-card[data-destructive="true"] {
+  background: #fae8dc;
+  border-color: #8a1f14;
+  outline-color: rgba(138, 31, 20, 0.26);
+}
+
+.parchment-delete-confirm-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #1b0e05;
+  text-align: center;
+}
+
+.parchment-delete-confirm-card[data-destructive="true"] .parchment-delete-confirm-title {
+  color: #6e170e;
+}
+
+.parchment-delete-confirm-message {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.44;
+  color: #2f1b0c;
+  text-align: center;
+}
+
+.parchment-delete-confirm-card[data-destructive="true"] .parchment-delete-confirm-message {
+  color: #6e170e;
+  font-weight: 700;
+}
+
+.parchment-delete-confirm-skip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 600;
+  color: #462c16;
+  cursor: pointer;
+  user-select: none;
+}
+
+.parchment-delete-confirm-checkbox {
+  accent-color: #6e170e;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.parchment-delete-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.parchment-continent-delete-confirm-btn,
+.parchment-continent-delete-cancel-btn {
+  padding: 5px 13px;
+  border: 1.4px solid #24160b;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 120ms ease;
+}
+
+.parchment-continent-delete-confirm-btn {
+  background: #8f2218;
+  border-color: #5b120b;
+  color: #fbf3e4;
+}
+
+.parchment-continent-delete-confirm-btn:hover,
+.parchment-continent-delete-confirm-btn:focus-visible {
+  background: #a9281c;
+  transform: translateY(-1px);
+}
+
+.parchment-continent-delete-cancel-btn {
+  background: #f6ecd2;
+  color: #1f1208;
+}
+
+.parchment-continent-delete-cancel-btn:hover,
+.parchment-continent-delete-cancel-btn:focus-visible {
+  background: #fbf3de;
+  transform: translateY(-1px);
+}
+
+.parchment-realm-dock {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 34;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 12px 9px;
+  background: rgba(246, 236, 212, 0.96);
+  border: 1.5px solid #24160b;
+  box-shadow: 0 5px 16px rgba(32, 18, 8, 0.28);
+  pointer-events: auto;
+  transform-origin: center bottom;
+  min-width: 196px;
+}
+
+.parchment-realm-dock-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1c1007;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.parchment-realm-dock-meta {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 10.5px;
+  font-style: italic;
+  color: #4f341b;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.parchment-realm-dock-ring {
+  margin-top: 2px;
+}
+
+.parchment-realm-confirm-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 38;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 10px 12px;
+  width: 248px;
+  background: rgba(248, 239, 218, 0.98);
+  border: 1.5px solid #24160b;
+  box-shadow: 0 6px 20px rgba(32, 18, 8, 0.32);
+  pointer-events: auto;
+  transform-origin: center center;
+}
+
+.parchment-realm-confirm-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1c1007;
+  text-align: center;
+}
+
+.parchment-realm-confirm-costs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.parchment-realm-confirm-btns {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+
+.parchment-conv-tag {
+  color: #4d2c0a;
+  border-color: rgba(91, 51, 12, 0.45);
+}
+
+/* Temporarily hide original placed structure while its ink artwork is edited on the Redraw canvas */
+.parchment-item[data-redrawing="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Circular hand-inked status warning seals floating above NPCs (Cannot Work / Cannot Rest) */
+.parchment-npc-status-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.parchment-npc-status-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  will-change: transform;
+}
+
+.parchment-npc-status-ring[hidden] {
+  display: none;
+}
+
+.parchment-npc-status-icon {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(124, 34, 16, 0.78);
+  background: #f3e4c4;
+  box-shadow: 0 1px 0 rgba(36, 22, 11, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 110ms ease;
+}
+
+.parchment-npc-status-icon[data-status-kind="no-rest"] {
+  border-color: rgba(58, 36, 16, 0.78);
+  background: #eee0c0;
+}
+
+.parchment-npc-status-icon:hover,
+.parchment-npc-status-icon:focus-visible {
+  transform: scale(1.12);
+  background: #f9eed4;
+  outline: none;
+}
+
+.parchment-npc-status-icon .parchment-circle-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.parchment-toolbar-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.parchment-toolbar-subrow {
+  opacity: 0.9;
+}
+
+.parchment-tool-label {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  color: #22140a;
+}
+
+.parchment-tool-scale {
+  min-width: 34px;
+  text-align: center;
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #4b3117;
+}
+
+.parchment-tool-btn {
+  border: 1px solid rgba(36, 22, 11, 0.36);
+  border-radius: 0;
+  background: transparent;
+  color: #22140a;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.1;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+
+.parchment-tool-btn:hover:not(:disabled),
+.parchment-tool-btn:focus-visible {
+  background: rgba(36, 22, 11, 0.12);
+  border-color: rgba(36, 22, 11, 0.65);
+  outline: none;
+}
+
+.parchment-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.parchment-tool-primary {
+  background: rgba(36, 22, 11, 0.08);
+  border-color: rgba(36, 22, 11, 0.52);
+  font-weight: 700;
+}
+
+.parchment-tool-role {
+  border: none;
+  border-right: 1px solid rgba(36, 22, 11, 0.28);
+  padding: 2px 7px 2px 2px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 10px;
+}
+
+.parchment-tool-danger {
+  color: #721d0c;
+  border-color: rgba(124, 34, 16, 0.45);
+}
+
+/* Top-Left Royal Quest List written directly on parchment beneath the resource bar (no background box) */
+.parchment-quest-list {
+  position: fixed;
+  top: 76px;
+  left: 18px;
+  z-index: 14;
+  width: min(312px, calc(100vw - 40px));
+  padding: 2px 0;
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+  outline: none;
+  background: rgba(244, 234, 208, 0);
+  box-shadow: 0 4px 14px rgba(16, 9, 3, 0);
+  color: #140a03;
+  text-shadow:
+    0 1px 0 rgba(246, 237, 214, 0.92),
+    0 0 8px rgba(238, 224, 192, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+  transition:
+    opacity 440ms ease,
+    transform 440ms cubic-bezier(0.22, 0.85, 0.35, 1),
+    background-color 260ms ease,
+    border-color 260ms ease,
+    box-shadow 260ms ease,
+    padding 260ms ease;
+}
+
+.parchment-quest-list[hidden] {
+  display: none;
+}
+
+.parchment-quest-list[data-transition="out"] {
+  opacity: 0;
+  transform: translateY(-7px);
+  pointer-events: none;
+}
+
+.parchment-quest-list[data-transition="in-prep"] {
+  opacity: 0;
+  transform: translateY(9px);
+  transition: none;
+  pointer-events: none;
+}
+
+.parchment-quest-header {
+  font-size: 12.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #241205;
+  padding-bottom: 4px;
+  border-bottom: 1.8px solid rgba(28, 16, 7, 0.56);
+}
+
+.parchment-quest-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.parchment-quest-item {
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  transition: opacity 220ms ease;
+}
+
+.parchment-quest-item[hidden] {
+  display: none;
+}
+
+.parchment-quest-item[data-state="active"] {
+  opacity: 1;
+}
+
+.parchment-quest-item[data-state="locked"] {
+  opacity: 0.52;
+}
+
+.parchment-quest-item[data-state="done"] {
+  opacity: 0.68;
+}
+
+.parchment-quest-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.parchment-quest-check {
+  flex: 0 0 auto;
+  width: 19px;
+  height: 19px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1.8px solid #1b0e05;
+  background: transparent;
+  color: #160b04;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.parchment-quest-item[data-state="done"] .parchment-quest-check {
+  border-color: #1a4014;
+  background: transparent;
+  color: #1a4014;
+}
+
+.parchment-quest-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.parchment-quest-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #140a03;
+  line-height: 1.25;
+}
+
+.parchment-quest-item[data-state="done"] .parchment-quest-title {
+  text-decoration: line-through;
+  color: #463320;
+}
+
+.parchment-quest-hint {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-style: italic;
+  color: #36200d;
+}
+
+.parchment-quest-hint[hidden] {
+  display: none;
+}
+
+.parchment-quest-rewards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.parchment-quest-reward-label {
+  font-size: 11px;
+  font-weight: 700;
+  font-style: italic;
+  color: #3a230e;
+}
+
+.parchment-quest-action-btn {
+  align-self: flex-start;
+  margin-top: 3px;
+  border: none;
+  border-bottom: 1.8px solid #1b0e05;
+  border-radius: 0;
+  background: transparent;
+  color: #140a03;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 800;
+  font-style: italic;
+  padding: 1px 2px;
+  cursor: pointer;
+  transition: opacity 120ms ease, border-bottom-color 120ms ease;
+}
+
+.parchment-quest-action-btn[hidden] {
+  display: none;
+}
+
+.parchment-quest-action-btn:hover,
+.parchment-quest-action-btn:focus-visible {
+  border-bottom-color: #120803;
+  opacity: 0.78;
+  outline: none;
+}
+
+/* Guided UI gating during opening quests + smooth fade-in reveal once starting quests complete */
+.parchment-dock-btn,
+.parchment-dock-pen-slot,
+.parchment-dock-pen-mode-pip,
+.parchment-dock-loop-group {
+  transition:
+    opacity 420ms ease,
+    transform 420ms cubic-bezier(0.22, 0.85, 0.35, 1),
+    width 320ms ease;
+}
+
+.parchment-dock-btn[data-quest-gated="true"],
+.parchment-dock-pen-slot[data-quest-gated="true"],
+.parchment-dock-loop-group[data-quest-gated="true"] {
+  opacity: 0;
+  pointer-events: none;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  transform: translateY(8px) scale(0.84);
+}
+
+.parchment-dock-pen-mode-pip[data-quest-gated="true"] {
+  opacity: 0;
+  transform: scale(0.6);
+  pointer-events: none;
+}
+
+.parchment-dock-btn[data-founding-highlight="true"] {
+  box-shadow: 0 0 0 2px rgba(124, 56, 14, 0.55), 0 0 10px rgba(124, 56, 14, 0.24);
+}
+
+/* Persistent Active Generation Frame & Smooth Floating Active Ink Pen */
+.parchment-active-gen-frame {
+  pointer-events: none;
+  z-index: 6;
+}
+
+@keyframes ink-progress-mishap-jiggle {
+  0% { margin-left: 0; }
+  20% { margin-left: -4px; }
+  45% { margin-left: 4px; }
+  70% { margin-left: -2px; }
+  100% { margin-left: 0; }
+}
+
+@keyframes ink-progress-pen-scribble {
+  0%, 100% { transform: rotate(-6deg) translateY(0); }
+  50% { transform: rotate(7deg) translateY(-1.5px); }
+}
+
+@keyframes inkNibPulse {
+  from {
+    transform: scale(0.75);
+    opacity: 0.45;
+  }
+  to {
+    transform: scale(1.25);
+    opacity: 0.85;
+  }
+}
+
+.parchment-dock-btn[data-pen-busy="true"] {
+  cursor: not-allowed;
+}
+
+.parchment-dock-btn[data-tool="draw"][data-pen-busy="true"] .parchment-dock-icon {
+  opacity: 0.18;
+  transition: opacity 160ms ease;
+}
+
+.parchment-dock-btn[data-tool="draw"]:not([data-pen-busy="true"]) .parchment-dock-icon {
+  opacity: 1;
+  transition: opacity 160ms ease;
+}
+
+#parchment-add-npc-btn[data-pen-busy="true"] {
+  opacity: 0.48;
+}
+
+/* Stationary Main Castle Management Hub (matches NPC inspection folio, zero horizontal scrollbar) */
+.parchment-castle-sheet {
+  max-height: calc(100vh - 140px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.parchment-castle-npc-section {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.parchment-castle-sheet[hidden] {
+  display: none;
+}
+
+.parchment-castle-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(36, 22, 11, 0.24);
+  min-width: 0;
+}
+
+.parchment-castle-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.parchment-castle-section-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #4b3117;
+}
+
+.parchment-castle-scale-pill {
+  padding: 1px 7px;
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  background: rgba(250, 243, 224, 0.85);
+  color: #231409;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.parchment-castle-scale-pill[data-upgraded="true"] {
+  background: rgba(94, 52, 14, 0.14);
+  border-color: rgba(94, 52, 14, 0.65);
+  color: #4b2408;
+}
+
+.parchment-castle-scale-meta {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #3a2410;
+}
+
+.parchment-castle-cost-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.parchment-castle-cost-row[hidden] {
+  display: none;
+}
+
+.parchment-castle-upgrade-btn,
+.parchment-castle-recruit-btn {
+  border: 1.25px solid rgba(36, 22, 11, 0.6);
+  border-radius: 0;
+  background: rgba(36, 22, 11, 0.1);
+  color: #1c1006;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.parchment-castle-recruit-btn {
+  padding: 3px 8px;
+  font-size: 10.5px;
+}
+
+.parchment-castle-upgrade-btn:hover:not(:disabled),
+.parchment-castle-recruit-btn:hover:not(:disabled) {
+  background: rgba(36, 22, 11, 0.2);
+}
+
+.parchment-castle-upgrade-btn:disabled,
+.parchment-castle-recruit-btn:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.parchment-castle-npc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.parchment-castle-npc-list::-webkit-scrollbar {
+  display: none;
+}
+
+.parchment-castle-empty {
+  padding: 8px 6px;
+  font-size: 11px;
+  font-style: italic;
+  color: #5b3e22;
+  border: 1px dashed rgba(36, 22, 11, 0.3);
+  background: rgba(250, 243, 224, 0.45);
+}
+
+.parchment-castle-npc-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 6px;
+  border: 1px solid rgba(36, 22, 11, 0.3);
+  background: rgba(251, 245, 228, 0.72);
+  min-width: 0;
+}
+
+.parchment-castle-npc-thumb {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  border: 1px solid rgba(36, 22, 11, 0.25);
+  background: rgba(244, 234, 206, 0.65);
+  padding: 2px;
+}
+
+.parchment-castle-npc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.parchment-castle-npc-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1e1208;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parchment-castle-npc-role,
+.parchment-castle-npc-loc {
+  font-size: 10px;
+  color: #4f351b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parchment-castle-npc-loc[data-inside="true"] {
+  color: #5b2d0c;
+  font-weight: 700;
+}
+
+.parchment-castle-npc-warn {
+  font-size: 10px;
+  font-weight: 700;
+  color: #842310;
+}
+
+.parchment-castle-npc-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.parchment-castle-mini-btn {
+  border: 1px solid rgba(36, 22, 11, 0.45);
+  border-radius: 0;
+  background: rgba(250, 243, 224, 0.85);
+  color: #211308;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.parchment-castle-mini-btn:hover {
+  background: rgba(36, 22, 11, 0.16);
+}
+
+/* Hand-Inked Camera Reveal / Locate Compass Beacon */
+.parchment-locate-beacon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 15;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.parchment-locate-beacon[hidden] {
+  display: none;
+}
+
+.parchment-locate-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(92, 42, 12, 0.78);
+  transform: translate(-50%, -50%) scale(0.45);
+  opacity: 0;
+}
+
+.parchment-locate-ring--outer {
+  width: 94px;
+  height: 94px;
+  border-style: dashed;
+}
+
+.parchment-locate-ring--inner {
+  width: 56px;
+  height: 56px;
+}
+
+.parchment-locate-beacon[data-active="true"] .parchment-locate-ring--outer {
+  animation: locateRingPulse 1.15s ease-out infinite;
+}
+
+.parchment-locate-beacon[data-active="true"] .parchment-locate-ring--inner {
+  animation: locateRingPulse 1.15s ease-out 0.25s infinite;
+}
+
+@keyframes locateRingPulse {
+  0% {
+    transform: translate(-50%, -50%) scale(0.45);
+    opacity: 0.92;
+  }
+  70% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.42);
+    opacity: 0;
+  }
+}
+
+.parchment-locate-tag {
+  position: absolute;
+  left: 0;
+  top: -54px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border: 1.2px solid rgba(36, 22, 11, 0.65);
+  background: rgba(247, 238, 212, 0.96);
+  color: #1f1208;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 1.5px 1.5px 0 rgba(36, 22, 11, 0.16);
+}
+
+.parchment-item[data-locate-pulse="true"] {
+  filter: drop-shadow(0 0 8px rgba(124, 52, 14, 0.55));
+}
+
+.dev-meta {
+  font-size: 11px;
+  font-style: italic;
+  color: #563a1e;
+  margin-bottom: 4px;
+}
+
+.dev-subtitle {
+  font-size: 11px;
+  font-weight: 700;
+  color: #4b3117;
+  margin-top: 6px;
+}
+
+.dev-summary {
+  margin: 4px 0 6px;
+}
+
+.dev-step-list {
+  margin: 2px 0 6px;
+  padding-left: 18px;
+}
+
+.dev-step-list li {
+  margin-bottom: 3px;
+}
+
+.dev-suggestion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dev-quick-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dev-placed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dev-placed-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 0;
+  border-bottom: 1px solid rgba(36, 22, 11, 0.18);
+  background: transparent;
+}
+
+/* ============================================================================
+ * Main Menu Scene (Bold Default-Font Ink Title, Centered Wavy-Underline Mode
+ * Buttons, Front-Object Knockout Halo, & Zoomed-In Prebuilt Medieval Town)
+ * ========================================================================== */
+
+.main-menu-filter-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* Sibling layer right above #parchment-canvas WITHOUT z-index so
+ * mix-blend-mode: multiply composites directly onto the game's weathered
+ * parchment wallpaper — pure #ffffff front-object cutouts erase overlapping
+ * background ink and vanish seamlessly into the parchment grain. */
+.main-menu-ink-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  mix-blend-mode: multiply;
+  isolation: isolate;
+}
+
+.main-menu-ink-layer[data-leaving="true"],
+.main-menu-overlay-layer[data-leaving="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.main-menu-diorama {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.main-menu-roads-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.main-menu-structure {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.main-menu-structure[data-flip-x="true"] {
+  transform: translate(-50%, -50%) scaleX(-1);
+}
+
+.main-menu-npc {
+  position: absolute;
+  width: clamp(64px, 7.6vw, 108px);
+  transform: translate(-50%, -74%);
+  pointer-events: none;
+  will-change: left, top;
+}
+
+.main-menu-art-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.main-menu-npc-img {
+  transform-origin: 50% 92%;
+}
+
+.main-menu-npc[data-facing="left"] {
+  transform: translate(-50%, -74%) scaleX(-1);
+}
+
+.main-menu-npc[data-moving="true"] .main-menu-npc-img {
+  animation: npc-walk-sway 680ms ease-in-out infinite;
+}
+
+/* Top-Middle Cartographer Title in our default inkish serif font, styled extra bold
+ * with the front-object empty-space cutout halo. */
+.main-menu-title {
+  position: absolute;
+  top: clamp(26px, 6.5vh, 68px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  margin: 0;
+  padding: 8px 20px;
+  color: #140b05;
+  font-family: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+  font-size: clamp(56px, 7.6vw, 108px);
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  line-height: 1.05;
+  white-space: nowrap;
+  -webkit-text-stroke: 1.8px #140b05;
+  paint-order: stroke fill;
+  pointer-events: none;
+  filter: url(#main-menu-front-cutout);
+}
+
+/* Mode Buttons Column centered right in the middle of the screen */
+.main-menu-nav {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(12px, 2.2vh, 22px);
+  pointer-events: auto;
+}
+
+.main-menu-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 20px 14px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #140b05;
+  font-family: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+  font-size: clamp(26px, 3.1vw, 40px);
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  line-height: 1.15;
+  cursor: pointer;
+  opacity: 0.94;
+  filter: url(#main-menu-front-cutout);
+  transition:
+    opacity 140ms ease,
+    transform 130ms ease;
+}
+
+/* Hand-inked wavy calligraphic brush underline (matching chosen middle-bottom dock tools) */
+.main-menu-btn::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 1px;
+  height: 9px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6.8 Q38 1.5 78 5.5 Q99 7.3 117 3.1' fill='none' stroke='%231c1007' stroke-width='2.8' stroke-linecap='round'/%3E%3C/svg%3E");
+  opacity: 0;
+  transform: scaleX(0.58);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease,
+    transform 160ms ease;
+}
+
+.main-menu-btn:hover,
+.main-menu-btn:focus-visible {
+  opacity: 1;
+  transform: translateY(-2px);
+  outline: none;
+}
+
+.main-menu-btn:hover::before,
+.main-menu-btn:focus-visible::before {
+  opacity: 0.98;
+  transform: scaleX(1.04);
+}
+
+.main-menu-btn:active {
+  transform: translateY(0);
+}
+
+/* Bottom-right ambient voice toggle with matching front-object cutout & wavy underline */
+.main-menu-sound-btn {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 200;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 4px 6px 8px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #140b05;
+  cursor: pointer;
+  opacity: 0.86;
+  filter: url(#main-menu-front-cutout);
+  transition:
+    opacity 130ms ease,
+    transform 120ms ease;
+}
+
+.main-menu-sound-btn::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 1px;
+  height: 5px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 6'%3E%3Cpath d='M1 4.2 Q12 1.2 24 3.4 Q30 4.3 35 2.1' fill='none' stroke='%231c1007' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E");
+  opacity: 0;
+  transform: scaleX(0.6);
+  pointer-events: none;
+  transition:
+    opacity 130ms ease,
+    transform 130ms ease;
+}
+
+.main-menu-sound-btn:hover,
+.main-menu-sound-btn:focus-visible {
+  opacity: 1;
+  transform: translateY(-2px);
+  outline: none;
+}
+
+.main-menu-sound-btn:hover::before,
+.main-menu-sound-btn:focus-visible::before {
+  opacity: 0.92;
+  transform: scaleX(1.02);
+}
+
+.main-menu-sound-btn[data-muted="true"] {
+  opacity: 0.62;
+}
+
+/* Bottom-right in-game Exit to Main Menu control (matching Main Menu ink style) */
+.parchment-corner-actions {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.parchment-corner-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 44px;
+  min-width: 44px;
+  padding: 4px 8px 8px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #140b05;
+  font-family: Georgia, "Times New Roman", "Palatino Linotype", serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  opacity: 0.86;
+  filter: drop-shadow(0 0 2px rgba(244, 234, 208, 0.94))
+    drop-shadow(0 0 5px rgba(240, 228, 198, 0.72));
+  transition:
+    opacity 130ms ease,
+    transform 120ms ease;
+}
+
+.parchment-corner-btn-label {
+  line-height: 1;
+}
+
+.parchment-corner-btn::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 1px;
+  height: 5px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 6'%3E%3Cpath d='M1 4.2 Q12 1.2 24 3.4 Q30 4.3 35 2.1' fill='none' stroke='%231c1007' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E");
+  opacity: 0;
+  transform: scaleX(0.6);
+  pointer-events: none;
+  transition:
+    opacity 130ms ease,
+    transform 130ms ease;
+}
+
+.parchment-corner-btn:hover,
+.parchment-corner-btn:focus-visible {
+  opacity: 1;
+  transform: translateY(-2px);
+  outline: none;
+}
+
+.parchment-corner-btn:hover::before,
+.parchment-corner-btn:focus-visible::before {
+  opacity: 0.92;
+  transform: scaleX(1.02);
+}
+
+.parchment-corner-btn:active {
+  transform: translateY(0);
+}
+
+/* Non-multiplied overlay layer for solid-paper NPC speech bubbles & transient status */
+.main-menu-overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.main-menu-speech-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.main-menu-speech-bubble {
+  transform: translate(-50%, -100%);
+  transition: opacity 160ms ease;
+}
+
+.main-menu-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 6px 14px;
+  border: 1.4px solid #24160b;
+  outline: 1px solid rgba(36, 22, 11, 0.2);
+  outline-offset: -3.5px;
+  background: #f6ecd2;
+  color: #1c1006;
+  font-family: Georgia, "Palatino Linotype", "Book Antiqua", serif;
+  font-size: 12.5px;
+  font-style: italic;
+  font-weight: 600;
+  text-align: center;
+  box-shadow:
+    0 4px 14px rgba(18, 10, 4, 0.24),
+    1.5px 2px 0 rgba(36, 22, 11, 0.22);
+  pointer-events: none;
+}
+
+.main-menu-notice[hidden] {
+  display: none !important;
+}
+
+.dev-placed-row-selected {
+  border-bottom-color: rgba(36, 22, 11, 0.55);
+  background: rgba(36, 22, 11, 0.08);
+}
+
+.dev-placed-select {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: #211308;
+  font-family: inherit;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 2px 2px;
+}
+
+.dev-svg-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border-radius: 0;
+  border: 1px solid rgba(36, 22, 11, 0.28);
+  background: #e7d9b8;
+  max-height: 220px;
+  overflow: hidden;
+}
+
+.dev-svg-preview img {
+  max-width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+}
+
+.dev-json-details {
+  margin-top: 6px;
+}
+
+.dev-json-details summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: #4b3117;
+}
+
+.dev-json-pre {
+  margin: 4px 0 0;
+  padding: 7px;
+  max-height: 180px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 0;
+  border: 1px solid rgba(36, 22, 11, 0.22);
+  background: rgba(36, 22, 11, 0.05);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+}
+
+.dev-json-pre::-webkit-scrollbar {
+  display: none;
+}
+
+/* ===== City Builder tray (Sims-style build menu) ===== */
+.parchment-build-tray{position:absolute;left:50%;bottom:78px;transform:translateX(-50%);width:min(980px,94%);z-index:60;background:#f6ecd6;border:2px solid #3a2410;border-radius:12px;box-shadow:0 8px 24px rgba(40,22,6,.45),inset 0 0 0 2px rgba(176,132,58,.45);padding:8px 10px 10px;font-family:inherit;color:#2a1a0a}
+.parchment-build-tray[hidden]{display:none!important}
+.parchment-build-header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:6px}
+.parchment-build-tabs{display:flex;flex-wrap:wrap;gap:4px}
+.parchment-build-tab{border:1px solid #6b4a1e;background:#ead9b3;color:#2a1a0a;border-radius:8px;padding:3px 9px;font-size:12px;cursor:pointer}
+.parchment-build-tab[data-active="true"]{background:#3a2410;color:#f6ecd6;border-color:#b0843a}
+.parchment-build-search-wrap{display:flex;gap:6px;align-items:center}
+.parchment-build-search-input{border:1px solid #6b4a1e;background:#fbf5e6;border-radius:8px;padding:3px 8px;font-size:12px;width:190px}
+.parchment-build-stamp-pill{background:#b0843a;color:#fff8e6;border-radius:999px;padding:2px 10px;font-size:11px;white-space:nowrap}
+.parchment-build-stamp-pill[hidden]{display:none}
+.parchment-build-close{border:1px solid #6b4a1e;background:#ead9b3;border-radius:50%;width:24px;height:24px;cursor:pointer;line-height:1}
+.parchment-build-strip{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 6px}
+.parchment-build-card{position:relative;flex:0 0 108px;display:flex;flex-direction:column;align-items:center;gap:2px;border:1.5px solid #6b4a1e;background:#fbf5e6;border-radius:10px;padding:6px 4px;cursor:pointer;color:#2a1a0a}
+.parchment-build-card:hover{background:#fff6dc}
+.parchment-build-card[data-selected="true"]{outline:3px solid #b0843a;background:#fff0c4}
+.parchment-build-card[data-affordable="false"]{opacity:.62}
+.parchment-build-card[data-locked="true"]{opacity:.35;filter:grayscale(.8)}
+.parchment-build-card-thumb{width:64px;height:64px;object-fit:contain}
+.parchment-build-card-title{font-size:11px;font-weight:600;text-align:center;line-height:1.1}
+.parchment-build-card-meta{font-size:10px;opacity:.75}
+.parchment-build-card-cost{font-size:10px;color:#7a4a10}
+.parchment-build-fav-btn{position:absolute;top:2px;right:5px;font-size:13px;color:#b0843a}
+@keyframes parchment-ghost-pulse{0%,100%{opacity:.42}50%{opacity:.78}}
+.parchment-build-ghost{position:absolute;pointer-events:none;transform:translate(-50%,-50%);animation:parchment-ghost-pulse 1.6s ease-in-out infinite;z-index:55}
+.parchment-build-ghost[hidden]{display:none}
+.parchment-build-ghost[data-valid="false"]{filter:sepia(1) saturate(6) hue-rotate(-50deg)}
+.parchment-upgrade-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 8px;border-bottom:1px dashed rgba(58,36,16,.35)}
+.parchment-upgrade-bar[hidden]{display:none}
+.parchment-upgrade-info{font-size:12px;font-weight:600;color:#3a2410}
+.parchment-upgrade-btn{border:1px solid #6b4a1e;background:#ead9b3;color:#2a1a0a;border-radius:8px;padding:3px 9px;font-size:11px;cursor:pointer}
+.parchment-upgrade-btn:hover:not(:disabled){background:#3a2410;color:#f6ecd6}
+.parchment-upgrade-btn:disabled{opacity:.5;cursor:default}
