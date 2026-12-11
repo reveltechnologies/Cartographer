@@ -270,6 +270,10 @@ export function installFloatingTooltip(
   };
 
   const onPointerMove = (ev: PointerEvent): void => {
+    if (ev.pointerType === "touch") {
+      if (activeEl) hide();
+      return;
+    }
     // Do not show hover tooltips while actively dragging with a mouse button pressed.
     if (ev.buttons !== 0) {
       if (activeEl) hide();
@@ -284,6 +288,9 @@ export function installFloatingTooltip(
   };
 
   const onPointerOver = (ev: PointerEvent): void => {
+    if (ev.pointerType === "touch") {
+      return;
+    }
     if (ev.buttons !== 0) {
       return;
     }

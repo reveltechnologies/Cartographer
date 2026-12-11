@@ -17,6 +17,7 @@ import {
   type SerializedParchmentItem,
 } from "./gameSaveStore";
 import { EXIT_MENU_ICON_SVG } from "./mainMenuData";
+import { isCompactMobileViewport, isTouchDevice } from "./platform";
 import {
   classifyCreationCategory,
   formatStructureLabel,
@@ -1300,10 +1301,31 @@ export function createParchmentLayer({
 
   toolDock.append(toolRadioGroup, globalLoopGroup);
 
-  // Bottom-right hand-inked game controls (Exit to Main Menu)
+  // Bottom-right hand-inked game controls (Mobile Zoom +/- & Exit to Main Menu)
   const cornerActions = document.createElement("div");
   cornerActions.className = "parchment-corner-actions";
   cornerActions.setAttribute("aria-label", "Game menu controls");
+
+  const mobileZoomGroup = document.createElement("div");
+  mobileZoomGroup.className = "parchment-mobile-zoom";
+  mobileZoomGroup.setAttribute("role", "group");
+  mobileZoomGroup.setAttribute("aria-label", "Map zoom controls");
+  mobileZoomGroup.hidden = !isTouchDevice();
+
+  const mobileZoomInBtn = document.createElement("button");
+  mobileZoomInBtn.type = "button";
+  mobileZoomInBtn.className = "parchment-mobile-zoom-btn";
+  mobileZoomInBtn.textContent = "+";
+  mobileZoomInBtn.setAttribute("aria-label", "Zoom in");
+
+  const mobileZoomOutBtn = document.createElement("button");
+  mobileZoomOutBtn.type = "button";
+  mobileZoomOutBtn.className = "parchment-mobile-zoom-btn";
+  mobileZoomOutBtn.textContent = "−";
+  mobileZoomOutBtn.setAttribute("aria-label", "Zoom out");
+
+  mobileZoomGroup.append(mobileZoomInBtn, mobileZoomOutBtn);
+  mobileZoomGroup.addEventListener("pointerdown", (ev) => ev.stopPropagation());
 
   const exitMenuBtn = document.createElement("button");
   exitMenuBtn.type = "button";
@@ -1319,7 +1341,7 @@ export function createParchmentLayer({
     "top",
   );
 
-  cornerActions.append(exitMenuBtn);
+  cornerActions.append(mobileZoomGroup, exitMenuBtn);
 
   // Quiet background-free scale caption above the dock when zoomed into Regional or World-Map scale.
   const zoomTierCaption = document.createElement("div");
@@ -2295,6 +2317,20 @@ export function createParchmentLayer({
   const questHeader = document.createElement("div");
   questHeader.className = "parchment-quest-header parchment-title-with-icon";
   setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
+  const questToggleChevron = document.createElement("span");
+  questToggleChevron.className = "parchment-quest-chevron";
+  questToggleChevron.textContent = "▾";
+  questToggleChevron.setAttribute("aria-hidden", "true");
+  questHeader.appendChild(questToggleChevron);
+  questHeader.addEventListener("click", (ev) => {
+    if (!isCompactMobileViewport()) {
+      return;
+    }
+    ev.stopPropagation();
+    const collapsed = questPanel.dataset["collapsed"] === "true";
+    questPanel.dataset["collapsed"] = collapsed ? "false" : "true";
+    questToggleChevron.textContent = collapsed ? "▾" : "▸";
+  });
 
   const questItemsList = document.createElement("ol");
   questItemsList.className = "parchment-quest-items";
@@ -2361,18 +2397,24 @@ export function createParchmentLayer({
     body.appendChild(row);
   };
 
+  const touchUi = isTouchDevice();
+
   // Chapter I: Camera & Map Navigation Controls
   const questPanRow = makeQuestItemRow(
     "pan-map",
     "Pan the Map",
-    "Hold right-click and drag to explore",
+    touchUi
+      ? "Drag the map with one finger to explore"
+      : "Hold right-click and drag to explore",
   );
   appendQuestRewardChips(questPanRow.body, QUEST_PAN_REWARD);
 
   const questZoomRow = makeQuestItemRow(
     "zoom-map",
     "Zoom In & Out",
-    "Scroll the mouse wheel to discover the borders",
+    touchUi
+      ? "Pinch with two fingers or tap + / − to zoom"
+      : "Scroll the mouse wheel to discover the borders",
   );
   appendQuestRewardChips(questZoomRow.body, QUEST_ZOOM_REWARD);
 
@@ -2380,7 +2422,9 @@ export function createParchmentLayer({
   const questCastleRow = makeQuestItemRow(
     "build-castle",
     "Build the Main Castle",
-    "Drag on the parchment with the ink pen",
+    touchUi
+      ? "Pick a Castle from Build Menu, then tap the map"
+      : "Pick a Castle from Build Menu, then click the map",
     "badge-star",
   );
   appendQuestRewardChips(questCastleRow.body, QUEST_CASTLE_REWARD);
@@ -2393,7 +2437,9 @@ export function createParchmentLayer({
   const questTownNameRow = makeQuestItemRow(
     "name-town",
     "Name Your Town",
-    "Select your Main Castle and click the Rename quill",
+    touchUi
+      ? "Tap your Main Castle and tap the Rename quill"
+      : "Select your Main Castle and click the Rename quill",
     "action-rename",
   );
   appendQuestRewardChips(questTownNameRow.body, QUEST_TOWN_NAME_REWARD);
@@ -2408,7 +2454,9 @@ export function createParchmentLayer({
   const questRulerRow = makeQuestItemRow(
     "create-ruler",
     "Create a Ruler (King / Queen)",
-    "Click Crown Ruler or select your Castle",
+    touchUi
+      ? "Tap Crown Ruler or select your Castle"
+      : "Click Crown Ruler or select your Castle",
     "badge-crown",
   );
   appendQuestRewardChips(questRulerRow.body, QUEST_RULER_REWARD);
@@ -2424,19 +2472,25 @@ export function createParchmentLayer({
   const questInspectRow = makeQuestItemRow(
     "inspect-object",
     "Inspect Castle or Ruler",
-    "Select an object with the pointer tool",
+    touchUi
+      ? "Tap any building or villager to inspect"
+      : "Select an object with the pointer tool",
     "action-inspect",
   );
   const questPenModesRow = makeQuestItemRow(
     "pen-modes",
     "Switch Ink Pen Modes",
-    "Click the ink pen for Structure, Road & Nature",
+    touchUi
+      ? "Tap the ink pen for Structure, Road & Nature"
+      : "Click the ink pen for Structure, Road & Nature",
     "pen-road",
   );
   const questCraftRow = makeQuestItemRow(
     "road-or-redraw",
     "Lay a Road or Redraw",
-    "Trace a Road path or click Redraw on a building",
+    touchUi
+      ? "Trace a Road path with your finger"
+      : "Trace a Road path or click Redraw on a building",
   );
   const QUEST_MASTERY_REWARD: Readonly<ResourceBundle> = {
     ink: 10,
@@ -2602,6 +2656,29 @@ export function createParchmentLayer({
   buildGhostEl.className = "parchment-build-ghost";
   buildGhostEl.hidden = true;
   stage.appendChild(buildGhostEl);
+
+  // Compact top-center placement banner so mobile players can see the whole map while stamping.
+  const placementBarEl = document.createElement("div");
+  placementBarEl.id = "parchment-placement-bar";
+  placementBarEl.className = "parchment-placement-bar";
+  placementBarEl.hidden = true;
+  placementBarEl.setAttribute("role", "status");
+  const placementThumbEl = document.createElement("img");
+  placementThumbEl.className = "parchment-placement-thumb";
+  placementThumbEl.alt = "";
+  const placementTextEl = document.createElement("span");
+  placementTextEl.className = "parchment-placement-text";
+  const placementMenuBtn = document.createElement("button");
+  placementMenuBtn.type = "button";
+  placementMenuBtn.className = "parchment-placement-btn";
+  placementMenuBtn.textContent = "Build Menu";
+  const placementDoneBtn = document.createElement("button");
+  placementDoneBtn.type = "button";
+  placementDoneBtn.className = "parchment-placement-btn parchment-placement-btn--done";
+  placementDoneBtn.textContent = "Done";
+  placementBarEl.append(placementThumbEl, placementTextEl, placementMenuBtn, placementDoneBtn);
+  placementBarEl.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  stage.appendChild(placementBarEl);
 
   const buildTrayEl = document.createElement("section");
   buildTrayEl.id = "parchment-build-tray";
@@ -7287,12 +7364,43 @@ export function createParchmentLayer({
         activeBuildItem = activeBuildItem?.id === item.id ? null : item;
         if (!activeBuildItem) {
           buildGhostEl.hidden = true;
+        } else if (isCompactMobileViewport()) {
+          // On compact/mobile screens, auto-collapse the tray so the entire map is clear for tapping to place.
+          closeBuildTray();
         }
         syncBuildTrayUi();
+        syncPlacementBarUi();
       });
       buildStripEl.appendChild(card);
     }
   };
+
+  const syncPlacementBarUi = (): void => {
+    if (!activeBuildItem || activeTool !== "draw" || (buildTrayOpen && !isCompactMobileViewport())) {
+      placementBarEl.hidden = true;
+      return;
+    }
+    placementThumbEl.src = activeBuildItem.spec.assetPath;
+    placementTextEl.textContent = touchUi
+      ? `Tap map to place ${activeBuildItem.spec.name}`
+      : `Click map to place ${activeBuildItem.spec.name}`;
+    placementMenuBtn.hidden = buildTrayOpen;
+    placementBarEl.hidden = false;
+  };
+
+  placementMenuBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openBuildTray();
+    syncPlacementBarUi();
+  });
+
+  placementDoneBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    activeBuildItem = null;
+    buildGhostEl.hidden = true;
+    syncBuildTrayUi();
+    syncPlacementBarUi();
+  });
 
   const openBuildTray = (
     tab?: BuildTabId,
@@ -7310,12 +7418,14 @@ export function createParchmentLayer({
     buildTrayOpen = true;
     buildTrayEl.hidden = false;
     syncBuildTrayUi();
+    syncPlacementBarUi();
   };
 
   const closeBuildTray = (): void => {
     buildTrayOpen = false;
     buildTrayEl.hidden = true;
     buildGhostEl.hidden = true;
+    syncPlacementBarUi();
   };
 
   const updateBuildGhostAtScreen = (sx: number, sy: number): void => {
@@ -7446,6 +7556,7 @@ export function createParchmentLayer({
         setTool("select");
       } else {
         syncBuildTrayUi();
+        syncPlacementBarUi();
       }
       showStatusMessage(`Placed ${item.spec.name}.`, "info", 2400);
       return true;
@@ -7565,6 +7676,7 @@ export function createParchmentLayer({
       activeBuildItem = null;
       buildGhostEl.hidden = true;
       closeBuildTray();
+      syncPlacementBarUi();
     }
     // Always clear town-founding / continent-tracing ghost visuals when switching bottom tools!
     townHoverPreview = undefined;
@@ -8344,7 +8456,9 @@ export function createParchmentLayer({
     if (!result.alreadyUnlocked) {
       const rule = SCALE_RULES[scale];
       showStatusMessage(
-        `Realm elevated to ${rule.label} scale! Boundary expanded — right-click drag to pan & scroll to zoom across your ${rule.label}.`,
+        touchUi
+          ? `Realm elevated to ${rule.label} scale! Boundary expanded — drag to pan & pinch to zoom across your ${rule.label}.`
+          : `Realm elevated to ${rule.label} scale! Boundary expanded — right-click drag to pan & scroll to zoom across your ${rule.label}.`,
         "info",
         5200,
       );
@@ -11363,42 +11477,20 @@ export function createParchmentLayer({
   });
 
 
-  // --- Empty parchment pointer handlers: click to deselect / select town or continent, drag in Draw mode ---
-  const onArtLayerPointerDown = (event: PointerEvent): void => {
-    const tgt = event.target;
-    const isSurfaceTarget =
-      tgt === artLayer ||
-      tgt === worldPlane ||
-      tgt === roadsSvgLayer ||
-      tgt === boundarySvgLayer ||
-      tgt === townsSvgLayer ||
-      tgt === continentsSvgLayer ||
-      (tgt instanceof SVGElement &&
-        (townsSvgLayer.contains(tgt) || continentsSvgLayer.contains(tgt)));
-    if (!isSurfaceTarget) {
-      return;
-    }
-    if (event.button !== 0) {
-      return;
-    }
-    if (penSubmenuOpen) {
-      setPenSubmenuOpen(false);
-    }
-    if (pendingRoad?.generating) {
-      return;
-    }
-
-
+  // --- Empty parchment pointer handlers: click/tap to deselect / select town or continent / stamp, drag in Draw mode ---
+  const handleSurfaceTap = (
+    tgt: EventTarget | null,
+    clientX: number,
+    clientY: number,
+    pointerId: number,
+  ): void => {
     const stageRect = stage.getBoundingClientRect();
-    const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
-    const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const x = clamp(clientX - stageRect.left, 0, stageRect.width);
+    const y = clamp(clientY - stageRect.top, 0, stageRect.height);
     const startWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
 
     if (activeTool !== "draw" || isCameraTutorialActive()) {
       const clickZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
-      // At World-Map ("world") zoom where continents are clickable:
-      // Clicking ANYWHERE inside a charted continent (even over a town inside it!) opens the Continent UI!
-      // In Erase mode, clicking a continent opens the delete confirmation dialog.
       if (
         (activeTool === "select" || activeTool === "erase") &&
         !isCameraTutorialActive() &&
@@ -11416,15 +11508,12 @@ export function createParchmentLayer({
           } else {
             selectContinent(hitContinent.id);
             if (adjustingContinentId === hitContinent.id) {
-              startContinentMoveDrag(hitContinent, event.pointerId, event.clientX, event.clientY);
+              startContinentMoveDrag(hitContinent, pointerId, clientX, clientY);
             }
           }
           return;
         }
       }
-      // At Regional ("overview") zoom (or World zoom before any continent covers a town),
-      // clicking inside a town selects the whole town (or triggers town deletion in Erase mode!).
-      // At Town ("detail") zoom, clicking empty space inside or outside a town acts purely as empty space.
       if (
         (activeTool === "select" || activeTool === "erase") &&
         !isCameraTutorialActive() &&
@@ -11445,7 +11534,7 @@ export function createParchmentLayer({
           } else {
             selectTown(hitTown.id);
             if (adjustingTownId === hitTown.id) {
-              startTownMoveDrag(hitTown, event.pointerId, event.clientX, event.clientY);
+              startTownMoveDrag(hitTown, pointerId, clientX, clientY);
             }
           }
           return;
@@ -11458,16 +11547,6 @@ export function createParchmentLayer({
       return;
     }
 
-    if (false) {
-      showStatusMessage(
-        "Ink pen is currently drawing — wait for it to return before starting a new drawing.",
-        "info",
-        3000,
-      );
-      return;
-    }
-
-    // Prevent starting any road trace, town founding, continent coastline, or region drawing outside the active level boundary.
     if (!isPointInsideLevelBoundary(startWorld.x, startWorld.y, targetBoundary, 0.004)) {
       showStatusMessage(
         `Stay inside your ${getWorldStageLabel(realmState.worldStage)} boundary — upgrade at your Main Town to expand.`,
@@ -11477,7 +11556,6 @@ export function createParchmentLayer({
       return;
     }
 
-    // Enforce zoom-tier native painting behavior: smaller town tools don't paint in Regional/World view!
     const currentZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
     const tierCheck = checkPenModeForZoomTier(
       activePenMode,
@@ -11493,7 +11571,6 @@ export function createParchmentLayer({
       return;
     }
 
-    // Found Town Pen Mode: validate strict max level-2 clearance against all existing towns and boundary.
     if (activePenMode === "town") {
       selectItem(null);
       selectTown(null);
@@ -11518,6 +11595,116 @@ export function createParchmentLayer({
         return;
       }
       openTownFoundConfirm(startWorld.x, startWorld.y, check);
+      return;
+    }
+
+    if (activeBuildItem) {
+      void placeActiveBuildItemAtWorld(activeBuildItem, startWorld.x, startWorld.y);
+      return;
+    }
+    openBuildTray();
+    showStatusMessage(
+      isTouchDevice()
+        ? "Pick a building or villager from the Build Menu below, then tap the map to place it."
+        : "Pick a building or villager from the Build Menu below, then click the map to place it.",
+      "info",
+      2800,
+    );
+  };
+
+  let pendingTouchTap:
+    | {
+      pointerId: number;
+      clientX: number;
+      clientY: number;
+      target: EventTarget | null;
+      cancelled: boolean;
+    }
+    | undefined;
+
+  const isTouchPathTracingMode = (): boolean =>
+    activeTool === "draw" &&
+    !isCameraTutorialActive() &&
+    (activePenMode === "road" || activePenMode === "continent");
+
+  const onArtLayerPointerDown = (event: PointerEvent): void => {
+    const tgt = event.target;
+    const isSurfaceTarget =
+      tgt === artLayer ||
+      tgt === worldPlane ||
+      tgt === roadsSvgLayer ||
+      tgt === boundarySvgLayer ||
+      tgt === townsSvgLayer ||
+      tgt === continentsSvgLayer ||
+      (tgt instanceof SVGElement &&
+        (townsSvgLayer.contains(tgt) || continentsSvgLayer.contains(tgt)));
+    if (!isSurfaceTarget) {
+      return;
+    }
+    if (event.button !== 0) {
+      return;
+    }
+    if (penSubmenuOpen) {
+      setPenSubmenuOpen(false);
+    }
+    if (pendingRoad?.generating) {
+      return;
+    }
+
+    // On touch devices, defer non-tracing taps to pointerup so 1-finger drag pans smoothly
+    // and 2-finger pinch-to-zoom never triggers accidental stamps or menu popups.
+    if (event.pointerType === "touch" && !isTouchPathTracingMode()) {
+      if (touchPointers.size === 0) {
+        pendingTouchTap = {
+          pointerId: event.pointerId,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          target: tgt,
+          cancelled: false,
+        };
+      } else {
+        pendingTouchTap = undefined;
+      }
+      return;
+    }
+
+    const stageRect = stage.getBoundingClientRect();
+    const x = clamp(event.clientX - stageRect.left, 0, stageRect.width);
+    const y = clamp(event.clientY - stageRect.top, 0, stageRect.height);
+    const startWorld = screenToWorldNorm(x, y, camera, stageRect.width, stageRect.height);
+
+    if (
+      activeTool !== "draw" ||
+      isCameraTutorialActive() ||
+      (activePenMode !== "road" && activePenMode !== "continent")
+    ) {
+      handleSurfaceTap(tgt, event.clientX, event.clientY, event.pointerId);
+      return;
+    }
+
+    // Prevent starting any road trace or continent coastline outside the active level boundary.
+    if (!isPointInsideLevelBoundary(startWorld.x, startWorld.y, targetBoundary, 0.004)) {
+      showStatusMessage(
+        `Stay inside your ${getWorldStageLabel(realmState.worldStage)} boundary — upgrade at your Main Town to expand.`,
+        "warning",
+        3400,
+      );
+      return;
+    }
+
+    // Enforce zoom-tier native painting behavior: smaller town tools don't paint in Regional/World view!
+    const currentZoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const tierCheck = checkPenModeForZoomTier(
+      activePenMode,
+      currentZoomTier,
+      realmState.worldStage,
+    );
+    if (!tierCheck.allowed) {
+      showStatusMessage(
+        tierCheck.reason || "Switch pen mode or zoom into Town view for this tool.",
+        "warning",
+        4600,
+      );
       return;
     }
 
@@ -11585,22 +11772,16 @@ export function createParchmentLayer({
       artLayer.setPointerCapture(event.pointerId);
       return;
     }
-
-    if (activeBuildItem) {
-      void placeActiveBuildItemAtWorld(activeBuildItem, startWorld.x, startWorld.y);
-      return;
-    }
-    openBuildTray();
-    showStatusMessage(
-      "Pick a building or villager from the Build Menu below, then click the map to place it.",
-      "info",
-      2800,
-    );
-    return;
   };
 
   const onArtLayerPointerMove = (event: PointerEvent): void => {
-    if (activeTool === "draw" && activeBuildItem && !roadTraceState && !continentTraceState) {
+    if (
+      event.pointerType !== "touch" &&
+      activeTool === "draw" &&
+      activeBuildItem &&
+      !roadTraceState &&
+      !continentTraceState
+    ) {
       const ghostRect = stage.getBoundingClientRect();
       updateBuildGhostAtScreen(
         clamp(event.clientX - ghostRect.left, 0, ghostRect.width),
@@ -11820,7 +12001,7 @@ export function createParchmentLayer({
     }
     return Boolean(
       target.closest(
-        ".parchment-npc-sheet, .parchment-build-tray, .parchment-tool-dock, .parchment-pen-submenu, .parchment-road-controls, .parchment-realm-dock, .parchment-realm-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
+        ".parchment-npc-sheet, .parchment-build-tray, .parchment-placement-bar, .parchment-mobile-zoom, .parchment-corner-actions, .parchment-tool-dock, .parchment-pen-submenu, .parchment-road-controls, .parchment-realm-dock, .parchment-realm-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
       ),
     );
   };
@@ -11838,7 +12019,9 @@ export function createParchmentLayer({
     target === townsSvgLayer ||
     target === continentsSvgLayer ||
     target === boundarySvgLayer ||
-    target === roadsSvgLayer;
+    target === roadsSvgLayer ||
+    (target instanceof SVGElement &&
+      (townsSvgLayer.contains(target) || continentsSvgLayer.contains(target)));
 
   const onStagePointerDownCamera = (event: PointerEvent): void => {
     if (event.pointerType === "touch") {
@@ -11847,6 +12030,7 @@ export function createParchmentLayer({
       }
       touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (touchPointers.size === 2) {
+        pendingTouchTap = undefined;
         cameraPanState = undefined;
         roadTraceState = undefined;
         continentTraceState = undefined;
@@ -11863,7 +12047,7 @@ export function createParchmentLayer({
       }
       if (
         touchPointers.size === 1 &&
-        activeTool === "select" &&
+        !isTouchPathTracingMode() &&
         isTouchPanSurface(event.target)
       ) {
         if (penSubmenuOpen) {
@@ -11876,7 +12060,6 @@ export function createParchmentLayer({
           originCamera: { ...camera },
           moved: false,
         };
-        stage.dataset["panning"] = "true";
       }
       return;
     }
@@ -11962,8 +12145,16 @@ export function createParchmentLayer({
     const dx = event.clientX - cameraPanState.startClientX;
     const dy = event.clientY - cameraPanState.startClientY;
     const distPx = Math.hypot(dx, dy);
-    if (!cameraPanState.moved && distPx >= 2) {
+    const moveThreshold = event.pointerType === "touch" ? 10 : 2;
+    if (!cameraPanState.moved) {
+      if (distPx < moveThreshold) {
+        return;
+      }
       cameraPanState.moved = true;
+      stage.dataset["panning"] = "true";
+      if (pendingTouchTap && pendingTouchTap.pointerId === event.pointerId) {
+        pendingTouchTap.cancelled = true;
+      }
     }
     if (!questPanDone && distPx >= 24) {
       questPanDone = true;
@@ -11985,22 +12176,52 @@ export function createParchmentLayer({
   };
 
   const endCameraPan = (event: PointerEvent): void => {
+    let tapToFire:
+      | { target: EventTarget | null; clientX: number; clientY: number; pointerId: number }
+      | undefined;
+
     if (event.pointerType === "touch") {
       touchPointers.delete(event.pointerId);
       if (touchPointers.size < 2) {
         pinchState = undefined;
       }
+      if (pendingTouchTap && pendingTouchTap.pointerId === event.pointerId) {
+        const tap = pendingTouchTap;
+        pendingTouchTap = undefined;
+        const wasDragged =
+          cameraPanState?.pointerId === event.pointerId && cameraPanState.moved;
+        if (event.type === "pointerup" && !tap.cancelled && !wasDragged) {
+          tapToFire = {
+            target: tap.target,
+            clientX: tap.clientX,
+            clientY: tap.clientY,
+            pointerId: tap.pointerId,
+          };
+        }
+      }
       if (touchPointers.size === 0 && !cameraPanState) {
         delete stage.dataset["panning"];
       }
     }
-    if (!cameraPanState || cameraPanState.pointerId !== event.pointerId) {
-      return;
+
+    if (cameraPanState && cameraPanState.pointerId === event.pointerId) {
+      const didMove = cameraPanState.moved;
+      cameraPanState = undefined;
+      delete stage.dataset["panning"];
+      if (didMove) {
+        const { width: stageW, height: stageH } = getStageSize();
+        applyCameraAndOverlays(stageW, stageH, { isInteractiveMotion: false });
+      }
     }
-    cameraPanState = undefined;
-    delete stage.dataset["panning"];
-    const { width: stageW, height: stageH } = getStageSize();
-    applyCameraAndOverlays(stageW, stageH, { isInteractiveMotion: false });
+
+    if (tapToFire) {
+      handleSurfaceTap(
+        tapToFire.target,
+        tapToFire.clientX,
+        tapToFire.clientY,
+        tapToFire.pointerId,
+      );
+    }
   };
 
   const onStageContextMenu = (event: MouseEvent): void => {
@@ -12052,6 +12273,39 @@ export function createParchmentLayer({
       syncFoundingBanner();
     }
   };
+
+  const stepZoomByFactor = (factor: number): void => {
+    if (penSubmenuOpen) {
+      setPenSubmenuOpen(false);
+    }
+    const { width: stageW, height: stageH } = getStageSize();
+    targetCamera = zoomCameraAtScreenPoint(
+      targetCamera,
+      factor,
+      stageW * 0.5,
+      stageH * 0.5,
+      stageW,
+      stageH,
+      targetBoundary,
+      getActiveOuterMargin(),
+    );
+    ensureCameraLoopRunning();
+    scheduleZoomedRasterRefresh();
+    if (!questZoomDone) {
+      questZoomDone = true;
+      syncFoundingBanner();
+    }
+  };
+
+  mobileZoomInBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    stepZoomByFactor(1.28);
+  });
+
+  mobileZoomOutBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    stepZoomByFactor(1 / 1.28);
+  });
 
   stage.addEventListener("pointerdown", onStagePointerDownCamera);
   window.addEventListener("pointermove", onWindowPointerMoveCamera);
@@ -13191,6 +13445,7 @@ export function createParchmentLayer({
     buildingInspector.remove();
     cornerActions.remove();
     buildTrayEl.remove();
+    placementBarEl.remove();
     buildGhostEl.remove();
   };
 

@@ -15,6 +15,11 @@ import {
   createParchmentLayer,
   type ParchmentLayerController,
 } from "./parchmentLayer";
+import {
+  isNativeMobileApp,
+  isTouchDevice,
+  lockLandscapeOrientation,
+} from "./platform";
 
 function readStoredVoiceMuted(): boolean {
   try {
@@ -33,6 +38,11 @@ function writeStoredVoiceMuted(muted: boolean): void {
 }
 
 function boot(): void {
+  if (isNativeMobileApp() || isTouchDevice()) {
+    document.documentElement.dataset["mobile"] = "true";
+    lockLandscapeOrientation();
+  }
+
   const stage = document.getElementById("stage");
   const canvas = document.getElementById("parchment-canvas");
   const fullscreenButton = document.getElementById("fullscreen-toggle");

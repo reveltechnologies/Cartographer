@@ -1,6 +1,6 @@
 {
   "name": "cartographer",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Draw a living map on weathered parchment, design custom NPCs, and script their loops as you rule a growing world.",
   "type": "module",

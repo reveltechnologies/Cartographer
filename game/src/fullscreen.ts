@@ -1,3 +1,4 @@
+import { isNativeMobileApp, isTouchDevice } from "./platform";
 import { createInkIconElement } from "./uiIcons";
 
 interface WebkitDocument extends Document {
@@ -75,6 +76,18 @@ export function setupFullscreenControl({
   target = document.documentElement,
 }: FullscreenControlOptions): () => void {
   const desktopWindow = window.cartographerWindow;
+  // Mobile / native Android games run natively fullscreen and must never show a fullscreen toggle button.
+  if (!desktopWindow && (isNativeMobileApp() || isTouchDevice())) {
+    button.hidden = true;
+    button.style.display = "none";
+    notice.hidden = true;
+    const corner = button.closest<HTMLElement>(".hud-corner");
+    if (corner) {
+      corner.hidden = true;
+      corner.style.display = "none";
+    }
+    return () => {};
+  }
   let noticeTimer: number | undefined;
   let hideTimer: number | undefined;
 

@@ -4615,34 +4615,178 @@ html, body, .stage {
   -webkit-tap-highlight-color: transparent;
 }
 
+.stage,
+#parchment-canvas,
+.parchment-art-layer,
+.parchment-world-plane,
+.parchment-item {
+  touch-action: none;
+}
+
+html[data-mobile="true"] .hud-corner,
+html[data-mobile="true"] #fullscreen-toggle {
+  display: none !important;
+}
+
 .parchment-build-strip {
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
 }
 
-@media (max-width: 768px), (pointer: coarse) {
+/* Compact hand-inked placement pill shown while stamping on mobile/compact screens */
+.parchment-placement-bar {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 28px);
+  padding: 5px 10px 5px 8px;
+  background: #f6ecd6;
+  border: 1.6px solid #3a2410;
+  border-radius: 999px;
+  box-shadow: 0 5px 16px rgba(34, 18, 6, 0.32), inset 0 0 0 1.5px rgba(176, 132, 58, 0.4);
+  color: #261508;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.parchment-placement-bar[hidden] {
+  display: none !important;
+}
+
+.parchment-placement-thumb {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.parchment-placement-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 44vw;
+}
+
+.parchment-placement-btn {
+  border: 1px solid #6b4a1e;
+  background: #ead9b3;
+  color: #2a1a0a;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  min-height: 28px;
+}
+
+.parchment-placement-btn--done {
+  background: #3a2410;
+  color: #f6ecd6;
+  border-color: #3a2410;
+}
+
+/* Mobile on-screen +/- zoom pill stacked neatly above/beside the Menu button */
+.parchment-mobile-zoom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.parchment-mobile-zoom[hidden] {
+  display: none !important;
+}
+
+.parchment-mobile-zoom-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.6px solid #3a2410;
+  background: rgba(246, 236, 214, 0.94);
+  color: #241407;
+  font-family: Georgia, "Palatino Linotype", serif;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(24, 13, 4, 0.25);
+  touch-action: manipulation;
+}
+
+.parchment-mobile-zoom-btn:active {
+  transform: scale(0.93);
+  background: #ead9b3;
+}
+
+/* Collapsible quest chevron (mobile/compact viewports only) */
+.parchment-quest-chevron {
+  display: none;
+  margin-left: 6px;
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+@media (max-width: 920px), (max-height: 520px), (pointer: coarse) {
   .parchment-resource-hud {
-    top: max(8px, env(safe-area-inset-top));
+    top: max(6px, env(safe-area-inset-top));
     left: max(8px, env(safe-area-inset-left));
-    max-width: calc(100vw - 72px);
+    max-width: calc(100vw - 88px);
     flex-wrap: wrap;
     gap: 4px;
+    font-size: 11.5px;
   }
 
   .parchment-quest-list {
+    top: calc(max(6px, env(safe-area-inset-top)) + 36px);
     left: max(8px, env(safe-area-inset-left));
-    max-width: min(240px, calc(100vw - 24px));
-    font-size: 11px;
+    max-width: min(228px, calc(46vw - 12px));
+    font-size: 10.5px;
+  }
+
+  .parchment-quest-header {
+    cursor: pointer;
+    pointer-events: auto;
+    user-select: none;
+  }
+
+  .parchment-quest-chevron {
+    display: inline-block;
+  }
+
+  .parchment-quest-list[data-collapsed="true"] .parchment-quest-items {
+    display: none;
   }
 
   .parchment-tool-dock {
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .parchment-corner-actions {
+    flex-direction: column;
+    align-items: flex-end;
+    right: max(12px, env(safe-area-inset-right));
     bottom: max(10px, env(safe-area-inset-bottom));
   }
 
   .parchment-build-tray {
-    width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
-    bottom: calc(68px + env(safe-area-inset-bottom));
-    padding: 6px 8px 8px;
+    width: calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    padding: 5px 8px 6px;
+    max-height: 46vh;
+  }
+
+  .parchment-build-header {
+    gap: 5px;
+    margin-bottom: 4px;
   }
 
   .parchment-build-tabs {
@@ -4653,31 +4797,60 @@ html, body, .stage {
     padding-bottom: 2px;
   }
 
+  .parchment-build-tab {
+    padding: 4px 10px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
   .parchment-build-search-input {
-    width: 140px;
+    width: 132px;
+    font-size: 11.5px;
+  }
+
+  .parchment-build-close {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
   }
 
   .parchment-build-card {
-    flex: 0 0 92px;
-    padding: 5px 4px;
+    flex: 0 0 86px;
+    padding: 4px 3px;
   }
 
   .parchment-build-card-thumb {
-    width: 52px;
-    height: 52px;
+    width: 46px;
+    height: 46px;
   }
 
   .parchment-circle-btn {
-    min-width: 38px;
-    min-height: 38px;
+    min-width: 40px;
+    min-height: 40px;
   }
 
   .parchment-npc-sheet,
   .parchment-castle-sheet,
   .parchment-building-sheet {
-    max-width: calc(100vw - 20px);
-    max-height: 62vh;
+    max-width: min(360px, calc(100vw - 20px));
+    max-height: 68vh;
     overflow-y: auto;
     touch-action: pan-y;
+  }
+
+  /* Landscape phone Main Menu scaling so title + 3 buttons fit cleanly without scrolling */
+  .main-menu-title {
+    margin-top: max(10px, env(safe-area-inset-top));
+    font-size: clamp(2rem, 6.2vw, 3.2rem);
+  }
+
+  .main-menu-buttons {
+    gap: clamp(8px, 2.4vh, 18px);
+  }
+
+  .main-menu-btn {
+    font-size: clamp(1.15rem, 3.4vw, 1.65rem);
+    padding: 6px 18px;
+    min-height: 40px;
   }
 }

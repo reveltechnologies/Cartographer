@@ -2,6 +2,20 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.2] - 2026-12-11
+
+### Added
+- **Full Mobile Touch Playability & QoL**:
+  - **1-Finger Pan & Tap + 2-Finger Pinch**: 1-finger drag pans the parchment smoothly across all modes (including initial Draw mode) while 1-finger tap places structures/NPCs or selects items, and 2-finger pinch zooms/pans cleanly while cancelling pending taps or traces.
+  - **On-Screen Zoom Controls & Placement Banner**: Added hand-inked `+` / `−` zoom buttons on mobile, auto-collapsing Build Menu on item selection, and a compact top-center placement banner (`Tap map to place`, `Build Menu`, `Done`).
+  - **Touch-Aware Quests & Collapsible Quest Panel**: Updated quest hints for touch controls and made the Royal Quests list collapsible on mobile screens.
+  - **Mobile Landscape Layout & Safe Areas**: Added `touch-action: none` on map surfaces, safe-area insets for notches/cutouts, 40 px+ touch targets, and responsive Main Menu scaling for landscape phones.
+
+### Fixed
+- **Strict Landscape Orientation Lock**: Enforced `sensorLandscape` in `MainActivity.java` (`setRequestedOrientation`) and `AndroidManifest.xml` (`android:resizeableActivity="false"`), plus `screen.orientation.lock("landscape")` on boot and immersive bar re-hiding on focus change.
+- **Hidden Fullscreen Toggle on Mobile**: Removed `#fullscreen-toggle` / `.hud-corner` on native Android and touch mobile devices while preserving desktop/Electron fullscreen.
+- **Non-Sticky Touch Tooltips**: Disabled hover tooltips for `pointerType === "touch"` in `src/floatingTooltip.ts` so tooltips never remain stuck after tapping buttons.
+
 ## [0.2.1] - 2026-12-11
 
 ### Added
