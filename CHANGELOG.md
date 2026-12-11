@@ -2,6 +2,11 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.3] - 2026-12-11
+
+### Added
+- **Google Play In-App Updates API**: Integrated `com.google.android.play:app-update:2.1.0` in `MainActivity.java` so Cartographer automatically checks Google Play for updates every time the app opens and prompts the user via the native Google Play update flow (`FLEXIBLE` with `IMMEDIATE` fallback).
+
 ## [0.2.2] - 2026-12-11
 
 ### Added
