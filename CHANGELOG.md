@@ -2,6 +2,17 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.8] - 2026-12-13
+
+### Fixed
+- **Shape the Wilderness Quest Completion**: Placing Nature, Sea, or Landmark objects in open wilderness now properly marks `questWildNatureDone` and advances the Wilderness Charter quest.
+- **Draggable Town Founding Preview on Invalid Spots**: Clicking an invalid spot with the Found Town pen now still places the visible town clearance outline and confirm card (with Confirm disabled and a clear warning) so players can drag the outline directly to a valid clear spot before confirming.
+- **Mobile Town Position Adjusting**: Touch-dragging an adjusted town (or continent) now initiates `startTownMoveDrag` immediately on `pointerdown` without getting intercepted by 1-finger camera panning.
+- **Town-Only Structures Restricted to Towns**: Structures and villagers from town-specific Build Menu categories (`keeps`, `housing`, `food`, `industry`, `civic`, `npcs`) can no longer be placed outside a town (such as in wilderness or water) even when zoomed out to continent/overview view; the placement ghost turns invalid outside town borders.
+
+### Added
+- **Town & Realm Upgrade Confirmation Dialog**: Clicking Upgrade on a Town, Capital, or Continent now opens the hand-inked confirmation modal showing the upgrade label, resource cost, `✓ Confirm`, and `× Cancel` (and reports exact missing resources if unaffordable) to prevent accidental instant upgrades.
+
 ## [0.2.7] - 2026-12-13
 
 ### Fixed
