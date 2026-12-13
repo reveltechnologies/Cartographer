@@ -2,6 +2,20 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.6] - 2026-12-13
+
+### Added
+- **Drag-to-Map Building Placement & Cancel Drop Zone**: Holding and dragging any affordable card out of the Build Menu spawns a live pulsing ghost preview on the map and reveals a top-right `× Cancel` drop zone; releasing on the map builds the item there, while releasing over `× Cancel` cancels cleanly.
+- **Upgrade Confirmation Dialog & Deficit Feedback**: Clicking Upgrade/Promote now reports the exact missing resources when unaffordable, or opens a hand-inked parchment confirmation dialog (`#parchment-upgrade-confirm`) displaying the upgrade summary, resource cost, `✓ Confirm`, and `× Cancel`.
+
+### Changed
+- **Pen Category Menu First & Filtered Build Categories**: Clicking the Ink Pen now opens the pen category selector (`#parchment-pen-submenu`) first instead of jumping straight into the Build Menu, and each pen mode filters the Build Menu to only its own categories (Structure shows buildings/townsfolk, Nature shows nature/sea, Landmark shows props/bridges, Road enters road tracing).
+- **Redesigned Mobile NPC Inspect & Loop Settings UI**: Reflowed `.parchment-npc-sheet` into a full-height, non-overlapping right parchment drawer on mobile with stacked loop step cards and 34–40 px tap targets for editing NPC routines.
+
+### Fixed
+- **Persistent Road Confirmation UI & Always-Visible `- - -` Preview**: Moved `#parchment-road-controls` to screen space (`position: fixed; z-index: 88;`) anchored near the drawn road while avoiding the expanded Quest panel and tracking camera pan/zoom without disappearing; ensured the dashed `- - -` road preview stroke renders immediately on pointerdown and stays visible at all zoom levels.
+- **Sticky Tap-to-Toggle Resource Tooltips**: Pinned tapped resource tooltips in `floatingTooltip.ts` (`pinnedTapEl`) so tapping Ink, Coins, Supplies, or Housing no longer flashes for a single frame and stays readable until tapping elsewhere or tapping the resource again.
+
 ## [0.2.5] - 2026-12-13
 
 ### Fixed

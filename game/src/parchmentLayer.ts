@@ -2283,7 +2283,6 @@ export function createParchmentLayer({
     npcStatusLayer,
     locateBeacon,
     rewardPopupsLayer,
-    roadControlsBar,
     roadSelectionDock,
     selectionBox,
   );
@@ -2796,6 +2795,81 @@ export function createParchmentLayer({
   placementBarEl.append(placementThumbEl, placementTextEl, placementMenuBtn, placementDoneBtn);
   placementBarEl.addEventListener("pointerdown", (ev) => ev.stopPropagation());
   stage.appendChild(placementBarEl);
+  stage.appendChild(roadControlsBar);
+
+  // Top-right hand-inked Cancel drop zone shown while dragging a building/NPC from the Build Menu onto the map.
+  const dragCancelZone = document.createElement("div");
+  dragCancelZone.id = "parchment-drag-cancel-zone";
+  dragCancelZone.className = "parchment-drag-cancel-zone";
+  dragCancelZone.setAttribute("role", "button");
+  dragCancelZone.setAttribute("aria-label", "Drag here to cancel placement");
+  dragCancelZone.hidden = true;
+  dragCancelZone.textContent = "× Cancel";
+  stage.appendChild(dragCancelZone);
+
+  // Hand-inked Upgrade / Promote confirmation modal (Cost, Upgrade summary, Confirm tick, Cancel X)
+  const upgradeConfirmOverlay = document.createElement("div");
+  upgradeConfirmOverlay.id = "parchment-upgrade-confirm";
+  upgradeConfirmOverlay.className = "parchment-exit-confirm-backdrop";
+  upgradeConfirmOverlay.setAttribute("role", "dialog");
+  upgradeConfirmOverlay.setAttribute("aria-modal", "true");
+  upgradeConfirmOverlay.setAttribute("aria-labelledby", "parchment-upgrade-confirm-title");
+  upgradeConfirmOverlay.hidden = true;
+
+  const upgradeConfirmCard = document.createElement("div");
+  upgradeConfirmCard.className = "parchment-exit-confirm-card";
+
+  const upgradeConfirmTitle = document.createElement("h2");
+  upgradeConfirmTitle.id = "parchment-upgrade-confirm-title";
+  upgradeConfirmTitle.className = "parchment-exit-confirm-title";
+
+  const upgradeConfirmDetails = document.createElement("div");
+  upgradeConfirmDetails.className = "parchment-upgrade-confirm-details";
+
+  const upgradeConfirmCostRow = document.createElement("div");
+  upgradeConfirmCostRow.className = "parchment-upgrade-confirm-cost";
+
+  const upgradeConfirmActions = document.createElement("div");
+  upgradeConfirmActions.className = "parchment-exit-confirm-actions";
+
+  const upgradeConfirmCancelBtn = document.createElement("button");
+  upgradeConfirmCancelBtn.type = "button";
+  upgradeConfirmCancelBtn.className = "parchment-exit-confirm-btn";
+  upgradeConfirmCancelBtn.textContent = "× Cancel";
+
+  const upgradeConfirmOkBtn = document.createElement("button");
+  upgradeConfirmOkBtn.type = "button";
+  upgradeConfirmOkBtn.className = "parchment-exit-confirm-btn parchment-exit-confirm-btn--confirm";
+  upgradeConfirmOkBtn.textContent = "✓ Confirm";
+
+  upgradeConfirmActions.append(upgradeConfirmCancelBtn, upgradeConfirmOkBtn);
+  upgradeConfirmCard.append(
+    upgradeConfirmTitle,
+    upgradeConfirmDetails,
+    upgradeConfirmCostRow,
+    upgradeConfirmActions,
+  );
+  upgradeConfirmOverlay.appendChild(upgradeConfirmCard);
+  upgradeConfirmOverlay.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  stage.appendChild(upgradeConfirmOverlay);
+
+  let pendingUpgradeItemId: string | null = null;
+  const closeUpgradeConfirm = (): void => {
+    pendingUpgradeItemId = null;
+    upgradeConfirmOverlay.hidden = true;
+  };
+  upgradeConfirmCancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeUpgradeConfirm();
+  });
+  upgradeConfirmOkBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const id = pendingUpgradeItemId;
+    closeUpgradeConfirm();
+    if (id) {
+      void upgradePlacedItem(id);
+    }
+  });
 
   const buildTrayEl = document.createElement("section");
   buildTrayEl.id = "parchment-build-tray";
@@ -7358,18 +7432,34 @@ export function createParchmentLayer({
       }
     } else {
       dismissPendingRoad();
+      openBuildTray();
       if (changed) {
         const hint =
           nextMode === "nature"
-            ? "Nature Pen — drag an area in towns or open wilderness to sketch natural features."
+            ? "Nature Pen — pick nature or sea items from the Build Menu, then drag or tap to place."
             : nextMode === "landmark"
-              ? "Landmark Pen — drag an area inside a town to sketch wells, gates, arches, or outdoor props."
-              : "Structure Pen — drag an area inside a town to sketch medieval buildings.";
+              ? "Landmark Pen — pick outdoor props & bridges from the Build Menu, then drag or tap to place."
+              : "Structure Pen — pick medieval buildings from the Build Menu, then drag or tap to place.";
         showStatusMessage(hint, "info", 3200);
       }
     }
     renderTownsLayer();
     syncToolUi();
+    syncPlacementBarUi();
+  };
+
+  const getAllowedTabsForPenMode = (mode: InkPenMode): ReadonlyArray<BuildTabId> => {
+    switch (mode) {
+      case "nature":
+        return ["nature", "sea"];
+      case "landmark":
+        return ["landmarks"];
+      case "road":
+        return ["roads"];
+      case "structure":
+      default:
+        return ["keeps", "housing", "food", "industry", "civic", "npcs"];
+    }
   };
 
   const fetchPrebuiltSvg = async (fileUrl: string): Promise<string> => {
@@ -7384,10 +7474,161 @@ export function createParchmentLayer({
     return svgText;
   };
 
+  let cardDragState:
+    | {
+      item: CityCatalogItem;
+      pointerId: number;
+      startX: number;
+      startY: number;
+      active: boolean;
+      locked: boolean;
+    }
+    | undefined;
+  let suppressCardClickUntilMs = 0;
+
+  const formatMissingResources = (cost: Readonly<ResourceBundle>): string => {
+    const parts: string[] = [];
+    const missingInk = Math.max(0, cost.ink - progression.resources.ink);
+    const missingCoins = Math.max(0, cost.coins - progression.resources.coins);
+    const missingSupplies = Math.max(0, cost.supplies - progression.resources.supplies);
+    if (missingInk > 0) parts.push(`${missingInk} Ink`);
+    if (missingCoins > 0) parts.push(`${missingCoins} Coins`);
+    if (missingSupplies > 0) parts.push(`${missingSupplies} Supplies`);
+    return parts.join(", ");
+  };
+
+  const isPointInCancelZone = (clientX: number, clientY: number): boolean => {
+    if (dragCancelZone.hidden) return false;
+    const rect = dragCancelZone.getBoundingClientRect();
+    const pad = 22;
+    return (
+      clientX >= rect.left - pad &&
+      clientX <= rect.right + pad &&
+      clientY >= rect.top - pad &&
+      clientY <= rect.bottom + pad
+    );
+  };
+
+  const onWindowPointerMoveCardDrag = (ev: PointerEvent): void => {
+    if (!cardDragState || cardDragState.pointerId !== ev.pointerId) {
+      return;
+    }
+    const dx = ev.clientX - cardDragState.startX;
+    const dy = ev.clientY - cardDragState.startY;
+    if (!cardDragState.active) {
+      const trayRect = buildTrayEl.getBoundingClientRect();
+      // Let horizontal swipes inside the tray scroll the card strip naturally.
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25 && ev.clientY >= trayRect.top) {
+        cardDragState = undefined;
+        return;
+      }
+      if (dy < -18 || ev.clientY < trayRect.top - 8) {
+        if (cardDragState.locked) {
+          const st = getActiveFoundingStage();
+          showStatusMessage(
+            st === "need_main_building"
+              ? "Founding Charter I: Place your Main Castle first."
+              : "Founding Charter II: Crown your Founding Ruler first.",
+            "warning",
+            3200,
+          );
+          cardDragState = undefined;
+          return;
+        }
+        if (cardDragState.item.tab === "roads") {
+          cardDragState = undefined;
+          return;
+        }
+        if (!progression.sandboxMode) {
+          const missing = formatMissingResources(cardDragState.item.cost);
+          if (missing) {
+            showStatusMessage(
+              `Need ${missing} more to build ${cardDragState.item.spec.name}.`,
+              "warning",
+              3400,
+            );
+            cardDragState = undefined;
+            return;
+          }
+        }
+        cardDragState.active = true;
+        activeBuildItem = cardDragState.item;
+        buildTrayOpen = false;
+        buildTrayEl.hidden = true;
+        placementBarEl.hidden = true;
+        dragCancelZone.hidden = false;
+        dragCancelZone.dataset["hover"] = "false";
+      } else {
+        return;
+      }
+    }
+
+    ev.preventDefault();
+    const ghostRect = stage.getBoundingClientRect();
+    updateBuildGhostAtScreen(
+      clamp(ev.clientX - ghostRect.left, 0, ghostRect.width),
+      clamp(ev.clientY - ghostRect.top, 0, ghostRect.height),
+    );
+    dragCancelZone.dataset["hover"] = isPointInCancelZone(ev.clientX, ev.clientY)
+      ? "true"
+      : "false";
+  };
+
+  const endCardDrag = (ev: PointerEvent): void => {
+    if (!cardDragState || cardDragState.pointerId !== ev.pointerId) {
+      return;
+    }
+    const drag = cardDragState;
+    cardDragState = undefined;
+    if (!drag.active) {
+      return;
+    }
+    suppressCardClickUntilMs = Date.now() + 260;
+    const cancelled = ev.type === "pointercancel" || isPointInCancelZone(ev.clientX, ev.clientY);
+    dragCancelZone.hidden = true;
+    dragCancelZone.dataset["hover"] = "false";
+    buildGhostEl.hidden = true;
+
+    if (cancelled) {
+      activeBuildItem = null;
+      syncPlacementBarUi();
+      showStatusMessage("Placement cancelled.", "info", 1800);
+      return;
+    }
+
+    const stageRect = stage.getBoundingClientRect();
+    const sx = clamp(ev.clientX - stageRect.left, 0, stageRect.width);
+    const sy = clamp(ev.clientY - stageRect.top, 0, stageRect.height);
+    const worldPt = screenToWorldNorm(sx, sy, camera, stageRect.width, stageRect.height);
+    if (!isPointInsideLevelBoundary(worldPt.x, worldPt.y, targetBoundary, 0.004)) {
+      activeBuildItem = null;
+      syncPlacementBarUi();
+      showStatusMessage(
+        `Stay inside your ${getWorldStageLabel(realmState.worldStage)} boundary to build.`,
+        "warning",
+        3000,
+      );
+      return;
+    }
+    void placeActiveBuildItemAtWorld(drag.item, worldPt.x, worldPt.y).then(() => {
+      activeBuildItem = null;
+      syncPlacementBarUi();
+    });
+  };
+
+  window.addEventListener("pointermove", onWindowPointerMoveCardDrag, { passive: false });
+  window.addEventListener("pointerup", endCardDrag);
+  window.addEventListener("pointercancel", endCardDrag);
+
   const syncBuildTrayUi = (): void => {
     buildTrayEl.hidden = !buildTrayOpen;
+    const allowedTabIds = getAllowedTabsForPenMode(activePenMode);
+    if (!allowedTabIds.includes(activeBuildTab)) {
+      activeBuildTab = allowedTabIds[0] ?? "keeps";
+    }
+    const visibleTabs = CITY_BUILDER_TABS.filter((t) => allowedTabIds.includes(t.id));
     buildTabsEl.replaceChildren();
-    for (const tab of CITY_BUILDER_TABS) {
+    for (const tab of visibleTabs) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "parchment-build-tab";
@@ -7469,8 +7710,24 @@ export function createParchmentLayer({
       });
 
       card.append(favBtn, thumb, title, meta, costEl);
+      card.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0 || item.tab === "roads") {
+          return;
+        }
+        cardDragState = {
+          item,
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          active: false,
+          locked,
+        };
+      });
       card.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (Date.now() < suppressCardClickUntilMs) {
+          return;
+        }
         if (locked) {
           showStatusMessage(
             stageFounding === "need_main_building"
@@ -7559,15 +7816,27 @@ export function createParchmentLayer({
   ): void => {
     const stageFounding = getActiveFoundingStage();
     if (tab) {
+      if (tab === "nature" || tab === "sea") {
+        activePenMode = "nature";
+      } else if (tab === "landmarks") {
+        activePenMode = "landmark";
+      } else if (tab === "roads") {
+        activePenMode = "road";
+      } else {
+        activePenMode = "structure";
+      }
       activeBuildTab = tab;
     } else if (stageFounding === "need_main_building") {
+      activePenMode = "structure";
       activeBuildTab = "keeps";
     } else if (stageFounding === "need_ruler") {
+      activePenMode = "structure";
       activeBuildTab = "npcs";
     }
     activeBuildAnchorTown = options?.anchorTown;
     buildTrayOpen = true;
     buildTrayEl.hidden = false;
+    syncPenModeUi();
     syncBuildTrayUi();
     syncPlacementBarUi();
   };
@@ -7848,9 +8117,6 @@ export function createParchmentLayer({
       // Draw mode focuses purely on region/road creation without editing placed objects.
       selectItem(null);
       selectRoad(null);
-      if (activePenMode !== "road" && activePenMode !== "continent" && activePenMode !== "town") {
-        openBuildTray();
-      }
     } else if (nextTool === "erase") {
       selectItem(null);
       selectRoad(null);
@@ -8277,7 +8543,7 @@ export function createParchmentLayer({
     closed = false,
     snapPoint?: RoadPoint,
   ): void => {
-    if (points.length < 2) {
+    if (points.length < 1) {
       roadPreviewSvg.style.display = "none";
       roadPreviewSvg.replaceChildren();
       return;
@@ -8289,28 +8555,34 @@ export function createParchmentLayer({
     roadPreviewSvg.setAttribute("viewBox", `0 0 ${safeW} ${safeH}`);
     roadPreviewSvg.replaceChildren();
 
-    const isLoop = closed || isClosedRoadLoop(points);
+    const isLoop = points.length >= 3 && (closed || isClosedRoadLoop(points));
     const SVG_NS = "http://www.w3.org/2000/svg";
-    const d = buildSmoothRoadPathD(points, safeW, safeH, isLoop);
-    if (!d) {
-      return;
+    if (points.length >= 2) {
+      const d = buildSmoothRoadPathD(points, safeW, safeH, isLoop);
+      if (d) {
+        const center = document.createElementNS(SVG_NS, "path");
+        center.setAttribute("class", "parchment-road-preview-line");
+        center.setAttribute("d", d);
+        center.setAttribute("fill", "none");
+        center.setAttribute("stroke", "#24160b");
+        center.setAttribute("stroke-width", "2.8");
+        center.setAttribute("stroke-dasharray", "9 7");
+        center.setAttribute("stroke-linecap", "round");
+        center.setAttribute("vector-effect", "non-scaling-stroke");
+        roadPreviewSvg.appendChild(center);
+      }
     }
-
-    const center = document.createElementNS(SVG_NS, "path");
-    center.setAttribute("class", "parchment-road-preview-line");
-    center.setAttribute("d", d);
-    center.setAttribute("fill", "none");
-    roadPreviewSvg.appendChild(center);
 
     if (!isLoop) {
       const first = points[0]!;
       const last = points[points.length - 1]!;
-      for (const pt of [first, last]) {
+      const endPts = points.length === 1 ? [first] : [first, last];
+      for (const pt of endPts) {
         const dot = document.createElementNS(SVG_NS, "circle");
         dot.setAttribute("class", "parchment-road-preview-end");
         dot.setAttribute("cx", (pt.x * safeW).toFixed(1));
         dot.setAttribute("cy", (pt.y * safeH).toFixed(1));
-        dot.setAttribute("r", "3.5");
+        dot.setAttribute("r", "4");
         roadPreviewSvg.appendChild(dot);
       }
     }
@@ -8346,18 +8618,34 @@ export function createParchmentLayer({
     }
     const { width: stageW, height: stageH } = getStageSize();
     const mid = samplePolylineAtFraction(points, 0.5);
-    const controlsW = Math.min(352, stageW - 24);
-    const controlsH = false ? 234 : 138;
-    const minLeft = targetBoundary.minX * stageW + 8;
-    const maxLeft = Math.max(minLeft, targetBoundary.maxX * stageW - controlsW - 8);
-    const left = clamp(mid.x * stageW - controlsW * 0.5, minLeft, maxLeft);
-    const preferredTop = mid.y * stageH + 22;
-    const maxTop = targetBoundary.maxY * stageH - controlsH - 10;
-    const minTop = targetBoundary.minY * stageH + 8;
-    const top =
+    const screenMid = worldNormToScreen(mid.x, mid.y, camera, stageW, stageH);
+    const controlsW = Math.min(340, stageW - 24);
+    const controlsH = roadControlsBar.offsetHeight || 136;
+    const minLeft = 12;
+    const maxLeft = Math.max(minLeft, stageW - controlsW - 12);
+    const minTop = 54;
+    const maxTop = Math.max(minTop, stageH - controlsH - 76);
+
+    let left = clamp(screenMid.x - controlsW * 0.5, minLeft, maxLeft);
+    const preferredTop = screenMid.y + 20;
+    let top =
       preferredTop <= maxTop
         ? Math.max(minTop, preferredTop)
-        : Math.max(minTop, mid.y * stageH - controlsH - 22);
+        : clamp(screenMid.y - controlsH - 20, minTop, maxTop);
+
+    // Avoid overlapping the top-left Royal Quests panel when expanded.
+    if (!questPanel.hidden && questPanel.dataset["collapsed"] !== "true") {
+      const qRect = questPanel.getBoundingClientRect();
+      const overlapsQuest =
+        left < qRect.right + 10 &&
+        left + controlsW > qRect.left &&
+        top < qRect.bottom + 8 &&
+        top + controlsH > qRect.top;
+      if (overlapsQuest && qRect.right + 12 + controlsW <= stageW - 10) {
+        left = qRect.right + 12;
+      }
+    }
+
     roadControlsBar.style.left = `${Math.round(left)}px`;
     roadControlsBar.style.top = `${Math.round(top)}px`;
   };
@@ -8691,12 +8979,18 @@ export function createParchmentLayer({
         }
         if (stageState === "need_main_building") {
           setTool("draw");
+          closeBuildTray();
+          setPenSubmenuOpen(true);
           return;
         }
         if (activeTool !== "draw") {
           setTool("draw");
+          closeBuildTray();
           setPenSubmenuOpen(true);
         } else {
+          if (!penSubmenuOpen) {
+            closeBuildTray();
+          }
           setPenSubmenuOpen(!penSubmenuOpen);
         }
         return;
@@ -9067,8 +9361,9 @@ export function createParchmentLayer({
       }
     }
 
-    // Active ink pen lives in screen space (flies from bottom dock), so continuously project its
-    // world-anchored target rect for structures, roads, AND item redraws as the player pans or zooms!
+    if (pendingRoad && !roadControlsBar.hidden) {
+      positionPendingRoadControls(pendingRoad.points);
+    }
   };
 
   const scheduleCameraPanApply = (): void => {
@@ -11246,11 +11541,69 @@ export function createParchmentLayer({
     handle.addEventListener("pointercancel", endResize);
   }
 
+  const requestUpgradeForItem = (id: string): void => {
+    const item = items.get(id);
+    if (!item || item.busyAction) return;
+    const plan = getUpgradePlanFor(item);
+    if (!plan) {
+      showStatusMessage("Already at the maximum level!", "info", 2600);
+      return;
+    }
+    if (!progression.sandboxMode) {
+      const missing = formatMissingResources(plan.cost);
+      if (missing) {
+        showStatusMessage(
+          `Not enough resources to upgrade ${item.label} — need ${missing} more.`,
+          "warning",
+          4000,
+        );
+        return;
+      }
+    }
+    pendingUpgradeItemId = id;
+    const isNpc = item.role === "npc";
+    upgradeConfirmTitle.textContent = isNpc
+      ? `Promote ${item.label}`
+      : `Upgrade ${item.label}`;
+    const upgradeSummary =
+      "nextNpcRole" in plan
+        ? `Upgrade: Lv.${item.tier} → Lv.${plan.nextTier} (${getNpcRankTitle(plan.nextTier, item.isRuler)} · Faster movement & higher work yield)`
+        : `Upgrade: Lv.${item.tier} → Lv.${plan.nextTier}${
+            plan.nextHousingSlots > item.housingSlots
+              ? ` · +${plan.nextHousingSlots - item.housingSlots} Housing`
+              : ""
+          } · Improved yield & size`;
+    upgradeConfirmDetails.textContent = upgradeSummary;
+
+    upgradeConfirmCostRow.replaceChildren();
+    const costLabel = document.createElement("span");
+    costLabel.className = "parchment-upgrade-cost-label";
+    costLabel.textContent = "Cost:";
+    upgradeConfirmCostRow.appendChild(costLabel);
+    if (progression.sandboxMode) {
+      const freeTag = document.createElement("span");
+      freeTag.className = "parchment-upgrade-cost-free";
+      freeTag.textContent = "Free (Sandbox)";
+      upgradeConfirmCostRow.appendChild(freeTag);
+    } else {
+      for (const [k, v] of [
+        ["res-ink", plan.cost.ink],
+        ["res-coins", plan.cost.coins],
+        ["res-supplies", plan.cost.supplies],
+      ] as const) {
+        if (v > 0) {
+          upgradeConfirmCostRow.appendChild(createResourceChip(k, String(v), "gain"));
+        }
+      }
+    }
+    upgradeConfirmOverlay.hidden = false;
+  };
+
   // Circular Ink Action Ring button handlers
   itemUpgradeBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (selectedId) {
-      void upgradePlacedItem(selectedId);
+      requestUpgradeForItem(selectedId);
     }
   });
 
@@ -11258,7 +11611,7 @@ export function createParchmentLayer({
     event.stopPropagation();
     const id = buildingInspectOpenItemId ?? selectedId;
     if (id) {
-      void upgradePlacedItem(id);
+      requestUpgradeForItem(id);
     }
   });
 
@@ -11266,7 +11619,7 @@ export function createParchmentLayer({
     event.stopPropagation();
     const id = npcInspectorOpenItemId ?? selectedId;
     if (id) {
-      void upgradePlacedItem(id);
+      requestUpgradeForItem(id);
     }
   });
 
@@ -11928,7 +12281,12 @@ export function createParchmentLayer({
         points: [normPt],
         ...(startSnap ? { snapTarget: { point: startSnap.point, kind: startSnap.kind } } : {}),
       };
-      artLayer.setPointerCapture(event.pointerId);
+      renderRoadPreviewSvg(roadTraceState.points, false, startSnap?.point);
+      try {
+        artLayer.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore synthetic pointer capture errors.
+      }
       return;
     }
   };
@@ -12148,6 +12506,7 @@ export function createParchmentLayer({
       roadErrorEl.hidden = true;
       roadControlsBar.hidden = false;
       syncPendingRoadUi();
+      positionPendingRoadControls(resampled);
       if (!touchUi) {
         roadPromptInput.focus();
       }
@@ -12163,7 +12522,7 @@ export function createParchmentLayer({
     }
     return Boolean(
       target.closest(
-        ".parchment-npc-sheet, .parchment-build-tray, .parchment-placement-bar, .parchment-mobile-zoom, .parchment-corner-actions, .parchment-exit-confirm-backdrop, .parchment-tool-dock, .parchment-pen-submenu, .parchment-road-controls, .parchment-realm-dock, .parchment-realm-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
+        ".parchment-npc-sheet, .parchment-build-tray, .parchment-placement-bar, .parchment-mobile-zoom, .parchment-corner-actions, .parchment-exit-confirm-backdrop, .parchment-drag-cancel-zone, .parchment-tool-dock, .parchment-pen-submenu, .parchment-road-controls, .parchment-realm-dock, .parchment-realm-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
       ),
     );
   };
@@ -12505,6 +12864,11 @@ export function createParchmentLayer({
       if (!townRenameUi.form.hidden) {
         event.preventDefault();
         townRenameUi.form.hidden = true;
+        return;
+      }
+      if (!upgradeConfirmOverlay.hidden) {
+        event.preventDefault();
+        closeUpgradeConfirm();
         return;
       }
       if (!exitConfirmOverlay.hidden) {
@@ -13593,6 +13957,9 @@ export function createParchmentLayer({
     window.removeEventListener("pointermove", onWindowPointerMoveRoadDrag);
     window.removeEventListener("pointerup", endRoadDrag);
     window.removeEventListener("pointercancel", endRoadDrag);
+    window.removeEventListener("pointermove", onWindowPointerMoveCardDrag);
+    window.removeEventListener("pointerup", endCardDrag);
+    window.removeEventListener("pointercancel", endCardDrag);
     stage.removeEventListener("contextmenu", onStageContextMenu);
     stage.removeEventListener("wheel", onStageWheelZoom);
     window.removeEventListener("keydown", onKeyDown);
@@ -13617,6 +13984,9 @@ export function createParchmentLayer({
     buildingInspector.remove();
     cornerActions.remove();
     exitConfirmOverlay.remove();
+    upgradeConfirmOverlay.remove();
+    dragCancelZone.remove();
+    roadControlsBar.remove();
     buildTrayEl.remove();
     placementBarEl.remove();
     buildGhostEl.remove();
