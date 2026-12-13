@@ -2948,12 +2948,6 @@ body {
   vector-effect: non-scaling-stroke;
 }
 
-[data-map-lod="overview"] .parchment-road-controls,
-[data-map-lod="world"] .parchment-road-controls {
-  transform: scale(var(--ui-inv-zoom, 1));
-  transform-origin: top left;
-}
-
 [data-map-lod="overview"] .parchment-region-tag,
 [data-map-lod="world"] .parchment-region-tag,
 [data-map-lod="overview"] .parchment-active-gen-tag,

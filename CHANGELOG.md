@@ -2,6 +2,17 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.7] - 2026-12-13
+
+### Fixed
+- **Road Confirmation UI Scaling**: Removed the stale `[data-map-lod="overview" | "world"] .parchment-road-controls` inverse-zoom `transform: scale(...)` rule so the road confirmation dialog stays at normal 1:1 scale like other confirmation modals.
+- **Outer-Town / Wilderness Road Visibility**: Scaled outer-town roads (`2.25×` width) and made their live `- - -` drawing preview bolder (`4.6px` stroke, `15 10` dash array, zoom-compensated endpoints and snap rings) so wilderness and regional routes are clearly visible while drawing and after placement.
+- **Premature Tracing Banner on Ink Pen Switch**: Hid the `"Drag finger on map to trace..."` / `Done` banner while the Ink Pen category selector is open or awaiting a category pick so it only appears after choosing a drawing category.
+
+### Removed
+- **Unnecessary NPC Custom Routine Box**: Removed the `"Write custom routine"` textarea and `"Compile & Run"` button from the NPC inspection sheet, keeping the cleaner step-by-step routine ladder and Auto Routine button.
+- **Unsaved Progress Exit Warning**: Replaced the "no game saving" warning in the Main Menu exit dialog with a simple confirmation prompt (`"Are you sure you want to leave the game and return to the Main Menu?"`) since Campaign, Sandbox, and Quick Demo auto-save.
+
 ## [0.2.6] - 2026-12-13
 
 ### Added

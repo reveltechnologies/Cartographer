@@ -23,7 +23,6 @@ import {
   formatStructureLabel,
   MAP_SCALES,
   MIN_STRUCTURE_TIER,
-  TOWN_NPC_PRESETS,
   type MapScale,
 } from "./inkStyle";
 import {
@@ -1367,7 +1366,7 @@ export function createParchmentLayer({
   const exitConfirmBody = document.createElement("p");
   exitConfirmBody.className = "parchment-exit-confirm-body";
   exitConfirmBody.textContent =
-    "The current version of Cartographer does not have game saving. Once you leave the game or go back to the Main Menu, your current progression will be lost.";
+    "Are you sure you want to leave the game and return to the Main Menu?";
 
   const exitConfirmActions = document.createElement("div");
   exitConfirmActions.className = "parchment-exit-confirm-actions";
@@ -1887,34 +1886,6 @@ export function createParchmentLayer({
   npcReactionsRow.className = "parchment-prompt-chips parchment-npc-reactions";
   npcReactionsRow.hidden = true;
 
-  const npcRedraftDetails = document.createElement("details");
-  npcRedraftDetails.className = "parchment-loop-redraft";
-  const npcRedraftSummary = document.createElement("summary");
-  npcRedraftSummary.className = "parchment-loop-redraft-summary";
-  npcRedraftSummary.textContent = "Write custom routine";
-
-  const npcCompileForm = document.createElement("form");
-  npcCompileForm.className = "parchment-npc-compile-form";
-
-  const npcCompileInput = document.createElement("textarea");
-  npcCompileInput.className = "parchment-npc-textarea";
-  npcCompileInput.rows = 2;
-  npcCompileInput.placeholder =
-    "Script this NPC's town loop (e.g. Tend tavern, fetch well water)...";
-  npcCompileInput.setAttribute("aria-label", "Selected NPC behavior instruction");
-
-  const npcCompileBtnRow = document.createElement("div");
-  npcCompileBtnRow.className = "parchment-prompt-row";
-
-  const npcCompileSubmitBtn = document.createElement("button");
-  npcCompileSubmitBtn.type = "submit";
-  npcCompileSubmitBtn.className = "parchment-prompt-submit";
-  npcCompileSubmitBtn.textContent = "Compile & Run";
-
-  npcCompileBtnRow.append(npcCompileSubmitBtn);
-  npcCompileForm.append(npcCompileInput, npcCompileBtnRow);
-  npcRedraftDetails.append(npcRedraftSummary, npcCompileForm);
-
   const npcUpgradeRow = document.createElement("div");
   npcUpgradeRow.className = "parchment-upgrade-bar";
   const npcUpgradeInfo = document.createElement("span");
@@ -1938,7 +1909,6 @@ export function createParchmentLayer({
     npcPagerRow,
     npcAddStepContainer,
     npcReactionsRow,
-    npcRedraftDetails,
   );
 
   actionDock.append(actionCaption, actionRing, itemRenameUi.form, occupantsRow);
@@ -2914,6 +2884,7 @@ export function createParchmentLayer({
   });
   let activePenMode: InkPenMode = "structure";
   let penSubmenuOpen = false;
+  let awaitingPenCategoryPick = false;
   let selectedId: string | null = null;
   let adjustingItemId: string | null = null;
   let deleteConfirmSkipUntilMs = 0;
@@ -4576,7 +4547,13 @@ export function createParchmentLayer({
     // Precompute road details + endpoint connectivity once (includes self-connections like P-loops!).
     const prepared = allRoads
       .map((road) => {
-        const details = buildRoadInkDetails(road, safeW, safeH);
+        const isOuterRoad = road.points.some((p) =>
+          isPointInWilderness(p.x, p.y, realmState),
+        );
+        const baseDetails = buildRoadInkDetails(road, safeW, safeH);
+        const details = isOuterRoad
+          ? { ...baseDetails, widthPx: baseDetails.widthPx * 2.25 }
+          : baseDetails;
         if (!details.centerD) {
           return undefined;
         }
@@ -7386,6 +7363,7 @@ export function createParchmentLayer({
     }
     const changed = activePenMode !== nextMode;
     activePenMode = nextMode;
+    awaitingPenCategoryPick = false;
     if (activeTool !== "draw") {
       activeTool = "draw";
     }
@@ -7762,6 +7740,10 @@ export function createParchmentLayer({
   };
 
   const syncPlacementBarUi = (): void => {
+    if (penSubmenuOpen || awaitingPenCategoryPick) {
+      placementBarEl.hidden = true;
+      return;
+    }
     if (
       activeTool === "draw" &&
       !isCameraTutorialActive() &&
@@ -7834,6 +7816,7 @@ export function createParchmentLayer({
       activeBuildTab = "npcs";
     }
     activeBuildAnchorTown = options?.anchorTown;
+    awaitingPenCategoryPick = false;
     buildTrayOpen = true;
     buildTrayEl.hidden = false;
     syncPenModeUi();
@@ -8556,6 +8539,11 @@ export function createParchmentLayer({
     roadPreviewSvg.replaceChildren();
 
     const isLoop = points.length >= 3 && (closed || isClosedRoadLoop(points));
+    const zoomTier = getMapZoomTier(camera.zoom, realmState.worldStage);
+    const isOuterRoad =
+      zoomTier !== "detail" ||
+      points.some((p) => isPointInWilderness(p.x, p.y, realmState));
+    const invZoom = 1 / Math.max(0.08, camera.zoom);
     const SVG_NS = "http://www.w3.org/2000/svg";
     if (points.length >= 2) {
       const d = buildSmoothRoadPathD(points, safeW, safeH, isLoop);
@@ -8565,14 +8553,17 @@ export function createParchmentLayer({
         center.setAttribute("d", d);
         center.setAttribute("fill", "none");
         center.setAttribute("stroke", "#24160b");
-        center.setAttribute("stroke-width", "2.8");
-        center.setAttribute("stroke-dasharray", "9 7");
+        center.setAttribute("stroke-width", isOuterRoad ? "4.6" : "2.8");
+        center.setAttribute("stroke-dasharray", isOuterRoad ? "15 10" : "9 7");
         center.setAttribute("stroke-linecap", "round");
         center.setAttribute("vector-effect", "non-scaling-stroke");
         roadPreviewSvg.appendChild(center);
       }
     }
 
+    const dotRadius = isOuterRoad
+      ? clamp(5.5 * invZoom, 5, 42)
+      : clamp(4 * invZoom, 3.5, 16);
     if (!isLoop) {
       const first = points[0]!;
       const last = points[points.length - 1]!;
@@ -8582,18 +8573,21 @@ export function createParchmentLayer({
         dot.setAttribute("class", "parchment-road-preview-end");
         dot.setAttribute("cx", (pt.x * safeW).toFixed(1));
         dot.setAttribute("cy", (pt.y * safeH).toFixed(1));
-        dot.setAttribute("r", "4");
+        dot.setAttribute("r", dotRadius.toFixed(1));
         roadPreviewSvg.appendChild(dot);
       }
     }
 
     // Crisp hand-inked snap/bind indicator ring when magnetized to an existing road or self-point
     if (snapPoint) {
+      const snapRadius = isOuterRoad
+        ? clamp(11 * invZoom, 10, 72)
+        : clamp(9 * invZoom, 8, 28);
       const ring = document.createElementNS(SVG_NS, "circle");
       ring.setAttribute("class", "parchment-road-snap-ring");
       ring.setAttribute("cx", (snapPoint.x * safeW).toFixed(1));
       ring.setAttribute("cy", (snapPoint.y * safeH).toFixed(1));
-      ring.setAttribute("r", "9");
+      ring.setAttribute("r", snapRadius.toFixed(1));
       roadPreviewSvg.appendChild(ring);
     }
   };
@@ -8978,20 +8972,26 @@ export function createParchmentLayer({
           return;
         }
         if (stageState === "need_main_building") {
+          awaitingPenCategoryPick = true;
           setTool("draw");
           closeBuildTray();
           setPenSubmenuOpen(true);
+          syncPlacementBarUi();
           return;
         }
         if (activeTool !== "draw") {
+          awaitingPenCategoryPick = true;
           setTool("draw");
           closeBuildTray();
           setPenSubmenuOpen(true);
+          syncPlacementBarUi();
         } else {
           if (!penSubmenuOpen) {
+            awaitingPenCategoryPick = true;
             closeBuildTray();
           }
           setPenSubmenuOpen(!penSubmenuOpen);
+          syncPlacementBarUi();
         }
         return;
       }
@@ -10143,11 +10143,6 @@ export function createParchmentLayer({
     } else {
       npcReactionsRow.hidden = true;
     }
-
-    const canCompile = true;
-    npcRedraftDetails.hidden = !canCompile;
-    npcCompileSubmitBtn.disabled = isBusy;
-    npcCompileInput.disabled = isBusy;
   };
 
   const renderBuildingOccupants = (structure: ParchmentItemState): number => {
@@ -10747,11 +10742,6 @@ export function createParchmentLayer({
       npcInspectorOpenItemId = nextItem?.role === "npc" ? next : null;
       castleHubOpenItemId = null;
       buildingInspectOpenItemId = null;
-      if (nextItem?.role === "npc") {
-        npcCompileInput.value =
-          nextItem.npcRuntime?.instruction ||
-          TOWN_NPC_PRESETS[0]!.defaultRoutine;
-      }
       editingStepIndex = null;
       addingStepOpen = false;
       ladderPage = 0;
@@ -11770,9 +11760,6 @@ export function createParchmentLayer({
       npcInspectorOpenItemId = selectedId;
       editingStepIndex = null;
       addingStepOpen = false;
-      npcCompileInput.value =
-        item.npcRuntime?.instruction ||
-        TOWN_NPC_PRESETS[0]!.defaultRoutine;
     }
     lastLadderRenderKey = "";
     updateSelectionOverlay();
@@ -11846,15 +11833,6 @@ export function createParchmentLayer({
     lastLadderRenderKey = "";
     updateSelectionOverlay();
     emitChange();
-  });
-
-  npcCompileForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!selectedId) {
-      return;
-    }
-    void compileLoopForNpc(selectedId, npcCompileInput.value);
   });
 
   actionDock.addEventListener("pointerdown", (event) => {
