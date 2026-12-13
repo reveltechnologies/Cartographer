@@ -317,6 +317,22 @@ export function installFloatingTooltip(
     hide();
   };
 
+  const onPointerDown = (ev: PointerEvent): void => {
+    const tapHost =
+      ev.target instanceof Element
+        ? ev.target.closest<HTMLElement>('[data-tooltip-tap="true"][data-tooltip]')
+        : null;
+    if (tapHost) {
+      if (activeEl === tapHost && !tipEl.hidden) {
+        hide();
+      } else {
+        activate(tapHost);
+      }
+      return;
+    }
+    hide();
+  };
+
   const onDismiss = (): void => {
     hide();
   };
@@ -324,7 +340,7 @@ export function installFloatingTooltip(
   doc.addEventListener("pointerover", onPointerOver, true);
   doc.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   doc.addEventListener("pointerout", onPointerLeaveWindow, true);
-  doc.addEventListener("pointerdown", onDismiss, true);
+  doc.addEventListener("pointerdown", onPointerDown, true);
   doc.addEventListener("wheel", onDismiss, { capture: true, passive: true });
   doc.addEventListener("scroll", onDismiss, { capture: true, passive: true });
   doc.addEventListener("focusin", onFocusIn, true);
@@ -337,7 +353,7 @@ export function installFloatingTooltip(
     doc.removeEventListener("pointerover", onPointerOver, true);
     doc.removeEventListener("pointermove", onPointerMove, true);
     doc.removeEventListener("pointerout", onPointerLeaveWindow, true);
-    doc.removeEventListener("pointerdown", onDismiss, true);
+    doc.removeEventListener("pointerdown", onPointerDown, true);
     doc.removeEventListener("wheel", onDismiss, true);
     doc.removeEventListener("scroll", onDismiss, true);
     doc.removeEventListener("focusin", onFocusIn, true);

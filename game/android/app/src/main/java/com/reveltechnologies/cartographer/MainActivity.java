@@ -1,5 +1,6 @@
 package com.reveltechnologies.cartographer;
 
+import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;
@@ -41,7 +42,10 @@ public class MainActivity extends BridgeActivity {
         updateResultLauncher = registerForActivityResult(
             new ActivityResultContracts.StartIntentSenderForResult(),
             result -> {
-                // User accepted or dismissed the Google Play update dialog.
+                if (result.getResultCode() != Activity.RESULT_OK) {
+                    // Force update: if the user cancels or backs out, re-trigger the Play Store update prompt.
+                    checkForPlayStoreUpdate();
+                }
             }
         );
         checkForPlayStoreUpdate();
@@ -56,8 +60,11 @@ public class MainActivity extends BridgeActivity {
                     appUpdateManager.completeUpdate();
                 } else if (
                     info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
+                        || info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
                 ) {
-                    startPlayUpdateFlow(info, AppUpdateType.IMMEDIATE);
+                    if (info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
+                        startPlayUpdateFlow(info, AppUpdateType.IMMEDIATE);
+                    }
                 }
             });
         }
@@ -87,10 +94,10 @@ public class MainActivity extends BridgeActivity {
             if (info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) {
                 return;
             }
-            if (info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)) {
-                startPlayUpdateFlow(info, AppUpdateType.FLEXIBLE);
-            } else if (info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
+            if (info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
                 startPlayUpdateFlow(info, AppUpdateType.IMMEDIATE);
+            } else if (info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)) {
+                startPlayUpdateFlow(info, AppUpdateType.FLEXIBLE);
             }
         });
     }

@@ -1077,6 +1077,7 @@ export function createParchmentLayer({
     const item = document.createElement("div");
     item.className = "parchment-res-counter";
     item.dataset["resource"] = iconId;
+    item.dataset["tooltipTap"] = "true";
     item.tabIndex = 0;
     const icon = createInkIconElement(iconId, { size: 42, className: "parchment-res-icon" });
     const valueEl = document.createElement("span");
@@ -2434,9 +2435,8 @@ export function createParchmentLayer({
   setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
   const questToggleChevron = document.createElement("span");
   questToggleChevron.className = "parchment-quest-chevron";
-  const startCollapsedOnMobile = isCompactMobileViewport();
-  questPanel.dataset["collapsed"] = startCollapsedOnMobile ? "true" : "false";
-  questToggleChevron.textContent = startCollapsedOnMobile ? "▸" : "▾";
+  questPanel.dataset["collapsed"] = "false";
+  questToggleChevron.textContent = "▾";
   questToggleChevron.setAttribute("aria-hidden", "true");
   questHeader.appendChild(questToggleChevron);
   questHeader.addEventListener("click", (ev) => {
@@ -2753,7 +2753,7 @@ export function createParchmentLayer({
   let cachedRoadsArray: ParchmentRoad[] | null = null;
   const getRoadsArray = (): ParchmentRoad[] => {
     if (!cachedRoadsArray) {
-      cachedRoadsArray = getRoadsArray();
+      cachedRoadsArray = Array.from(roads.values());
     }
     return cachedRoadsArray;
   };

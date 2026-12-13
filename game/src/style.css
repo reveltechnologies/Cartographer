@@ -4964,10 +4964,10 @@ html[data-mobile="true"] #fullscreen-toggle {
 
   /* Crisp non-overlapping collapsible quest scroll below the single-row resource bar */
   .parchment-quest-list {
-    top: calc(max(6px, env(safe-area-inset-top)) + 40px);
+    top: calc(max(6px, env(safe-area-inset-top)) + 58px);
     left: max(8px, env(safe-area-inset-left));
     max-width: min(236px, calc(50vw - 14px));
-    max-height: calc(100vh - 130px);
+    max-height: calc(100vh - 148px);
     overflow-y: auto;
     padding: 5px 8px;
     background: rgba(245, 235, 210, 0.94);

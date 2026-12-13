@@ -2,6 +2,14 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.5] - 2026-12-13
+
+### Fixed
+- **Stack Overflow (`Maximum call stack size exceeded`), Invisible Objects & Broken Road Drawing**: Fixed infinite recursion in `getRoadsArray()` (`cachedRoadsArray = Array.from(roads.values())`) that crashed layout and road tracing whenever building or drawing.
+- **Mobile Keyboard Viewport Shrink**: Added `android:windowSoftInputMode="adjustNothing"` in `AndroidManifest.xml` and `interactive-widget=overlays-content` in `game/index.html` so opening the on-screen keyboard never shrinks the game screen.
+- **Expanded Royal Quests & Resource Tap Tooltips**: Kept the Royal Quests panel expanded by default, positioned lower beneath the resource bar (`+58px`), and enabled tap-to-show hand-inked tooltips on all top-left resource counters.
+- **Forced Google Play In-App Update**: Updated `MainActivity.java` to enforce `AppUpdateType.IMMEDIATE` whenever an update is available on Google Play and re-prompt if dismissed until the update is installed.
+
 ## [0.2.4] - 2026-12-13
 
 ### Fixed

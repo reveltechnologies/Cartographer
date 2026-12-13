@@ -11,6 +11,7 @@ test("Android native activity and manifest strictly lock sensorLandscape and imm
   const manifest = readGameFile("android/app/src/main/AndroidManifest.xml");
   assert.match(manifest, /android:screenOrientation="sensorLandscape"/);
   assert.match(manifest, /android:resizeableActivity="false"/);
+  assert.match(manifest, /android:windowSoftInputMode="adjustNothing"/);
 
   const mainActivity = readGameFile(
     "android/app/src/main/java/com/reveltechnologies/cartographer/MainActivity.java",

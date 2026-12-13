@@ -19,6 +19,7 @@ test("Android uses Google Play In-App Updates API on startup and resume", () => 
   assert.match(mainActivity, /UpdateAvailability\.UPDATE_AVAILABLE/);
   assert.match(mainActivity, /AppUpdateType\.FLEXIBLE/);
   assert.match(mainActivity, /AppUpdateType\.IMMEDIATE/);
+  assert.match(mainActivity, /result\.getResultCode\(\) != Activity\.RESULT_OK/);
   assert.match(mainActivity, /appUpdateManager\.completeUpdate\(\)/);
 });
 
