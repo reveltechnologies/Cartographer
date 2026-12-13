@@ -164,6 +164,25 @@ async function decodeAndBakeSvg(
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, 0, 0, width, height);
 
+  // Safety guard for mobile WebViews: if SVG filter rasterization produced a completely
+  // transparent/blank canvas, return undefined so we never overwrite a visible <img> with blank pixels.
+  try {
+    const sample = ctx.getImageData(0, 0, width, height).data;
+    const step = Math.max(4, Math.floor(sample.length / 4 / 256) * 4);
+    let hasVisiblePixel = false;
+    for (let i = 3; i < sample.length; i += step) {
+      if (sample[i]! > 8) {
+        hasVisiblePixel = true;
+        break;
+      }
+    }
+    if (!hasVisiblePixel) {
+      return undefined;
+    }
+  } catch {
+    // If getImageData is restricted, proceed normally.
+  }
+
   if (
     typeof canvas.toBlob === "function" &&
     typeof URL !== "undefined" &&

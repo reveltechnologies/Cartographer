@@ -2,6 +2,18 @@
 
 All notable changes to **Cartographer** are documented in this file.
 
+## [0.2.4] - 2026-12-13
+
+### Fixed
+- **Invisible Placed Objects on Mobile**: Placed and upgraded buildings, villagers, nature, and ships now render directly from their local prebuilt SVG asset paths (`directAssetUrl`) instead of re-baking huge SVG data URLs through canvas rasterization, and `svgRasterizer.ts` now rejects blank/transparent rasterization results so Android WebView never overwrites visible artwork with empty PNGs.
+- **Overlapping HUD & Quest Text**: Turned the mobile resource HUD into a clean, single-row non-wrapping parchment strip, placed the collapsible Royal Quests scroll cleanly beneath it (starting collapsed on mobile so it never obscures the map), and anchored the placement/road mode bar cleanly above the bottom tool dock.
+- **Mobile Road Drawing**: Prevented the soft keyboard from popping up over the map when finishing a road trace on touch devices, pre-filled the selected road style for 1-tap confirmation, and added a clear road-tracing status bar with a `Done` button.
+- **Mobile Menu Button & Unsaved Progress Warning**: Raised `.parchment-corner-actions` above overlays, stopped touch propagation on the corner bar, guarded `exitToMainMenu` against storage errors, and added a hand-inked confirmation dialog warning that the current version does not save progression when leaving or returning to the Main Menu.
+
+### Changed
+- **Hand-Inked Parchment Build Menu**: Redesigned `#parchment-build-tray` from rounded web styling into Cartographer's double-ruled aged parchment and iron-gall ink aesthetic (`mix-blend-mode: multiply` artwork on vellum, calligraphic underlined tabs), and simplified the mobile view by hiding search/favorites/meta clutter.
+- **Mobile Editing & Selection QoL**: Added direct 1-finger drag to reposition any already-selected item on touch, added 1-tap `−` / `+` resize buttons and an explicit `×` close-selection button to the selection ring, and enlarged touch corner resize handles to 28×28 px.
+
 ## [0.2.3] - 2026-12-11
 
 ### Added

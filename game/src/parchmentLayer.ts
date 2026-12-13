@@ -238,6 +238,7 @@ export interface PlaceSvgInput {
   scaleTier?: MapZoomTier;
   tier?: number;
   assetId?: string;
+  directAssetUrl?: string;
   cacheKey?: string;
   monochromeInk?: boolean;
   regionRect?: RectBox;
@@ -357,6 +358,7 @@ interface ParchmentItemState {
   scaleTier: MapZoomTier;
   tier: number;
   assetId?: string;
+  directAssetUrl?: string;
   cacheKey: string | undefined;
   monochromeInk: boolean;
   rawSvg: string;
@@ -1342,6 +1344,68 @@ export function createParchmentLayer({
   );
 
   cornerActions.append(mobileZoomGroup, exitMenuBtn);
+  cornerActions.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+
+  // Hand-inked Exit-to-Main-Menu warning dialog (warns player that progress is not saved in this version)
+  const exitConfirmOverlay = document.createElement("div");
+  exitConfirmOverlay.id = "parchment-exit-confirm";
+  exitConfirmOverlay.className = "parchment-exit-confirm-backdrop";
+  exitConfirmOverlay.setAttribute("role", "dialog");
+  exitConfirmOverlay.setAttribute("aria-modal", "true");
+  exitConfirmOverlay.setAttribute("aria-labelledby", "parchment-exit-confirm-title");
+  exitConfirmOverlay.hidden = true;
+
+  const exitConfirmCard = document.createElement("div");
+  exitConfirmCard.className = "parchment-exit-confirm-card";
+
+  const exitConfirmTitle = document.createElement("h2");
+  exitConfirmTitle.id = "parchment-exit-confirm-title";
+  exitConfirmTitle.className = "parchment-exit-confirm-title";
+  exitConfirmTitle.textContent = "Return to Main Menu?";
+
+  const exitConfirmBody = document.createElement("p");
+  exitConfirmBody.className = "parchment-exit-confirm-body";
+  exitConfirmBody.textContent =
+    "The current version of Cartographer does not have game saving. Once you leave the game or go back to the Main Menu, your current progression will be lost.";
+
+  const exitConfirmActions = document.createElement("div");
+  exitConfirmActions.className = "parchment-exit-confirm-actions";
+
+  const exitConfirmStayBtn = document.createElement("button");
+  exitConfirmStayBtn.type = "button";
+  exitConfirmStayBtn.className = "parchment-exit-confirm-btn";
+  exitConfirmStayBtn.textContent = "Stay";
+
+  const exitConfirmLeaveBtn = document.createElement("button");
+  exitConfirmLeaveBtn.type = "button";
+  exitConfirmLeaveBtn.className = "parchment-exit-confirm-btn parchment-exit-confirm-btn--danger";
+  exitConfirmLeaveBtn.textContent = "Go to Menu";
+
+  exitConfirmActions.append(exitConfirmStayBtn, exitConfirmLeaveBtn);
+  exitConfirmCard.append(exitConfirmTitle, exitConfirmBody, exitConfirmActions);
+  exitConfirmOverlay.appendChild(exitConfirmCard);
+  exitConfirmOverlay.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  stage.appendChild(exitConfirmOverlay);
+
+  const closeExitConfirm = (): void => {
+    exitConfirmOverlay.hidden = true;
+  };
+
+  exitConfirmStayBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeExitConfirm();
+  });
+
+  exitConfirmLeaveBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeExitConfirm();
+    if (saveDebounceTimer !== undefined) {
+      window.clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = undefined;
+    }
+    flushSaveStateRef?.();
+    onExitToMainMenu?.();
+  });
 
   // Quiet background-free scale caption above the dock when zoomed into Regional or World-Map scale.
   const zoomTierCaption = document.createElement("div");
@@ -1395,7 +1459,9 @@ export function createParchmentLayer({
     chip.textContent = suggestion;
     chip.addEventListener("click", () => {
       roadPromptInput.value = suggestion;
-      roadPromptInput.focus();
+      if (!isTouchDevice()) {
+        roadPromptInput.focus();
+      }
       syncPendingRoadUi();
     });
     roadSuggestionRow.appendChild(chip);
@@ -1567,6 +1633,52 @@ export function createParchmentLayer({
   );
   removeBtn.dataset["action"] = "erase";
 
+  const scaleDownBtn = document.createElement("button");
+  scaleDownBtn.type = "button";
+  scaleDownBtn.className = "parchment-circle-btn parchment-circle-btn--text";
+  scaleDownBtn.dataset["action"] = "scale-down";
+  scaleDownBtn.textContent = "−";
+  scaleDownBtn.setAttribute("aria-label", "Shrink object");
+  setInkTooltip(scaleDownBtn, "Make smaller", "top");
+
+  const scaleUpBtn = document.createElement("button");
+  scaleUpBtn.type = "button";
+  scaleUpBtn.className = "parchment-circle-btn parchment-circle-btn--text";
+  scaleUpBtn.dataset["action"] = "scale-up";
+  scaleUpBtn.textContent = "+";
+  scaleUpBtn.setAttribute("aria-label", "Enlarge object");
+  setInkTooltip(scaleUpBtn, "Make larger", "top");
+
+  const closeSelectionBtn = document.createElement("button");
+  closeSelectionBtn.type = "button";
+  closeSelectionBtn.className = "parchment-circle-btn parchment-circle-btn--text";
+  closeSelectionBtn.dataset["action"] = "close-selection";
+  closeSelectionBtn.textContent = "×";
+  closeSelectionBtn.setAttribute("aria-label", "Close selection");
+  setInkTooltip(closeSelectionBtn, "Close selection", "top");
+
+  scaleDownBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!selectedId) return;
+    const target = items.get(selectedId);
+    if (!target || target.role === "npc") return;
+    scaleItem(selectedId, clamp(target.scale * 0.88, MIN_SCALE, MAX_SCALE));
+  });
+
+  scaleUpBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!selectedId) return;
+    const target = items.get(selectedId);
+    if (!target || target.role === "npc") return;
+    scaleItem(selectedId, clamp(target.scale * 1.14, MIN_SCALE, MAX_SCALE));
+  });
+
+  closeSelectionBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    adjustingItemId = null;
+    selectItem(null);
+  });
+
   actionRing.append(
     castleUpgradeBtn,
     castleRosterBtn,
@@ -1577,7 +1689,10 @@ export function createParchmentLayer({
     itemRenameBtn,
     itemUpgradeBtn,
     adjustBtn,
+    scaleDownBtn,
+    scaleUpBtn,
     removeBtn,
+    closeSelectionBtn,
   );
 
   const createInlineRenameForm = (
@@ -2319,7 +2434,9 @@ export function createParchmentLayer({
   setElementWithInkIcon(questHeader, "badge-star", "Royal Quests", 14);
   const questToggleChevron = document.createElement("span");
   questToggleChevron.className = "parchment-quest-chevron";
-  questToggleChevron.textContent = "▾";
+  const startCollapsedOnMobile = isCompactMobileViewport();
+  questPanel.dataset["collapsed"] = startCollapsedOnMobile ? "true" : "false";
+  questToggleChevron.textContent = startCollapsedOnMobile ? "▸" : "▾";
   questToggleChevron.setAttribute("aria-hidden", "true");
   questHeader.appendChild(questToggleChevron);
   questHeader.addEventListener("click", (ev) => {
@@ -2924,13 +3041,19 @@ export function createParchmentLayer({
   };
 
   const getItemDisplayUrl = (item: ParchmentItemState): string =>
-    item.rasterUrl ?? item.sanitized.dataUrl;
+    item.directAssetUrl ?? item.rasterUrl ?? item.sanitized.dataUrl;
 
   const scheduleItemRaster = (
     item: ParchmentItemState,
     displayW: number,
     displayH: number,
   ): void => {
+    if (item.directAssetUrl) {
+      if (item.imgElement.getAttribute("src") !== item.directAssetUrl) {
+        item.imgElement.src = item.directAssetUrl;
+      }
+      return;
+    }
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     const target = computeRasterTargetDimensions(
       displayW,
@@ -3296,12 +3419,7 @@ export function createParchmentLayer({
 
   exitMenuBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    if (saveDebounceTimer !== undefined) {
-      window.clearTimeout(saveDebounceTimer);
-      saveDebounceTimer = undefined;
-    }
-    flushSaveStateRef?.();
-    onExitToMainMenu?.();
+    exitConfirmOverlay.hidden = false;
   });
 
   const emitProgressionChange = (): void => {
@@ -7202,23 +7320,34 @@ export function createParchmentLayer({
     dismissPendingTownFound();
     dismissPendingContinent();
     if (nextMode === "road") {
+      activeBuildItem = null;
+      buildGhostEl.hidden = true;
+      closeBuildTray();
       if (changed) {
         showStatusMessage(
-          "Road Pen — drag a path line across towns & wilderness, then describe or sketch your road.",
+          touchUi
+            ? "Road Pen — drag your finger across the map to trace a road."
+            : "Road Pen — drag a path line across towns & wilderness, then choose a road style.",
           "info",
           3600,
         );
       }
     } else if (nextMode === "town") {
+      activeBuildItem = null;
+      buildGhostEl.hidden = true;
+      closeBuildTray();
       dismissPendingRoad();
       if (changed) {
         showStatusMessage(
-          `Found Town Pen — click open wilderness to place a Level-1 Town (clearance checked at max level-2 size · ${progression.sandboxMode ? "Free" : formatCostShort(effectiveFoundTownCost)}).`,
+          `Found Town Pen — ${touchUi ? "tap" : "click"} open wilderness to place a Level-1 Town (clearance checked at max level-2 size · ${progression.sandboxMode ? "Free" : formatCostShort(effectiveFoundTownCost)}).`,
           "info",
           4200,
         );
       }
     } else if (nextMode === "continent") {
+      activeBuildItem = null;
+      buildGhostEl.hidden = true;
+      closeBuildTray();
       dismissPendingRoad();
       if (changed) {
         showStatusMessage(
@@ -7376,10 +7505,29 @@ export function createParchmentLayer({
   };
 
   const syncPlacementBarUi = (): void => {
+    if (
+      activeTool === "draw" &&
+      !isCameraTutorialActive() &&
+      (activePenMode === "road" || activePenMode === "continent")
+    ) {
+      placementThumbEl.hidden = true;
+      placementTextEl.textContent =
+        activePenMode === "road"
+          ? touchUi
+            ? "Drag finger on map to trace a road"
+            : "Drag on map to trace a road"
+          : touchUi
+            ? "Trace a closed coastline loop"
+            : "Drag a closed coastline loop";
+      placementMenuBtn.hidden = true;
+      placementBarEl.hidden = false;
+      return;
+    }
     if (!activeBuildItem || activeTool !== "draw" || (buildTrayOpen && !isCompactMobileViewport())) {
       placementBarEl.hidden = true;
       return;
     }
+    placementThumbEl.hidden = false;
     placementThumbEl.src = activeBuildItem.spec.assetPath;
     placementTextEl.textContent = touchUi
       ? `Tap map to place ${activeBuildItem.spec.name}`
@@ -7398,6 +7546,9 @@ export function createParchmentLayer({
     ev.stopPropagation();
     activeBuildItem = null;
     buildGhostEl.hidden = true;
+    if (activePenMode === "road" || activePenMode === "continent") {
+      setTool("select");
+    }
     syncBuildTrayUi();
     syncPlacementBarUi();
   });
@@ -7514,6 +7665,7 @@ export function createParchmentLayer({
         scaleLevel: activeScale,
         tier: MIN_STRUCTURE_TIER,
         assetId: item.id,
+        directAssetUrl: item.spec.assetPath,
         monochromeInk: true,
         centerX: worldX,
         centerY: worldY,
@@ -7626,11 +7778,12 @@ export function createParchmentLayer({
         const nextSvg = await fetchPrebuiltSvg(plan.nextAssetSpec.assetPath);
         item.rawSvg = nextSvg;
         item.assetId = plan.nextAssetSpec.id;
+        item.directAssetUrl = plan.nextAssetSpec.assetPath;
         item.sanitized = prepareSvgForParchment(nextSvg, {
           monochromeInk: item.monochromeInk,
           silhouetteCutout: false,
         });
-        scheduleItemRaster(item, item.lastBoxW, item.lastBoxH);
+        item.imgElement.src = plan.nextAssetSpec.assetPath;
       } catch {
         // keep current artwork if the evolved asset cannot be loaded
       }
@@ -9873,6 +10026,10 @@ export function createParchmentLayer({
     // Show 4-corner resize handles for structures when Adjust Placement is active; NPCs allow moving placement only.
     setHandlesVisible(adjustingItemId === selected.id && !isNpc);
     adjustBtn.dataset["active"] = adjustingItemId === selected.id ? "true" : "false";
+    const showQuickScale = !isNpc && (touchUi || adjustingItemId === selected.id);
+    scaleDownBtn.hidden = !showQuickScale;
+    scaleUpBtn.hidden = !showQuickScale;
+    closeSelectionBtn.hidden = !touchUi;
 
     // Subtle hand-inked caption above the circular buttons (with ink badges)
     if (isNpc) {
@@ -10887,10 +11044,12 @@ export function createParchmentLayer({
         }
       }
 
+      const wasAlreadySelected = selectedId === itemId;
       selectItem(itemId);
 
-      // Default selection only inspects — moving placement requires toggling "Adjust placement" first!
-      if (adjustingItemId !== itemId) {
+      // On touch devices, dragging an already-selected item moves it directly without hunting for Adjust first.
+      const allowDirectTouchMove = event.pointerType === "touch" && wasAlreadySelected;
+      if (adjustingItemId !== itemId && !allowDirectTouchMove) {
         return;
       }
 
@@ -11983,12 +12142,15 @@ export function createParchmentLayer({
         generating: false,
       };
       renderRoadPreviewSvg(resampled, closedLoop);
-      roadPromptInput.value = "";
+      roadPromptInput.value =
+        selectedRoadAsset?.spec.name || (touchUi ? "cobblestone road" : "");
       roadErrorEl.textContent = "";
       roadErrorEl.hidden = true;
       roadControlsBar.hidden = false;
       syncPendingRoadUi();
-      roadPromptInput.focus();
+      if (!touchUi) {
+        roadPromptInput.focus();
+      }
       return;
     }
 
@@ -12001,7 +12163,7 @@ export function createParchmentLayer({
     }
     return Boolean(
       target.closest(
-        ".parchment-npc-sheet, .parchment-build-tray, .parchment-placement-bar, .parchment-mobile-zoom, .parchment-corner-actions, .parchment-tool-dock, .parchment-pen-submenu, .parchment-road-controls, .parchment-realm-dock, .parchment-realm-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
+        ".parchment-npc-sheet, .parchment-build-tray, .parchment-placement-bar, .parchment-mobile-zoom, .parchment-corner-actions, .parchment-exit-confirm-backdrop, .parchment-tool-dock, .parchment-pen-submenu, .parchment-road-controls, .parchment-realm-dock, .parchment-realm-confirm-card, .parchment-resource-hud, .parchment-quest-list, .hud-corner, input, textarea, select",
       ),
     );
   };
@@ -12343,6 +12505,11 @@ export function createParchmentLayer({
       if (!townRenameUi.form.hidden) {
         event.preventDefault();
         townRenameUi.form.hidden = true;
+        return;
+      }
+      if (!exitConfirmOverlay.hidden) {
+        event.preventDefault();
+        closeExitConfirm();
         return;
       }
       if (!deleteConfirmOverlay.hidden) {
@@ -12889,9 +13056,13 @@ export function createParchmentLayer({
     element.dataset["role"] = input.role;
     element.setAttribute("role", "button");
 
+    const directAssetUrl =
+      input.directAssetUrl ??
+      (input.assetId ? getCityCatalogItemById(input.assetId)?.spec.assetPath : undefined);
+
     const img = document.createElement("img");
     img.className = "parchment-item-img";
-    img.src = sanitized.dataUrl;
+    img.src = directAssetUrl ?? sanitized.dataUrl;
     img.alt = label;
     img.draggable = false;
     element.appendChild(img);
@@ -12919,6 +13090,7 @@ export function createParchmentLayer({
       scaleTier,
       tier,
       ...(input.assetId !== undefined ? { assetId: input.assetId } : {}),
+      ...(directAssetUrl !== undefined ? { directAssetUrl } : {}),
       cacheKey: input.cacheKey,
       monochromeInk,
       rawSvg: input.svg,
@@ -13444,6 +13616,7 @@ export function createParchmentLayer({
     castleSheet.remove();
     buildingInspector.remove();
     cornerActions.remove();
+    exitConfirmOverlay.remove();
     buildTrayEl.remove();
     placementBarEl.remove();
     buildGhostEl.remove();

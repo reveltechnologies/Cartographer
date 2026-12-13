@@ -42,6 +42,14 @@ test("Touch controls support 1-finger pan/tap, 2-finger pinch, on-screen zoom, p
   assert.match(layer, /handleSurfaceTap/);
   assert.match(layer, /parchment-placement-bar/);
   assert.match(layer, /parchment-mobile-zoom/);
+  assert.match(layer, /directAssetUrl/);
+  assert.match(layer, /allowDirectTouchMove/);
+  assert.match(layer, /dataset\["action"\] = "scale-down"/);
+  assert.match(layer, /dataset\["action"\] = "scale-up"/);
+  assert.match(layer, /dataset\["action"\] = "close-selection"/);
   assert.match(layer, /Drag the map with one finger to explore/);
   assert.match(layer, /Pinch with two fingers or tap \+ \/ − to zoom/);
+
+  const rasterizer = readGameFile("src/svgRasterizer.ts");
+  assert.match(rasterizer, /hasVisiblePixel/);
 });

@@ -120,8 +120,12 @@ function boot(): void {
     transitioning = true;
     try {
       const modeToSave = activeGameMode;
-      const snapshot = parchmentLayer.exportSaveSnapshot();
-      await saveStore.saveMode(modeToSave, snapshot);
+      try {
+        const snapshot = parchmentLayer.exportSaveSnapshot();
+        await saveStore.saveMode(modeToSave, snapshot);
+      } catch {
+        // Never block returning to Main Menu if local storage quota or serialization fails.
+      }
       parchmentLayer.destroy();
       parchmentLayer = undefined;
       activeGameMode = undefined;
